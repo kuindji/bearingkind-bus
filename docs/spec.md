@@ -1,7 +1,7 @@
 # bearingkind-bus specification
 
 **Working name.** `bearingkind-bus` is a placeholder; the final name is undecided.
-**Status:** Draft 0.5, 2026-12-05. Not yet implemented. Review history is in `docs/reviews/`.
+**Status:** Draft 0.6, 2026-12-05. Not yet implemented. Review history is in `docs/reviews/`.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119.
 
@@ -104,7 +104,7 @@ A component becomes known to the bus through **pairing**. Pairing establishes id
 6. The owner confirms **on both sides** that the codes match: in the Owner UI (which shows the participant's verified attributes, §5.2, and its launch target, §10.2) and in the app or CLI. The component pins the bus's key only after the owner confirms on the component side **and** it receives `paired { approved: true }`. A program that answered on a discovery port without being the real bus never gets a matching request into the real Owner UI, so the owner has nothing to confirm there and does not confirm on the component side either.
 7. The bus records the component's public key.
 
-Before pairing completes, an unpaired connection may send only `hello`, `pair` and the commit and reveal messages, each at most 16 KiB. Anything else fails with `not-paired`. A pairing request lives as long as its connection: if the connection closes, the request disappears from the queue.
+Before pairing completes, an unpaired connection may send only `hello`, `pair`, `pairCommit`, `pairReveal` and `pairConfirm`, each at most 16 KiB. The bus records the component's key and sends `paired { approved: true }` only after both confirmations (Owner UI and `pairConfirm`) arrive on the same live connection. Anything else fails with `not-paired`. A pairing request lives as long as its connection: if the connection closes, the request disappears from the queue.
 
 Pairing proves that the program on the other end of the connection is the program the owner is looking at, independently of the transport. Pairing alone grants nothing beyond registration. Capabilities still need grants (§11).
 
@@ -115,7 +115,7 @@ Pairing requests are rate-limited: at most 3 per enrollment window over TCP, 5 p
 Where the platform can tell the bus which program is connecting, the bus records **verified attributes** and checks them again on every connection:
 
 - **macOS**: a code-signing team ID and signing identifier, established by checking the peer's audit token on Unix sockets (`LOCAL_PEERTOKEN`) against the code requirement `anchor apple generic and certificate leaf[subject.OU] = "<team ID>" and identifier "<signing identifier>"`. Reading the strings from the signature without checking the requirement is not verification. For loopback TCP, the bus MAY resolve the peer socket to a process of the same UID and check its signature; this resolution is racy and is used only as a hint that is shown to the owner, never as a verified attribute.
-- **Linux**: a Flatpak application ID, read for the peer through its pidfd (`SO_PEERPIDFD`, Linux 6.5 and later; on older kernels every participant is unverified). Executable paths and hashes are not verified attributes: they change on every update, identify the interpreter rather than the script, and are trivially spoofed by same-user code. Snap is not supported in v1 (§19).
+- **Linux**: a Flatpak application ID, read for the peer through its pidfd (`SO_PEERPIDFD`, Linux 6.5 and later; on older kernels every participant is unverified). A Flatpak app ID proves which installed application is connecting, not who developed it; the bus also records the Flatpak origin remote and its signing key, and the Owner UI labels such participants "Flatpak app ID verified (origin: <remote>)", never with a developer name. Executable paths and hashes are not verified attributes: they change on every update, identify the interpreter rather than the script, and are trivially spoofed by same-user code. Snap is not supported in v1 (§19).
 
 A participant is **verified** when all its components have verified attributes consistent with each other (§5.3). Otherwise it is **unverified**. Automations are always verified: their identity is the owner's.
 
@@ -129,7 +129,7 @@ Consequence for sandboxed macOS apps: they connect over loopback TCP, where no v
 
 | Identifier | Grammar | Max length |
 |---|---|---|
-| participant ID | reverse-DNS: `[a-z0-9]+(\.[a-z0-9-]+)+`, at least one dot | 128 |
+| participant ID | reverse-DNS: `[A-Za-z0-9]+(\.[A-Za-z0-9_-]+)+`, at least one dot; compared case-sensitively, but unique among paired participants case-insensitively | 128 |
 | topic local name, wake entry name, view name, listener ID, automation ID, component name key | `[a-z0-9][a-z0-9._-]*` | 64 |
 
 `/`, `@`, whitespace and control characters never appear inside an identifier, so `<participant>/<name>` is unambiguous. The participant IDs `bus` and `owner` are reserved (and excluded by the grammar), as is every name starting with `@`. The view name `full` is reserved for the implicit view and cannot be declared.
@@ -154,7 +154,7 @@ Consequence for sandboxed macOS apps: they connect over loopback TCP, where no v
   A later pairing under the same ID that does not match the binding identity MUST be rejected and shown to the owner as a conflict. An unverified binding is never replaced automatically by a verified one. The owner must remove the old participant first.
 - **Joining.** A further component (a CLI, a helper) joins an existing participant through its own pairing, which the owner approves as a join: the screen says "TaskTray CLI wants to join TaskTray", not "new participant". A join must also be authorised by the participant itself:
   - For a verified participant, the component must match the binding identity (same team ID, signing identifier listed in `components`).
-  - For an unverified participant, the primary component issues a one-time **join token** (`issueJoinToken`, valid for 10 minutes), which the app shows in its bus settings and the joining component presents in `pair` (for a CLI, e.g. `tasktray bus join <token>`). Without a valid token, the bus refuses the join before it reaches the owner. Approving the join adds the component's key to the binding identity.
+  - For an unverified participant, the primary component issues a one-time **join token** (`issueJoinToken`, valid for 10 minutes, single use), which the app shows in its bus settings and the owner gives to the joining component (for a CLI, e.g. `tasktray bus join <token>`). The joining component sends the token only in `pairConfirm`, after the owner has confirmed on its side that the codes match, so it reveals the token only to the real bus. Without a valid token, the bus discards the join request. Approving the join adds the component's key to the binding identity.
 
   This is how a sandboxed Mac App Store app and its separately distributed CLI become one participant.
 - **Change of verification status.** If a participant's verification status changes (for example, a component that was verified no longer is), the bus suspends all of the participant's grants and asks the owner to review them. The review shows the new status.
@@ -202,7 +202,7 @@ The publisher declares the most that may ever happen on its topic. Grants can on
 | `pipe.onStepFailure` | pipe | `skip` \| `abort` | `skip` |
 | `pipe.allowAbort` | pipe | whether steps may stop the pipe (§8.4) | `false` |
 | `pipe.returnView` | pipe | the view of the final payload returned to a caller that is not the publisher | `full` |
-| `collect.hostedOnly`, `pipe.hostedOnly` | collect, pipe | only hosted listeners are eligible (§8.3) | `false` |
+| `collect.hostedOnly`, `pipe.hostedOnly` | collect, pipe | only hosted listeners are eligible (§8.3) | `true` |
 | `exportable` | all | whether the topic's events may be granted to a bridge (§14) | `false` |
 
 `triggerableBy: granted` makes a topic a shared channel: other grantees holding `trigger` may raise events on it. This is typical for collect topics ("who can answer this query?").
@@ -221,7 +221,7 @@ Schemas use a restricted subset of JSON Schema 2020-12 so that validating untrus
 
 **Topic root.** The root of every payload schema (and of a collect topic's result schema when `merge` is permitted) MUST be `type: object` with its top-level fields declared in `properties`. At the root, only `type`, `properties`, `required`, `additionalProperties`, `$defs`, `$schema`, `$id`, `title` and `description` are allowed, and `additionalProperties` MUST be `false`. Root-level combinators and object-count constraints (`allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, `dependentRequired`, `dependentSchemas`, `minProperties`, `maxProperties`, `propertyNames`) are rejected at registration. Any constraint inside a field's own subschema is allowed. This makes projection well defined. A root that consists only of a `$ref` into the manifest or bundle (as in the examples) is resolved first, and the rule applies to the schema it points to.
 
-**View schema.** For each view the bus derives a view schema: `type: object`, the view's fields with their subschemas unchanged, `required` = the topic's `required` ∩ the view's fields, `additionalProperties: false`. A projected payload validates against its view schema whenever the full payload validates against the topic schema.
+**View schema.** For each view the bus derives a view schema: `type: object`, the view's fields with their subschemas unchanged, `required` = the topic's `required` ∩ the view's fields, `additionalProperties: false`. References inside the copied subschemas keep resolving against the original schema resources (the root's `$defs` and other files of the bundle), as if the view schema had the original's base URI. A projected payload validates against its view schema whenever the full payload validates against the topic schema. The conformance suite includes a case that projects a field using a bundled `$ref` and then changes the referenced definition, which must change the view schema hash.
 
 ### 6.5 Versions and immutability
 
@@ -233,7 +233,7 @@ Schemas use a restricted subset of JSON Schema 2020-12 so that validating untrus
   - the **view schema hash** (below) of the remaining fields is unchanged;
   - for collect grants, the result schema hash is unchanged; for pipe `trigger` grants, `pipe.returnView` and its fields are unchanged;
   - the topic policy is identical.
-- **Schema hashes.** A schema hash is SHA-256 over the RFC 8785 (JCS) serialization of an array containing the subschema itself followed by every definition it transitively references, each included once, sorted by JSON pointer. References are left as they are and never expanded inline, so recursive schemas hash in finite time.
+- **Schema hashes.** A schema hash is SHA-256 over the RFC 8785 (JCS) serialization of an array containing the subschema itself followed by every schema it transitively references, each included once as a pair `[canonical resource URI + JSON pointer, schema]` and sorted by that key. Bundle files have canonical URIs relative to the bundle root, so references into other files are covered. References are left as they are and never expanded inline, so recursive schemas hash in finite time.
 - Each grant records the field list of its view, the view schema hash, the result schema hash where relevant, and the policy the owner saw at approval (§11.2).
 
 ## 7. Events and the envelope
@@ -289,6 +289,8 @@ Where order matters (collect results and pipe), listeners are ordered by:
 1. **band**: `first`, `normal` or `last`, mirroring `alwaysFirst`/`alwaysLast` in `@kuindji/reactive`. A listener *requests* a band per subscription in its manifest. The request is shown on the consent screen and must be in the topic's `bands` policy. The owner may move the listener to another permitted band at any time.
 2. within a band, an **owner-defined order**, editable in the Owner UI. New listeners are appended.
 
+The bus stores the owner-approved **placement** (band and position) per (listener, subscription), separately from grants. A manifest update keeps the stored placement, including owner overrides. If the update requests a different band, the request waits for owner approval, and the listener keeps its old placement until then. Placement changes are recorded in the audit log.
+
 ### 8.2 Dispatch
 
 - `publish(topic, payload)` returns once the bus has validated and accepted the event. It does not wait for listeners.
@@ -310,9 +312,11 @@ Where order matters (collect results and pipe), listeners are ordered by:
 type CollectResult<R> = {
     value?: StrategyValue<R>;          // see the table below; absent when the strategy yields nothing
     responses: { index: number; value: R }[];   // index = opaque position in listener order
-    responders: number;                // eligible listeners invoked
+    responsesTruncated: boolean;       // responses was cut at the 1 MiB limit (value is not affected)
+    eligible: number;                  // positions snapshotted when the collect was accepted
+    answered: number;
     abstained: number;                 // listeners that chose not to answer
-    timedOut: number;
+    timedOut: number;                  // includes positions still waiting for a slot at the deadline
     failed: number;
     cancelled: number;                 // stopped early because the value was already determined
     complete: boolean;                 // see below
@@ -323,7 +327,8 @@ A listener **answers** by returning a value, or **abstains** by returning `undef
 
 - The caller must be the topic's publisher, or hold `trigger`. Consent screens describe `trigger` on a collect topic as **"can ask, and receives the answers of every responder"**. Consent screens for `respond` say who may ask: the publisher only, or any grantee holding `trigger`.
 - Collect handlers **compute, they do not act**. In a collect handler `ctx.wake`, `ctx.publish`, `ctx.notify` and KV writes are unavailable (§9.3). This makes concurrent invocation and early cancellation safe.
-- All eligible listeners are invoked concurrently. `timeoutMs` is the overall deadline, bounded by the topic's `maxTotalTimeoutMs`; when the caller omits it, it is the topic's `maxTotalTimeoutMs`. Time an invocation spends waiting for a free slot (§13.7) counts against the overall deadline. Each invocation also has its own per-listener deadline (§8.5). Listeners still running when the overall deadline passes are cancelled and counted in `timedOut`.
+- When the bus accepts a collect, it snapshots the eligible listeners as numbered **positions** in listener order. Every position ends with exactly one outcome: answered, abstained, timed out, failed or cancelled. A position still waiting for a slot (§13.7) when the overall deadline passes counts as timed out.
+- All eligible listeners are invoked concurrently, within the per-grantee and node-wide slot limits. `timeoutMs` is the overall deadline, bounded by the topic's `maxTotalTimeoutMs`; when the caller omits it, it is the topic's `maxTotalTimeoutMs`. Time an invocation spends waiting for a free slot (§13.7) counts against the overall deadline. Each invocation also has its own per-listener deadline (§8.5). Listeners still running when the overall deadline passes are cancelled and counted in `timedOut`.
 - Each answer is validated against the result schema. Invalid answers count as `failed`.
 - The caller does not learn which listener gave which answer. `index` is the listener's position in listener order. It does not name the listener, though it stays the same between calls while the set of listeners is unchanged. The owner can see the mapping in the trace log.
 
@@ -342,13 +347,13 @@ Strategies, evaluated over the successful answers in listener order:
 
 The bus rejects a topic declaration whose `strategies` include a strategy incompatible with its result schema, and rejects a collect call using a strategy not in `strategies`.
 
-`responses` contains every successful answer received before the bus returned, in listener order, including answers received from listeners after the deciding one before they were cancelled. `complete` is `true` when every listener whose answer could have affected `value` under the strategy answered or abstained: for `first` and `firstNonEmpty`, every listener up to and including the deciding one; for `last`, every listener from the deciding one on; for the other strategies, every invoked listener. Cancelled listeners whose answers could not have changed `value` do not make a result incomplete.
+`responses` contains every successful answer received before the bus returned, in listener order, including answers received from listeners after the deciding one before they were cancelled. `complete` is `true` when every **position** whose answer could have affected `value` under the strategy answered or abstained: for `first` and `firstNonEmpty`, every position up to and including the deciding one; for `last`, every position from the deciding one on; for the other strategies, every eligible position, including any that never got a slot. Cancelled positions whose answers could not have changed `value` do not make a result incomplete.
 
-Each answer is limited to 64 KiB, and the answers returned by one collect together to 1 MiB. The bus buffers answers as they arrive (within the node's reply budget, §13.7) and then walks them in listener order, including each while the running total stays within 1 MiB. Answers beyond that point count as `failed`. Arrival order therefore never decides which answers are kept.
+Each answer is limited to 64 KiB; a larger answer is `failed`. `value` is always computed from all valid answers, so the outcome of a strategy never depends on size limits or arrival order. For `all`, `merge` and `concat`, `value` itself is limited to 1 MiB; if it would exceed that, the bus includes answers in listener order while the total fits, sets `complete: false`, and counts the rest as `failed`. Separately, `responses` (diagnostic) is cut at 1 MiB in listener order and `responsesTruncated` is set. The bus buffers answers within the node's reply budget (§13.7).
 
 The result schema validates each answer. The aggregated `value` of `all`, `concat` and `merge` is not validated against it.
 
-**Connected handlers.** For hosted listeners, the bus enforces that collect handlers compute and do not act, and terminates them at the deadline. A connected listener runs inside its participant, where the bus can enforce neither. For connected listeners these are a **participant contract**: a connected collect handler MUST NOT cause side effects and SHOULD stop work on `cancel`. The bus enforces only the reply deadline. A publisher that needs the guarantee enforced can set `collect.hostedOnly: true` in its topic policy, which makes connected listeners ineligible. The same applies to pipe (`pipe.hostedOnly`).
+**Connected handlers.** For hosted listeners, the bus enforces that collect handlers compute and do not act, and terminates them at the deadline. A connected listener runs inside its participant, where the bus can enforce neither. For connected listeners these are a **participant contract**: a connected collect handler MUST NOT cause side effects and SHOULD stop work on `cancel`. The bus enforces only the reply deadline. Collect and pipe topics are therefore **hosted-only by default** (`collect.hostedOnly`, `pipe.hostedOnly` default to `true`): only hosted listeners are eligible, and the boundary and hard timeout hold. A publisher that accepts the weaker contract can set them to `false`, and consent screens for `respond` and `transform` on such a topic say so. Dispatch has no compute-only contract, so connected dispatch listeners are always eligible: an app that is running may simply listen.
 
 ### 8.4 Pipe
 
@@ -395,7 +400,7 @@ An invocation's deadline starts when the invocation starts, not when the event i
 
 A listener that fails 5 times in a row is suspended. The bus notifies the owner, and the Owner UI offers to resume it. Connected listeners are suspended for the rest of their connection.
 
-- A failure is one event, collect or pipe invocation, or notification action that ended in error, timeout or invalid output. For a dispatch event with `retry`, the event counts as one failure only once all retries are exhausted.
+- A failure is one event, collect or pipe invocation, or notification action that ended in error, invalid output, or a timeout **at the listener's own deadline**. Cancellation because a collect or pipe's overall deadline passed, or because the value was already determined, is not the listener's fault and does not count. For a dispatch event with `retry`, the event counts as one failure only once all retries are exhausted.
 - Refusals that are not the listener's fault (hop, repetition and rate limits, revocation, overload) do not count. In collect results they count as `failed`. In pipe results the step is `skipped-refused`, which always passes its input on unchanged, even under `pipe.onStepFailure: abort`.
 - When a connected listener disconnects, its pending retries are dropped.
 
@@ -502,8 +507,8 @@ Automations are hosted listeners written by the owner, in the Owner UI or with t
   export const meta = {
       id: "lupe-mail",
       name: "Mail from Lupe starts an agent",
-      subscribe: [{ topic: "com.bearingkind.gmailtray/mail.received", view: "headers" }],
-      requests: [{ capability: "wake", target: "dev.taskflow/agent.run" }],
+      subscribe: [{ topic: "com.bearingkind.gmailtray/mail.received", view: "headers", reason: "Notice mail from Lupe." }],
+      requests: [{ capability: "wake", target: "dev.taskflow/agent.run", reason: "Start an agent for Lupe's mail." }],
       timeoutMs: 300,
   };
   ```
@@ -535,7 +540,7 @@ A participant declares **wake entries** in its manifest: named entry points with
 - The bus validates the payload against the entry's schema before accepting the wake.
 - Wake is the only directed operation the bus offers. An entry is a documented, owner-approved door, not an arbitrary method call.
 - **Launch target.** The owner approves the participant's launch target (§10.2) at pairing. A manifest whose `launch` differs from the approved target is installed, but wakes to the participant are refused until the owner approves the new target; this appears as a request in the queue.
-- **Entry contract.** Declaring a wake entry needs no approval: an entry is only a door, and nobody can use it without a `wake` grant. Each `wake` grant records the hash of the entry contract (schema hash, `maxPerHour`, `activates`) it was approved against. A manifest version that changes the contract in any way other than lowering `maxPerHour` or turning `activates` off suspends the existing `wake` grants for that entry until the owner re-approves them. Schemas are compared by hash only; whether one schema accepts more than another is not attempted.
+- **Entry contract.** Declaring a wake entry needs no approval: an entry is only a door, and nobody can use it without a `wake` grant. Each `wake` grant records the hash of the entry contract (schema hash, `doc`, `maxPerHour`, `activates`) it was approved against. The documentation is part of the contract because it is what the owner approved: an entry whose effect changes from "prepares a draft" to "sends it" must change its `doc`. A manifest version that changes the contract in any way other than lowering `maxPerHour` or turning `activates` off suspends the existing `wake` grants for that entry until the owner re-approves them. Schemas are compared by hash only; whether one schema accepts more than another is not attempted.
 - Wake payloads are limited to 64 KiB.
 
 ### 10.2 Delivery
@@ -544,8 +549,8 @@ A wake carries `{ wakeId, entry, payload, source: { participant, verified }, tra
 
 1. If a component serving the entry is connected, the bus delivers the wake over that connection, which acknowledges it (`ack`).
 2. Otherwise the bus launches the participant's primary component through its **launch target** and holds the wake for up to 60 s until a component connects and claims it:
-   - **macOS**: the launch target is a specific installation: an application URL together with its bundle ID (which MUST equal the participant ID) and its signing identity where it can be read. At pairing, the bus looks up the bundle ID with Launch Services and shows the owner the installation(s) found; the owner confirms which one is the participant. The bus does not rely on inspecting the TCP peer for this. Before each launch the bus checks that the installation still exists and, for verified participants, that its signature still matches. If it has moved, or if Launch Services reports several installations with the bundle ID and none is the recorded one, the bus does not launch and asks the owner to choose. With `activates: false` (the default) the app launches without taking focus.
-   - **Linux**: for verified participants, the sandbox's own activation (`flatpak run <app-id>`), so that the woken program stays confined. For unverified participants, a D-Bus activatable name, a systemd user unit, or a command line, shown verbatim to the owner at pairing. On Linux, `activates: false` is advisory: the bus cannot stop a launched GUI application from taking focus.
+   - **macOS**: the launch target is a specific installation: an application URL together with its bundle ID (which MUST equal the participant ID) and its signing identity where it can be read. At pairing, the bus looks up the bundle ID with Launch Services and shows the owner the installation(s) found; the owner confirms which one is the participant. The bus does not rely on inspecting the TCP peer for this. Before each launch the bus checks that the installation still exists and, for verified participants, that its signature still matches. If it has moved, or if Launch Services reports several installations with the bundle ID and none is the recorded one, the bus does not launch and asks the owner to choose. The bus opens the recorded URL with `allowsRunningApplicationSubstitution = false`, so that a running copy at another location is never used instead. With `activates: false` (the default) the app launches without taking focus.
+   - **Linux**: a participant that declares a Flatpak launch target is always launched with `flatpak run <app-id>`, whether or not the bus could verify its app ID, so that the woken program stays confined; host commands are never accepted from it. For other participants, a D-Bus activatable name, a systemd user unit, or a command line. A participant-supplied unit or command is only a suggestion: the owner sees it verbatim and must accept it, or set a different one, before the bus will run it. On Linux, `activates: false` is advisory: the bus cannot stop a launched GUI application from taking focus.
    - Participants without a launch target (for example a CLI-only participant, or a macOS program that is not an application bundle) cannot be woken while not running. Wakes to them fail with `not-running` unless a component serving the entry is connected.
 3. Wake payloads are delivered only over the authenticated connection. They never travel through URL schemes or command-line arguments, which other processes could forge or observe.
 4. A wake not acknowledged within 60 s is recorded as failed.
@@ -577,8 +582,8 @@ type Notification = {
 - `notify` is available to hosted listeners and automations as `ctx.notify`, and to connected components as the API method `notify` (§13.4).
 - When the owner activates an action, the bus delivers a `NotificationAction` `{ notificationId, actionId, data, trace }` **only to the code that posted the notification**, and nobody else sees it:
   - posted by a hosted listener or automation: that listener's `notificationAction` handler;
-  - posted by a component over the API: as an `action` notification (Appendix B.3), acknowledged with `ack`, to a connection that serves notification actions (`serve({ notificationActions: true })`). If none is connected, the bus launches the participant as for a wake (§10.2) and holds the action for up to 60 s.
-- **Action records.** For each notification with actions, the bus stores the notifier's identity, the posting listener ID (or "component"), the content hash of the code that posted it (bundle or automation), the permitted action IDs, and an expiry (24 hours by default). An action is delivered only if the record has not expired, the notifier still holds `notify`, and the notifier's code has the same hash. Otherwise the bus discards the action and tells the owner it is stale. Each notification accepts **one** action: the first activation consumes the record atomically. Whatever the handler then does (wake, publish) is authorised against the notifier's grants at that moment.
+  - posted by a component over the API: as an `action` notification (Appendix B.3), acknowledged with `ack`, only to a connection of **the component that posted it** and that serves notification actions (`serve({ notificationActions: true })`). If that component is not connected and it is the primary component, the bus launches it as for a wake (§10.2) and holds the action for up to 60 s. For any other component (a CLI), the action stays available until the record expires and is delivered when that component next connects and serves actions.
+- **Action records.** For each notification with actions, the bus stores the notifier's identity, the posting listener ID or, for notifications posted over the API, the posting **component key**, the content hash of the code that posted it (bundle or automation), the permitted action IDs, and an expiry (24 hours by default). An action is delivered only if the record has not expired, the notifier still holds `notify`, and the notifier's code has the same hash. Otherwise the bus discards the action and tells the owner it is stale. Each notification accepts **one** action: the first activation consumes the record atomically. Whatever the handler then does (wake, publish) is authorised against the notifier's grants at that moment.
 - Participants need a `notify` grant. Automations need one too; it appears on their approval screen.
 - The Owner UI keeps an inbox of recent notifications and their actions, and lets the owner mute any notifier.
 - Notifications are rate-limited per notifier (default 10 per minute).
@@ -604,7 +609,7 @@ Every participant holds, without a grant: triggering its own topics, listening t
 
 ### 11.2 Grants
 
-A grant is `{ grantee, capability, object, schemaVersion, view, viewFields, viewSchemaHash, resultSchemaHash, entryContractHash, policySnapshot, bundleHash, approvedAt, expiresAt?, suspended }` (Appendix C). The field list, hashes and `policySnapshot` record what the owner saw, so that the bus can detect a publisher change that would widen the grant (§6.5). `bundleHash` (or the automation's content hash) binds the grant to the code it was approved for (§9.5).
+A grant is `{ grantee, capability, object, schemaVersion, view, viewFields, viewSchemaHash, resultSchemaHash, entryContractHash, policySnapshot, approvedAt, approvedForVersion, expiresAt?, suspended }` (Appendix C). The field list, hashes and `policySnapshot` record what the owner saw, so that the bus can detect a publisher change that would widen the grant (§6.5). `approvedForVersion` records the grantee's manifest version (or automation content hash) at approval, for the audit log. Grants carry over across the grantee's own code updates as described in §9.5; automations are the exception, since every change to an automation's code needs owner confirmation (§9.6).
 
 Grants are held by grantees, not by individual listeners. A listener uses a grant through its subscription (§8.1).
 
@@ -686,7 +691,7 @@ Inside the listener runtime, the bus propagates trace context itself. Outside, i
   - an authentic but expired token starts a new trace, and the trace log records a "stale parent" link to the old one;
   - a token that fails authentication is ignored: the operation starts a new trace, the trace log records the forgery, and the result carries `traceWarning: "invalid-trace-token"`.
   Client SDKs MUST NOT fail a publish, collect, pipe or wake because of a token.
-- The token key is stored in the platform secret store and survives bus restarts, so tokens held by long-running sessions stay valid. The key is rotated every 7 days; the previous key is kept for decryption until every token it issued has expired.
+- The token key is stored in the platform secret store and survives bus restarts, so tokens held by long-running sessions stay valid. The key is rotated every 7 days; the previous key is kept until every token it issued has expired. Each token carries the ID of the key that issued it, in clear. A token naming a key the bus no longer holds is **unverifiable**: the operation starts a new trace and the trace log records an unverifiable token, not a forgery. The forgery diagnosis is reserved for tokens that fail authentication under a key the bus still holds.
 - Tokens are not bound to a participant, because they are meant to pass from one participant to another (Taskflow to the TaskTray CLI in §17).
 
 Trace propagation is cooperative. A participant that drops the token starts a new trace. That loses traceability and resets hop counting, which is why rate limits (§12.3) remain the backstop.
@@ -810,7 +815,15 @@ Excess is refused, recorded, and reported to the caller with the `rate-limited` 
 
 The per-grantee limits make sharing fair: one participant with many busy listeners cannot hold more than 4 of the 64 slots or more than its CPU share, so it cannot stall delivery for others.
 
-When a budget is exhausted, the bus sheds load in this order: it first drops the oldest queued dispatch events of the listeners with the largest queues (recorded as drops), then refuses new collect and pipe triggers with `overloaded`, then refuses new publishes with `overloaded`. Callers see `overloaded` only for work the bus did not accept; work already accepted is never silently lost without a trace-log entry.
+When a budget is exhausted, the bus sheds load **for that resource only**:
+
+- Queued payload bytes: it drops the oldest queued dispatch events of the listeners with the largest queues (recorded as drops), and refuses new publishes with `overloaded` if that is not enough.
+- In-flight invocations: work waits for a slot; nothing is dropped.
+- In-flight collect and pipe triggers, or buffered reply bytes: new collect and pipe triggers are refused with `overloaded`. Each caller may also have at most 4 outstanding collect and pipe triggers.
+
+Callers see `overloaded` only for work the bus did not accept; work already accepted is never silently lost without a trace-log entry.
+
+**Audit storage.** Limit refusals are written to the audit log as aggregated counts per (grantee, limit, minute), not one entry per refusal. The audit log is capped at 50 MiB; past the cap, the oldest refusal aggregates are removed first, and consent and pairing entries last.
 
 ### 13.8 When the bus is not running
 
@@ -833,7 +846,7 @@ The canonical remote peer is **another node**. A cloud agent that wants bus even
 ### 14.2 Node identity and signing
 
 - Each node has the P-256 node key pair it also uses for TLS (§13.3), generated at install and stored as in §13.5. The node ID is `n_` followed by the lowercase base32 (RFC 4648, no padding) encoding of the first 16 bytes of SHA-256 over the public key in SubjectPublicKeyInfo DER form.
-- An event leaving the node is first turned into an immutable **export envelope**: `{ id, topic, schemaVersion, mode, source, time, expiresAt, trace: { traceId, generation, hops, chainLength }, payload }`, where `topic` is the origin topic name, `payload` is already projected to the exported view, and `trace` omits `causedBy` and replaces the listener `chain` (which names local listeners) by its length. The origin node signs exactly this representation: `signature = { keyId, alg: "ES256", value }`, over its RFC 8785 (JCS) canonical serialization.
+- An event leaving the node is first turned into an immutable **export envelope**: `{ id, topic, schemaVersion, view, viewSchemaHash, mode, source, time, expiresAt, trace: { traceId, generation, hops, chainLength }, payload }`, where `view` and `viewSchemaHash` identify the projection that was exported, where `topic` is the origin topic name, `payload` is already projected to the exported view, and `trace` omits `causedBy` and replaces the listener `chain` (which names local listeners) by its length. The origin node signs exactly this representation: `signature = { keyId, alg: "ES256", value }`, over its RFC 8785 (JCS) canonical serialization.
 - No later step changes the export envelope. The receiving node keeps it as received, verifies it, and applies its local namespace and any alias (§14.3) outside the signed data.
 - A receiving node MUST verify the signature against a node key the owner has paired (§14.3) and reject events from unknown or mismatched origins.
 
@@ -847,7 +860,7 @@ The canonical remote peer is **another node**. A cloud agent that wants bus even
 
 ### 14.4 Dispatch across nodes
 
-Remote dispatch is at least once. The receiving node de-duplicates by (`source.node`, `id`) for at least the event's lifetime, and drops events that are already expired on arrival. `traceId`, `generation` and `hops` cross nodes as carried in the export envelope, and hops keep counting on the receiving node. `causedBy` and `chain` do not cross: they name local trace nodes and listeners.
+Remote dispatch is at least once. The receiving node obtains the view schema for each (`topic`, `schemaVersion`, `view`, `viewSchemaHash`) it imports from the origin node through the bridge when the owner grants `import`, and offers local view grants against it. It de-duplicates by (`source.node`, `id`, `view`) for at least the event's lifetime, so two bridges carrying different projections of one event deliver both projections, each to the listeners granted that projection, and drops events that are already expired on arrival. `traceId`, `generation` and `hops` cross nodes as carried in the export envelope, and hops keep counting on the receiving node. `causedBy` and `chain` do not cross: they name local trace nodes and listeners.
 
 ### 14.5 Transport adapters
 
@@ -885,19 +898,29 @@ Participants: GmailTray (`com.bearingkind.gmailtray`), TaskTray (`com.bearingkin
 
 **Declared by participants:**
 
-- GmailTray: dispatch topic `mail.received` with views `headers` and `full`.
+- GmailTray: dispatch topic `mail.received` with views `headers` and `full`, and policy `grantableViews: { observe: ["headers", "full"] }`. Besides the raw `from` header, the payload carries `fromAddress` (the sender's mailbox, normalized to lowercase) and `senderAuth` (`"pass"` when the message passed DMARC alignment for that address, otherwise `"fail"` or `"none"`), and the `headers` view includes both.
 - TaskTray: dispatch topics `task.created` and `task.status-changed`; wake entry `task.update` (`{ taskId, status }`).
 - Taskflow: wake entry `agent.run` (`{ project, prompt, label }`, `maxPerHour: 20`).
 
 **Automation `lupe-mail`** (grants: `observe` `mail.received` view `headers`; `wake` `dev.taskflow/agent.run`):
 
 ```js
-export const meta = { /* as in §9.6 */ };
+export const meta = {
+    id: "lupe-mail",
+    name: "Mail from Lupe starts an agent",
+    subscribe: [{
+        topic: "com.bearingkind.gmailtray/mail.received", view: "headers",
+        reason: "Notice mail from Lupe.",
+    }],
+    requests: [{ capability: "wake", target: "dev.taskflow/agent.run", reason: "Start an agent for Lupe's mail." }],
+    timeoutMs: 300,
+};
 
 export default {
     async dispatch(event, ctx) {
-        const { from, threadId } = event.payload;
-        if (!from.toLowerCase().endsWith("<lupe@example.com>")) return;
+        const { fromAddress, senderAuth, threadId } = event.payload;
+        // A display string like "Lupe <lupe@example.com>" can be forged; the authenticated address cannot.
+        if (fromAddress !== "lupe@example.com" || senderAuth !== "pass") return;
         await ctx.wake({ participant: "dev.taskflow", entry: "agent.run" }, {
             project: "inbox",
             prompt: `Read Gmail thread ${threadId} and create a TaskTray task for it.`,
@@ -1009,7 +1032,7 @@ Milestones. Every v1 feature belongs to exactly one:
 5. **M5, pipe** (§8.4), with the §17.3 example.
 6. **Later, bridges** (after a revision of §14).
 
-M1 needs no participant bundles: the §17.1 path runs entirely on automations, wake entries and published events.
+M1 needs no participant bundles: the §17.1 path runs entirely on automations, wake entries and published events. The §17.1 manifests, automations and Appendix C.1 are M1 conformance fixtures: they must register, obtain the stated grants, and complete the mail-to-review path end to end.
 
 ---
 
@@ -1068,14 +1091,14 @@ The current protocol version is 1. The bus picks the highest version both suppor
 ### B.2 Component → bus
 
 ```ts
-pair({ participantId: string; name: string; component: string /* "primary" or a components key */; componentName: string; launch?: Launch; joinToken?: string }) → { pairingId: string }
+pair({ participantId: string; name: string; component: string /* "primary" or a components key */; componentName: string; launch?: Launch }) → { pairingId: string }
 pairCommit({ pairingId: string; commitment: string /* SHA-256(nonceC), base64 */ }) → { nonceB: string }
 pairReveal({ pairingId: string; nonceC: string }) → {}   // both sides now compute the code (§13.3)
-pairConfirm({ pairingId: string }) → {}                  // the owner confirmed on the component side (§5.1 step 6)
+pairConfirm({ pairingId: string; joinToken?: string }) → {}   // the owner confirmed on the component side (§5.1 step 6); joins carry the token here (§5.3)
 issueJoinToken({}) → { token: string; expiresAt: string }   // primary component only (§5.3)
 // the key comes from the TLS session; each side derives the code itself (§5.1); the manifest and bundle follow with register (primary only)
 // pairing outcome arrives as the notification paired({ pairingId, approved: boolean })
-register({ manifest: Manifest; bundle?: string /* base64 zip */ }) → { grants: Grant[]; pending: Request[] }
+register({ manifest: Manifest; bundle?: string /* base64 zip */ }) → { grants: Grant[]; pending: Pending[] }
 unregister({}) → {}
 setEnabled({ enabled: boolean }) → {}
 serve({ wakeEntries?: string[]; notificationActions?: boolean }) → {}
@@ -1101,7 +1124,7 @@ kv.set({ key: string; value: unknown }) → {}
 kv.delete({ key: string }) → {}
 kv.list({ prefix?: string; cursor?: string; limit?: number /* ≤ 1000 */ }) → { keys: string[]; cursor?: string }
 kv.compareAndSet({ key: string; expected: { found: false } | { found: true; value: unknown }; value: unknown }) → { ok: boolean }
-grants({}) → { grants: Grant[]; pending: Request[] }
+grants({}) → { grants: Grant[]; pending: Pending[] }
 ```
 
 ### B.3 Bus → component (notifications)
@@ -1113,7 +1136,7 @@ action({ actionDeliveryId: string; action: NotificationAction; traceToken: strin
 cancel({ id: string /* deliveryId or invocationId */ })
 wake({ wakeId: string; entry: string; payload: unknown; source: { participant: string; verified: boolean }; traceToken: string })  // answer with ack(wakeId)
 paired({ pairingId: string; approved: boolean })
-grantsChanged({ grants: Grant[]; pending: Request[] })
+grantsChanged({ grants: Grant[]; pending: Pending[] })
 ```
 
 ### B.4 Error codes
@@ -1226,6 +1249,12 @@ type Request =
     | { capability: "export"; topic: string; view: string; reason: string }       // requested by the bridge itself
     | { capability: "import"; remoteTopic: string; reason: string };              // requested by the bridge itself
 
+// What a participant sees while a request is pending. A subscription is reported in the shape the participant wrote,
+// without the resolved capability, so the participant cannot learn whether the topic exists or what its mode is (§11.5).
+type Pending =
+    | { kind: "subscription"; listenerId: string; topic: string; view: string }
+    | { kind: "request"; request: Request };
+
 type Grant = Request & {
     grantee: string;
     schemaVersion?: number;
@@ -1234,7 +1263,7 @@ type Grant = Request & {
     resultSchemaHash?: string;
     entryContractHash?: string;
     policySnapshot?: Partial<TopicPolicy>;
-    bundleHash?: string;
+    approvedForVersion: string;
     approvedAt: string;
     expiresAt?: string;
     suspended: boolean;
@@ -1253,7 +1282,6 @@ The app submits:
   "version": "2.3.0",
   "description": "Tasks in the menu bar. Publishes task events when 'BearingKind Bus' is enabled in Settings.",
   "docsUrl": "https://bearingkind.com/tasktray/bus",
-  "component": "primary",
   "components": { "cli": { "name": "TaskTray CLI", "macosSigningIdentifier": "com.bearingkind.tasktray.cli" } },
   "launch": { "macos": { "bundleId": "com.bearingkind.tasktray" } },
   "topics": [
