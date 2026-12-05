@@ -6,7 +6,7 @@ The whole document `docs/spec.md` in this repository (read it in full). `README.
 
 ## Context
 
-The project is an installable, local-first event bus between independent applications, scripts and AI agents on one machine, optionally bridged to other machines. Its semantics come from the author's TypeScript library `@kuindji/reactive` (events with dispatch, collect and pipe modes). The author's motivating use case is in §17 of the spec.
+The project is an installable, local-first event bus between independent applications, scripts and AI agents on one machine, optionally bridged to other machines. Its semantics come from the author's TypeScript library `@kuindji/reactive` (events with dispatch, collect and pipe modes). The author's motivating use case is in §17 of the spec. A primary use, stated by the owner: the owner has several bus-enabled apps that know nothing about each other's events, there is no public registry or standard of events, and the owner asks their own AI agent to set up the wiring between them (Zapier-like owner automations, §17.4). Check that the spec supports this path well.
 
 The following are settled decisions by the owner. Do not argue against them; do point out where the spec fails to implement them well:
 
