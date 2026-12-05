@@ -11,7 +11,7 @@ The project is an installable, local-first event bus between independent applica
 The following are settled decisions by the owner. Do not argue against them; do point out where the spec fails to implement them well:
 
 1. The bus only delivers according to consents. It is agnostic to what a listener is (app, script, agent) and to what it does with an event.
-2. Listeners are code hosted by the bus with strict timeouts. The listener decides whether to wake its app; the bus never decides that.
+2. Listeners are code hosted by the bus with strict timeouts. The listener decides whether to wake its app; the bus never decides that. There are no listeners inside apps (no "connected listeners"): apps publish, and receive wakes and notification actions. The main source of listeners is the owner, or an agent acting for the owner (owner decision after round 6).
 3. Consent works like OAuth-style permission screens, granted by the machine owner, revocable.
 4. Remote transport is optional and pluggable; the bus core does not know where a bridge sends events.
 5. The bus is a separately installed, opt-in, documented service. Participant apps (some of them Mac App Store apps) advertise bus support openly; nothing is hidden.
