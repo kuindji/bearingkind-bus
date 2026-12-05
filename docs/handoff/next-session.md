@@ -1,3 +1,5 @@
+> **Done (2026-12-05).** Step 1 and review rounds 4–6 are complete; the spec is at Draft 2.0. Dispositions: `docs/reviews/round-{4,5,6}-*-disposition.md`. Waiting on the owner: (1) connected listeners vs hosted-only (Astra, rounds 2/3/5/6); (2) native QuickJS by default vs QuickJS-in-Wasm (Neon, rounds 4/5/6; currently the M1 fallback); (3) agent catalogue reads without owner presence (allowed, metadata only). Neon now needs the spec split into two prompts (see memory `reference_review_cli_mechanics`). Do not start new rounds without an owner request.
+
 # Handoff: language-neutral listeners, then review rounds 4–6
 
 Read this, then `docs/spec.md` (Draft 1.0) in full. Skim the `*-disposition.md` files in `docs/reviews/` to see what was already decided and why. Don't re-read the raw review reports unless a disposition points you to one.
