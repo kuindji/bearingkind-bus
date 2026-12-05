@@ -1,0 +1,19 @@
+# Round 5, Astra: disposition
+
+Reviewed Draft 1.5. 15 findings: 12 accepted, 2 accepted in part, 1 declined and left for the owner. Result: Draft 1.6.
+
+- **1 (Linux storage readable by Flatpaks with `xdg-data`).** Accepted in part. A Flatpak with `host`, `home` or `xdg-data` can reach `$XDG_DATA_HOME`, and `0700` does not help against the same UID. Storage is now encrypted and authenticated with a Secret Service key. The bus reads each Flatpak participant's permissions from `.flatpak-info`, and apps that can reach the store or the secrets service are labelled "can read the bus's data on this computer" and treated as unsandboxed code (§4.3). M3 tests both cases (§13.5). Full isolation from such apps is not claimed, because no same-UID storage location is out of their reach.
+- **2 (enroll nonce delivered to another running copy).** Accepted. The enroll open now uses `allowsRunningApplicationSubstitution = false` and the running-copy check, and M1 tests a second running copy (§5.1).
+- **3 (connected listeners).** Declined and left for the owner. This is the open owner decision recorded in the handoff: connected dispatch listeners are kept, and collect/pipe are hosted-only by default. Astra has now argued for hosted-only everywhere three times.
+- **4 (target loses verification).** Accepted. A change of status or provenance now also suspends grants others hold on the participant's topics and entries, and discards held wakes. Grants record `targetStatus` (§5.3, Appendix C).
+- **5 (X11 without polkit).** Accepted in part. Widening actions on X11 without polkit need the owner passphrase. Catalogue, dry run and proposals stay available. The spec now says that X11 keystroke snooping makes owner presence best effort there, and recommends Wayland (§13.2).
+- **6 (old code using a revision's grants).** Accepted. Invocations are bound to the automation content hash, and activating a new version ends the old invocations' side-effect authority (§9.6).
+- **7 (token bucket exceeds `maxPerHour`).** Accepted. Hourly limits are rolling 60-minute windows, and the conformance suite tests a burst followed by spaced wakes (§13.7).
+- **8 (relative `$ref` from inline schemas).** Accepted. Verified against RFC 3986 §5.2.3: `schemas/task.json` against `manifest:topic/task.created/schema` resolves under `topic/task.created/`. There is now one `bundle:` URI space: inline schemas live under the reserved `/.manifest/` and refer to files by absolute paths. All examples now use `/schemas/…`, and validation, hashing and the catalogue share the map (§6.4, §6.5).
+- **9 (collect answer shape under the view-hash exception).** Accepted. For collect, the result schema hash and `maxAnswerBytes` must also be unchanged (§6.5).
+- **10 (hosted idempotency keys).** Accepted. Keys are exposed in WIT and JavaScript, scoped to waker and full target. Reuse with a different payload is refused for explicit keys; default ordinal keys are treated as new wakes (§10.2, Appendix D).
+- **11 (failed action retry).** Accepted. A failed action record is kept until dismissed or expired, re-checks run on manual retry, and the M1 fixture covers *Approve* while TaskTray is disabled (§10.4, §12.4).
+- **12 (dry run results for collect/pipe).** Accepted. `DryRunResult.result` now carries the answer/abstain or the pipe step, patch, removal, abort reason and merged payload (Appendix E).
+- **13 (exporting approved wiring).** Accepted. Added `bkbus automation export` and `propose --replaces <hash>` (§13.6).
+- **14 (500-character title into a 300-character body).** Accepted. Over-long titles and bodies are cut at a grapheme boundary with "…", and the M1 fixture covers it (§10.4).
+- **15 (milestone duplicates).** Accepted. Token joins appear only in M2. M1 lists every automation command, and §17.4 runs with only those.
