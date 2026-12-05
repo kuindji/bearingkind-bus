@@ -6,7 +6,7 @@ The whole document `docs/spec.md` in this repository (read it in full). `README.
 
 ## Context
 
-The project is an installable, local-first event bus between independent applications, scripts and AI agents on one machine, optionally bridged to other machines. Its semantics come from the author's TypeScript library `@kuindji/reactive` (events with dispatch, collect and pipe modes). The author's motivating use case is in §16 of the spec.
+The project is an installable, local-first event bus between independent applications, scripts and AI agents on one machine, optionally bridged to other machines. Its semantics come from the author's TypeScript library `@kuindji/reactive` (events with dispatch, collect and pipe modes). The author's motivating use case is in §17 of the spec.
 
 The following are settled decisions by the owner. Do not argue against them; do point out where the spec fails to implement them well:
 
@@ -21,7 +21,7 @@ The following are settled decisions by the owner. Do not argue against them; do 
 - Internal contradictions, undefined terms, ambiguous or underspecified semantics (especially delivery modes, ordering, timeouts, failure handling, schema/view projection, consent evaluation, trace propagation).
 - Security and privacy gaps: identity spoofing, consent bypass, data leakage through views/logs/KV/notifications/bridges, abuse via wake, denial of service.
 - Platform feasibility on macOS (including sandboxed Mac App Store participants) and Linux. Flag claims that are wrong or unverifiable.
-- Missing pieces an implementer would need to build v1 (§18) without guessing.
+- Missing pieces an implementer would need to build v1 (§20) without guessing.
 - Scope problems: things that are over-engineered for v1, or things missing that v1 needs.
 
 ## Report format
