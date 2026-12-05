@@ -1,7 +1,7 @@
 # bearingkind-bus specification
 
 **Working name.** `bearingkind-bus` is a placeholder; the final name is undecided.
-**Status:** Draft 1.1, 2026-12-05. Not yet implemented. Review history is in `docs/reviews/`.
+**Status:** Draft 1.2, 2026-12-05. Not yet implemented. Review history is in `docs/reviews/`.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119.
 
@@ -126,7 +126,9 @@ Where the platform can tell the bus which program is connecting, the bus records
 
 A participant is **verified** when all its components have verified attributes consistent with each other (§5.3). Otherwise it is **unverified**. Automations are always verified: their identity is the owner's.
 
-What verification adds is **vendor provenance**: the bus knows which developer signed the code. Identity itself comes from pairing for every participant: an unverified participant is exactly the program the owner approved in a two-sided pairing, and the bus binds its namespace to its approved keys (§5.3). So unverified participants may hold every capability. The Owner UI MUST label unverified participants on every screen that mentions them, and approval rows for `transform` and `export` to an unverified participant carry an additional warning that the developer could not be confirmed.
+What verification adds is **vendor provenance**: the bus knows which developer signed the code. Identity itself comes from pairing for every participant: an unverified participant is exactly the program the owner approved in a two-sided pairing, and the bus binds its namespace to its approved keys (§5.3). So unverified participants may hold every capability.
+
+The Owner UI shows provenance as follows: for Developer ID builds, the organization name of the developer certificate next to the team ID; for Mac App Store builds, "Mac App Store, team <ID>", because Apple's re-signing leaves no developer name in the signature; for Flatpak, as described above. Verification binds a participant to a team on first use. It does not prove that the team is the vendor the owner expects. The Owner UI MUST label unverified participants on every screen that mentions them, and approval rows for `transform` and `export` to an unverified participant carry an additional warning that the developer could not be confirmed.
 
 **Installation binding (macOS apps over TCP).** Sandboxed apps connect over loopback TCP, where the bus cannot read the peer's audit token. For a participant whose manifest declares a macOS launch target, the bus binds the connecting key to an installed application instead:
 
@@ -135,11 +137,13 @@ The sequence, which runs between steps 4 and 6 of §5.1:
 1. The component's `pair` names the bundle ID it claims (its launch target). After the commitment check, the bus looks the bundle ID up with Launch Services and puts the request in the queue as **"an app claiming to be <name> (<bundle ID>)"**, with the name and icon of the installation(s) found. No challenge is sent yet.
 2. The owner chooses the installation in the Owner UI (if Launch Services found only one, the owner confirms it). The bus checks its signature statically (`SecStaticCode` against the code requirement above). From now on, the participant's display **name and icon come from that installation**, never from `pair`.
 3. The bus checks running copies with `NSRunningApplication.runningApplications(withBundleIdentifier:)`. If a copy at another location is running, it stops and tells the owner.
-4. The bus opens `bearingkind-bus-challenge://pair?pairingId=<id>&challenge=<32 random bytes, unpadded base64url>` in that installation with `NSWorkspace.open(_:withApplicationAt:configuration:)`, `activates = false` and `allowsRunningApplicationSubstitution = false`, so that a running copy at another location cannot receive it. The participant app declares the URL scheme `bearingkind-bus-challenge` and returns the challenge with `pairChallenge` on the TLS connection that started the pairing, within 60 s.
-5. Only the chosen installation receives the URL, so a program that claims another app's bundle ID cannot answer it. If the challenge does not come back in time, the pairing fails: a component that names a macOS launch target must prove it is that installation. A component without a launch target (a CLI, a helper) skips installation binding.
+4. The bus opens `bearingkind-bus-challenge://pair?pairingId=<id>&challenge=<32 random bytes, unpadded base64url>` in that installation with `NSWorkspace.open(_:withApplicationAt:configuration:)`, `activates = false` and `allowsRunningApplicationSubstitution = false`, so that a running copy at another location cannot receive it. The participant app declares the URL scheme `bearingkind-bus-challenge` and, within 60 s, sends `pairChallenge` on the TLS connection that started the pairing with `proof = HMAC-SHA-256(challenge, "challenge" ‖ E ‖ componentPublicKey)`, where `E` is that connection's TLS exporter value (§13.3). The challenge itself never travels over TLS, so a relay between the app and the bus cannot pass installation binding with its own key. The app MUST ignore challenge URLs whose `pairingId` does not name a pairing it started and that is waiting for a challenge.
+5. Only the chosen installation receives the URL, so a program that claims another app's bundle ID cannot answer it. If no valid proof arrives in time, the pairing fails: a component that names a macOS launch target must prove it is that installation. A component without a launch target (a CLI, a helper) skips installation binding.
 6. The owner then compares pairing codes (§5.1 step 6 onwards).
 
-On every later TCP connection from the participant, the bus checks the recorded installation statically again before accepting it.
+On every later TCP connection from the participant, the bus checks the recorded installation statically again before accepting it. It MAY reuse an earlier result while the installation's path, the main executable's code-directory hash and the bundle's modification time are all unchanged.
+
+A build that answers the challenge but fails the code requirement or the signature properties below (an Apple Development, ad hoc or TestFlight build, or one that allows library injection) pairs as **unverified**, and the Owner UI shows why. Its installation is still the approved launch target.
 
 A participant that passes installation binding is **verified** with the installation's team ID and signing identifier, provided the static check also passes these signature properties:
 
@@ -193,7 +197,7 @@ This is how Mac App Store apps become verified. The M1 prototype must confirm th
 ### 5.4 Lifecycle
 
 - **Management authority.** Only the primary component may call `register`, `unregister` and `setEnabled`. Other components (a CLI) never submit or change the manifest or bundle; they only pair (as a join) and then use the participant's topics, KV and grants. A participant therefore has one manifest version at a time, set by its primary component, and a CLI of a different version cannot overwrite it.
-- `register` submits a manifest version and bundle (§9.5). A manifest version has a **label**, `manifest.version`, and a **content hash**, `SHA-256(JCS(manifest) ‖ SHA-256(bundle))` (the bundle hash is of empty input when there is no bundle). Registering the active label with the same content hash is a no-op and does not count against the rate limit (default 10 per hour per participant). Registering a label that was already used, with a different content hash, fails with `immutable-version`. **Rollback**: re-registering a (label, content hash) pair the bus has recorded before is allowed, provided every topic it declares has the same mode and, for its `schemaVersion`, the same schema hash that the bus remembers for that version; topics then return to that older version, and grants follow the §6.5 rules for a version change. The bus keeps only the active bundle on disk; earlier versions are remembered by hash. A new label installs as described in §9.5, and the bus records (label, content hash) in the audit log.
+- `register` submits a manifest version and bundle (§9.5). A manifest version has a **label**, `manifest.version`, and a **content hash**, `SHA-256(JCS(manifest) ‖ bundleHash)`, where `bundleHash` is the bundle's 32-byte content hash (§9.5), that of an empty bundle when there is none. Registering the active label with the same content hash is a no-op and does not count against the rate limit (default 10 per hour per participant). Registering a label that was already used, with a different content hash, fails with `immutable-version`. **Rollback**: re-registering a (label, content hash) pair the bus has recorded before is allowed, provided every topic it declares has the same mode and, for its `schemaVersion`, the same schema hash that the bus remembers for that version; topics then return to that older version, and grants follow the §6.5 rules for a version change. The bus keeps only the active bundle on disk; earlier versions are remembered by hash. A new label installs as described in §9.5, and the bus records (label, content hash) in the audit log.
 - **Removals.** A new manifest version that drops a topic or wake entry suspends the grants others hold on it for 30 days, as `unregister` does; re-declaring it within that time restores them after owner review. The bus remembers each topic name's mode and highest `schemaVersion` permanently, so a re-declared topic cannot change mode or reuse a version. A version that drops a component from `components` revokes that component's paired key.
 - `unregister` removes a participant: its topics, listeners, KV namespace and the grants it holds. Grants other grantees hold on its topics or wake entries are suspended, not deleted, for 30 days. Its component keys are revoked and its connections closed, as for a retired key (§5.3). The **binding** of its participant ID is kept for the same 30 days: within that time, only the same binding identity (or the owner's replace-key flow) can register under the ID, and its re-registration restores the suspended grants after owner review.
 - A participant has two independent switches, and is **active** only when both allow it:
@@ -226,7 +230,7 @@ The publisher declares the most that may ever happen on its topic. Grants can on
 | Policy field | Applies to | Values | Default |
 |---|---|---|---|
 | `triggerableBy` | all | `publisher-only` \| `granted` | `publisher-only` |
-| `grantableViews` | all | per capability (`observe`, `respond`, `transform`, `export`), the views that may be granted | `["full"]` for the topic's own capability; none for `export` |
+| `grantableViews` | all | per capability (`observe`, `respond`, `transform`, `export`), the views that may be granted | `["full"]` plus every declared view for the topic's own capability; none for `export` |
 | `bands` | collect, pipe | the bands listeners may be placed in (§8.1) | `["normal"]` |
 | `strategies` | collect | permitted collect strategies (§8.3) | all strategies compatible with the result schema |
 | `maxListenerTimeoutMs` | all | upper bound for one listener invocation | the bus maximum for the mode (§8.5) |
@@ -252,7 +256,7 @@ Schemas use a restricted subset of JSON Schema 2020-12 so that validating untrus
 - `format` is an annotation only; the bus does not validate it.
 - Schemas written inline in the manifest have the canonical base URI `manifest.json`, with the JSON pointer of their location in the manifest; bundle files have URIs relative to the bundle root (§6.5).
 - Schemas are limited to 64 KiB serialized and 32 levels of nesting.
-- Validation of one instance is bounded: instances nested deeper than 32 levels are rejected, and the validator stops with `invalid-payload` after 100 000 evaluation steps.
+- Validation of one instance is bounded: instances nested deeper than 32 levels are rejected, and the validator stops with `invalid-payload` after 100 000 evaluation steps. Steps are weighted by work: comparing a value with an `enum` member or a `const` costs one step per 64 bytes compared, `uniqueItems` one step per pair of items compared, and `pattern` one step per 64 bytes scanned. At registration, an `enum` may have at most 1 000 members, and each `enum` member or `const` value at most 4 KiB serialized.
 
 **Topic root.** The root of every payload schema MUST be `type: object` with its top-level fields declared in `properties`. At the root, only `type`, `properties`, `required`, `additionalProperties`, `$defs`, `$schema`, `$id`, `title` and `description` are allowed, and `additionalProperties` MUST be `false`. Root-level combinators and object-count constraints (`allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, `dependentRequired`, `dependentSchemas`, `minProperties`, `maxProperties`, `propertyNames`) are rejected at registration. Any constraint inside a field's own subschema is allowed. This makes projection well defined. Result schemas of collect topics have no views and are exempt from this rule; a result schema only has to be compatible with the strategies the topic permits (§8.3). A root that consists only of a `$ref` into the manifest or bundle (as in the examples) is resolved first, and the rule applies to the schema it points to.
 
@@ -437,7 +441,7 @@ The owner may change these values. The short defaults are deliberate: a listener
 
 Compiling a hosted listener's module happens once per worker for each bundle version, under its own CPU limit (§9.2); a module that fails to load suspends its listener. Because every invocation runs in a fresh instance (§9.2), a component's initialization, and a JavaScript module's top-level code, run on every invocation, and that time **counts** against the invocation's deadline.
 
-**Clocks.** Deadlines, backoff and rate-limit windows use a monotonic clock that does not advance while the machine sleeps, so a laptop waking up does not fail every in-flight invocation. Only `expiresAt` and expiry of tokens, records and grants use the wall clock. Starting a worker and loading a module do not count against an invocation's deadline.
+**Clocks.** Deadlines, backoff and rate-limit windows use a monotonic clock that does not advance while the machine sleeps, so a laptop waking up does not fail every in-flight invocation. Only `expiresAt` and expiry of tokens, records and grants use the wall clock.
 
 An invocation's deadline starts when the invocation starts, not when the event is queued. Waiting for a free slot (§13.7) counts against an event's expiry and against the overall deadline of a collect or pipe, but not against the listener's own deadline.
 
@@ -478,7 +482,7 @@ JavaScript is one supported way to write listeners, not a privileged one: the Ja
 | Several embedded interpreters (JavaScript, Lua, Python) | Each engine is another parser and runtime to sandbox and audit, and the bus would still decide which languages exist. |
 | V8 isolates | Fast, but JavaScript only (WebAssembly without the component model has no interface language), and a much larger engine. |
 
-**Engine.** The reference engine is **Wasmtime**, with component-model support. All functions of the listener interface are synchronous, so components built for WASI 0.2 and for WASI 0.3 can implement it. In v1 the worker runs listener code with **Pulley**, Wasmtime's portable interpreter, and never generates native code at run time:
+**Engine.** The reference engine is **Wasmtime**, with component-model support. All functions of the listener interface are synchronous. v1 hosts components built against WASI 0.2 (0.2.0 or any later 0.2.x, linked semver-compatibly), for example with the Rust target `wasm32-wasip2`. WASI 0.3, which replaces `wasi:io` streams with component-model asynchronous types, is not supported in v1 (§19). In v1 the worker runs listener code with **Pulley**, Wasmtime's portable interpreter, and never generates native code at run time:
 
 - On macOS, Wasmtime makes compiled native code executable by changing anonymous memory with `mprotect`, not through `MAP_JIT`. Under the hardened runtime that requires the `com.apple.security.cs.allow-unsigned-executable-memory` entitlement, which the worker does not have (below). With Pulley no executable memory is created, so the worker keeps its single entitlement. On Linux, the seccomp filter refuses every request for executable memory.
 - Pulley is roughly ten times slower than native code. Listeners are short filters, and the M1 acceptance test (below) measures the overhead against the timeouts of §8.5. Native compilation is an open question (§19).
@@ -489,29 +493,35 @@ JavaScript is one supported way to write listeners, not a privileged one: the Ja
 - **macOS worker.** The worker is a separately signed helper executable, with the hardened runtime that notarization requires, its own bundle identifier and exactly one entitlement, `com.apple.security.app-sandbox`: no network, file-access, Apple-event, keychain-sharing, executable-memory or inheritance entitlements. The bus closes every inherited descriptor except the channel before exec.
   - App Sandbox confines the worker to its own container. Programs it could spawn inherit the same sandbox and gain nothing. It cannot read the bus's storage, which lives outside any container (§13.5), or the bus's keychain items, which are in an access group the worker's signature does not have. Keychain access groups in a Developer ID (non-App-Store) app require the bus to embed a Developer ID provisioning profile; the bus distribution does so.
   - All workers share one container, because they share one signing identity. Each worker works only in its own subdirectory of the container, which the bus creates at start and removes at exit; the bus empties the whole container whenever no worker is running. Nothing therefore persists once the workers have been idle, but while workers of different grantees run at the same time, a worker whose engine had been exploited could still pass data to another through the container. The bus is signed by the same team as the worker, so its container access should not trigger the App Data protection prompt; the M1 acceptance test confirms that. This residual risk is accepted for v1 and tracked in §19.
+  - **What App Sandbox leaves open.** App Sandbox restricts files, network and keychain, but a sandboxed process can still open URLs through Launch Services (a browser URL that carries data, or another app's URL scheme, including `bearingkind-bus://`), read and write the general pasteboard, and post and observe Darwin notifications. Only a worker whose engine had been exploited could use them, but they are channels for exfiltration and between grantees. The M1 prototype evaluates closing them, for example by dropping the worker's bootstrap port after sandbox initialization and before any listener code loads. Until that is shown to work, on macOS the OS layer protects bus storage, keys and the network stack, but not against exfiltration through these channels (§19 item 3).
   - The deprecated `sandbox_init` named profiles are not an option: processes built against macOS SDK 27 or later are killed if they opt into them (`sandbox_init(3)`). The undocumented custom-profile form is not used either.
 - **Linux worker.** The worker runs in empty user, mount, PID, network and IPC namespaces with no mounted file systems beyond what the runtime needs read-only, under a seccomp filter that allows only the system calls the runtime needs and, once it is installed (before any listener code is loaded), refuses mappings and protection changes that request executable memory, and with Landlock denying all file access where available. Distributions that restrict unprivileged user namespaces (Ubuntu 24.04 and later, through AppArmor) need the AppArmor profile the bus package installs. If any part of the sandbox cannot be set up, the worker does not start and hosted listeners stay suspended (fail closed); the Owner UI says why.
 - **Two layers.** The OS sandbox is the security boundary. The Wasm sandbox adds capability restriction (a component can call only the imports the worker links, Appendix D.2) and resource limits, but is not relied upon alone.
-- **Acceptance test.** M1 (§20) is complete only when a packaged worker has been shown, on a release build, to complete a valid invocation of a component and of a JavaScript module, to fail reading the bus's consent store, bundles and keychain items, to fail opening network connections, to fail creating executable memory, to confine any process it spawns to the same sandbox, and to fail writing outside its container. The test runs on every macOS version and SDK the release supports. M1 also measures, on the slowest supported hardware, the time from the start of an invocation to the first instruction of a trivial handler, for a component and for a JavaScript module; the budget is 20 ms at the 95th percentile, a small part of the 300 ms the §17.1 automations use.
+- **Acceptance test.** M1 (§20) is complete only when a packaged worker has been shown, on a release build, to complete a valid invocation of a component and of a JavaScript module, to fail reading the bus's consent store, bundles and keychain items, to fail opening network connections, to fail creating executable memory, to confine any process it spawns to the same sandbox, and to fail writing outside its container. The test also records whether the worker can open a URL, read or write the pasteboard, or post a Darwin notification another worker observes (below). The test runs on every macOS version and SDK the release supports. M1 also measures, on the slowest supported hardware, the time from the start of an invocation to the first instruction of a trivial handler, for a component and for a JavaScript module: with a running worker the budget is 20 ms at the 95th percentile, and from a cold start with cached compiled code (§9.2, loading code) 150 ms. Both are small parts of the 300 ms the §17.1 automations use and the 500 ms of §17.2.
 
 **Instances.**
 
 - **A fresh instance per invocation.** Each in-flight invocation gets its own Wasmtime store and component instance, on its own thread inside the grantee's worker, created from the module's compiled code (which the worker keeps in memory) and destroyed when the invocation ends. Nothing survives between invocations; the only state the bus provides between invocations is KV (§9.4), which compute-only handlers cannot write. Invocations of different modes, and concurrent collect or pipe invocations, run at the same time in separate instances, within the per-grantee slot limit (§13.7).
-- **Memory.** An instance's linear memories are limited to 16 MiB in total (default), and its tables and nested instances are bounded. At most 32 invocations are in flight on the node (§13.7), so listener linear memory never exceeds 512 MiB in total. An instance that exceeds its limit traps and the invocation fails.
-- **Deadline.** The deadline (§8.5) is enforced by epoch interruption: the worker advances the engine's epoch every millisecond of monotonic time, and an instance that reaches its deadline traps. Blocking calls (`wasi:io/poll`, Appendix D.2) end at the deadline. Fuel metering is not used, because deadlines are time budgets, not instruction counts. If an invocation is still running 500 ms after its deadline (for example, stuck in a host call), the bus kills the worker process.
+- **Memory.** An instance's linear memories are limited to 16 MiB in total (default). An instance may have at most 4 linear memories, 16 core instances and 20 000 table elements, and a Wasm stack of 512 KiB. At most 32 invocations are in flight on the node (§13.7), so listener linear memory never exceeds 512 MiB in total. An instance that exceeds its limit traps and the invocation fails.
+- **Deadline.** The deadline (§8.5) is enforced by epoch interruption: the worker advances the engine's epoch every millisecond of monotonic time, and an instance that reaches its deadline traps. A call that would block (`wasi:io/poll`, Appendix D.2) traps at once: a listener has no I/O to wait for, and must not hold a slot without using CPU. Fuel metering is not used, because deadlines are time budgets, not instruction counts. If an invocation is still running 500 ms after its deadline (for example, stuck in a host call), the bus kills the worker process.
 - **Invocation end.** An invocation ends when the exported handler returns, or when the instance traps; a trap is a failure. Host calls are synchronous: each returns once the bus has accepted or refused the request (§9.3), so when the handler returns, nothing it started is still pending.
-- **What compute-only means.** In collect and pipe invocations the worker links the `act` interface (Appendix D) to an implementation that refuses every call with `not-permitted`. Compute-only handlers make concurrent invocation and early cancellation safe, because cancelling them cannot leave a half-done side effect. They are **not** a confidentiality boundary: a grantee whose listener sees fields in a collect or pipe invocation may find ways (timing, memory pressure, crashes) to carry that information into its own dispatch handlers. Consent screens therefore treat `respond` and `transform` like `observe`: **"can read and keep: <fields>"**.
+- **The bus does not trust the worker.** Every host call on the worker's channel carries the ID of the invocation it belongs to. The bus refuses calls for invocations that have ended and `act` calls for collect and pipe invocations, and takes the grantee, listener, invocation mode and trace context from its own record of the invocation, never from the worker. Among one grantee's concurrent invocations, attribution rests on the worker: an exploited worker could attach a call to another of its own in-flight invocations, at most choosing the shallowest trace context among them. Rate limits (§12.3) remain the backstop.
+- **What compute-only means.** In collect and pipe invocations the worker links the `act` interface (Appendix D) to an implementation that refuses every call with `not-permitted`, and the bus refuses such calls in any case. Compute-only handlers make concurrent invocation and early cancellation safe, because cancelling them cannot leave a half-done side effect. They are **not** a confidentiality boundary: a grantee whose listener sees fields in a collect or pipe invocation may find ways (timing, memory pressure, crashes) to carry that information into its own dispatch handlers. Consent screens therefore treat `respond` and `transform` like `observe`: **"can read and keep: <fields>"**.
+- **Worker memory.** A worker's whole footprint (compiled code, engine state, instances) is limited, by default to 128 MiB for a worker that runs invocations and 512 MiB for a compile worker. On Linux the bus puts each worker in its own cgroup with `memory.max` (the bus's user unit has `Delegate=yes`). On macOS the bus samples the worker's physical footprint (`proc_pid_rusage`, `ri_phys_footprint`) every 100 ms and kills the worker past the limit. Across all workers the footprint is limited to 1 GiB: when it is reached, the bus stops idle workers, least recently used first, and further worker starts wait. A worker killed for memory fails its running invocations; a compile worker killed for memory fails the module's load.
 - If a worker crashes, every invocation running in it fails, the bus restarts the worker, and each failure counts towards the circuit breaker of its listener (§8.6).
 - Workers start on demand and exit after 60 s without invocations. At most 32 workers run at once (owner-configurable); when the limit is reached, the bus stops the least recently used idle worker, and invocations for a grantee without a worker wait for a slot.
 
 **Loading code.**
 
-- The bus process never parses or compiles listener code. Every module is compiled inside its own grantee's worker.
-- **Components** are compiled (to Pulley bytecode) once per worker for each bundle version, within a limit of 2 s of CPU time per module. A module fails to load if it exceeds the limit, is not a valid component, imports anything outside the permitted set (Appendix D.2), or exports no handler interface.
-- **JavaScript modules** are compiled to QuickJS bytecode inside an instance of the JavaScript runtime in the grantee's worker, once per worker for each bundle version, within a limit of 200 ms of CPU time. Each invocation then instantiates the JavaScript runtime fresh, loads the bytecode and runs the module's top-level code. The JavaScript runtime itself is compiled when the bus is built, and its compiled form is part of the signed worker executable.
-- **Compiled-code cache.** Wasmtime does not validate precompiled code when it loads it, and QuickJS does not verify bytecode. A worker MAY hand compiled code to the bus, which stores it in bus storage (§13.5), authenticated with the store's integrity key and keyed by (grantee, module content hash, engine build), and gives it back only to a worker of the same grantee running the same engine build. Compiled code is never shared between grantees. A worker whose engine had been exploited can therefore poison only its own grantee's cache, which runs with that grantee's authority anyway. Cache entries are removed with the bundle version they belong to.
-- At `register`, the bus has the participant's worker load every module of the new bundle before installing the version (§9.5); if any module fails to load, `register` fails with `invalid-bundle`. A module that fails to load later (for example after an engine update changes compile times) suspends its listener, and the Owner UI says why.
-- Starting a worker and loading a module do not count against an invocation's deadline. They do count against the event's expiry and against the overall deadline of a collect or pipe (§8.5).
+- The bus process never parses or compiles listener code.
+- **Compile workers.** Modules are compiled in a **compile worker**: a fresh worker process of the grantee, in the same sandbox as its other workers, that receives only module bytes (never events, KV or host calls) and exits when done. The bus starts one when a bundle version is registered (§9.5), when an automation is approved (§9.6), and when compiled code is missing (for example after an engine update).
+- **Components** are compiled to Pulley bytecode. A component fails to load if it is not a valid component, imports anything outside the permitted set (Appendix D.2), exports no handler interface, has more than 10 000 functions or a function body larger than 256 KiB, or compiles to more than 16 MiB of code. Exports other than the handler interfaces (for example `wasi:cli/run`) are ignored.
+- **JavaScript modules** are compiled to QuickJS bytecode inside an instance of the JavaScript runtime, under a fixed Wasmtime fuel budget, which is deterministic across machines. M1 sets the budget so that the largest module the bundle limits allow compiles within it, and the conformance suite fixes the value. The compile worker then evaluates the module once in a fresh instance, under the same fuel budget and with every host call refused, and records which handlers its default export provides (Appendix A). If at run time the export lacks the handler for an invocation's mode, that invocation fails.
+- The JavaScript runtime itself is compiled when the bus is built; its compiled form is part of the signed worker executable.
+- **Backstops.** A compile worker that uses more than 30 s of CPU time is killed, and the module fails to load. Compiling is charged to the grantee, outside its invocation CPU budget (§13.7). A grantee's compiled code is limited to 32 MiB in total.
+- **Compiled-code cache.** The bus stores every compile result in bus storage (§13.5), authenticated with the store's integrity key and keyed by (grantee, module content hash, engine build), and gives it only to workers of the same grantee running the same engine build. Only compile workers produce cache entries. A worker that runs invocations never writes to the cache, so an exploit triggered by event data cannot outlive that worker. Wasmtime does not validate precompiled code when it loads it, and QuickJS does not verify bytecode, so compiled code is never shared between grantees. Entries are removed with the bundle version or automation they belong to.
+- At `register`, the bus compiles every module of the new bundle before installing the version (§9.5). If any module fails to load, or compilation has not finished within 60 s, `register` fails with `invalid-bundle`, naming the module and the reason. A module that fails to load later suspends its listener, and the Owner UI says why.
+- **Cold starts.** An invocation for a grantee without a running worker waits for a worker to start and load its compiled code from the cache. Nothing is compiled on this path, except after an engine update. Starting a worker and loading code do not count against the invocation's deadline. They do count against the event's expiry and against the overall deadline of a collect or pipe (§8.5).
 
 ### 9.3 Listener API
 
@@ -519,8 +529,8 @@ The listener interface is the WIT package in Appendix D. It has three parts:
 
 | Part | Functions | Available in |
 |---|---|---|
-| `compute` (imported) | `deadline`, `kv-get`, `kv-list`, `log` | every handler |
-| `act` (imported) | `kv-set`, `kv-delete`, `kv-compare-and-set`, `wake`, `publish`, `notify` | dispatch and notification-action handlers; in collect and pipe handlers every call fails with `not-permitted` |
+| `compute` (imported) | `remaining-ms`, `kv-get`, `kv-list`, `log` | every handler |
+| `act` (imported) | `kv-set`, `kv-delete`, `kv-compare-and-set`, `wake`, `publish`, `notify` | dispatch and notification-action handlers; in collect and pipe handlers every call fails with `not-permitted` (in the JavaScript binding these methods are absent from `ctx`) |
 | handlers (exported) | `dispatch`, `collect`, `pipe`, `handle-action` (§10.4) | a listener implements the handlers for the modes of the topics it subscribes to (Appendix A) |
 
 Payloads, answers, pipe patches, notification `data` and KV values cross the interface as JSON text (RFC 8259). The bus parses every JSON value it receives; a value that does not parse is refused like any other invalid value (`invalid-payload` for a call, a failed answer or `skipped-invalid` step for a handler's result).
@@ -546,7 +556,7 @@ export default {
 };
 
 interface ComputeContext {
-    readonly deadline: number;                     // epoch milliseconds
+    remainingMs(): number;                         // milliseconds left before the deadline
     readonly kv: {
         get(key: string): Promise<{ found: false } | { found: true; value: unknown }>;
         list(opts?: { prefix?: string; cursor?: string; limit?: number }): Promise<{ keys: string[]; cursor?: string }>;
@@ -592,7 +602,8 @@ interface ActContext extends ComputeContext {
 
 - A **bundle** is a zip archive containing the listener modules (components and JavaScript modules, §9.2) and any schemas they reference. It is submitted with `register`. Limits: 2 MiB compressed, 4 MiB expanded, 256 entries. The bus checks the expanded size and entry count from the archive directory before extracting, and stops extracting if the actual output exceeds them.
 - Every entry path and every resolved JavaScript import MUST stay inside the bundle: absolute paths, `..` segments, symlinks and duplicate entries are rejected.
-- The bus records the bundle's SHA-256 hash with the manifest version. Every grant to the participant is approved against that hash.
+- **Bundle hash.** A bundle's content hash is SHA-256 over the RFC 8785 serialization of the array of `[path, lowercase hex SHA-256 of the file's bytes]` pairs for every file, sorted by path in UTF-8 byte order. It does not depend on how the archive was made, so re-zipping identical files gives the same hash, and comparing two versions' arrays gives the list of changed files.
+- The bus records the bundle hash with the manifest version. Every grant to the participant is approved against that hash.
 - A bundle whose content differs from the recorded one under the same manifest label is rejected (`immutable-version`, §5.4).
 - **Code updates.** Grants belong to the grantee, not to individual listeners (§11.2), and the participant's own app can use the same grants through connected listeners at any time. Asking the owner to confirm each new bundle would therefore protect nothing and teach the owner to click through prompts. So:
   - A new manifest version with a new bundle becomes **active** immediately. Grants for requests that are unchanged and no wider (§6.5) carry over to it. Requests that are new or wider wait as pending consent requests (§11.3) while the rest of the version runs.
@@ -618,9 +629,9 @@ Automations are hosted listeners written by the owner, in the Owner UI or with t
   }
   ```
 - The manifest follows the `AutomationManifest` type in Appendix C. `subscribe` entries imply the matching `observe`, `respond` or `transform` requests, which the bus derives; `requests` lists only the other capabilities (`wake`, `notify`, `trigger`). An automation may declare `topics` of its own, `retry`, and a `band` per subscription.
-- **The manifest is data, never code.** The bus learns what an automation needs only from its manifest and never runs automation code to find out. The owner approves the manifest and the code together, identified by the automation's content hash, `SHA-256(JCS(manifest) ‖ SHA-256(bundle))`. The Owner UI's editor shows the manifest as a form beside the code.
-- Hosted listeners and automations may trigger only **dispatch** topics (`publish`); the listener interface has no collect or pipe call. A `trigger` request from an automation for a collect or pipe topic is rejected.
-- An automation's identity is `owner/<id>`. Its own topics are named `owner/<id>/<name>`.
+- **The manifest is data, never code.** The bus learns what an automation needs only from its manifest and never runs automation code to find out. The owner approves the manifest and the code together, identified by the automation's content hash: the bundle hash (§9.5) of its files, `automation.json` included. Automations typed into the Owner UI or proposed from a directory have no archive; the hash is computed over their files the same way. The Owner UI's editor shows the manifest as a form beside the code.
+- Hosted listeners and automations may trigger only **dispatch** topics (`publish`); the listener interface has no collect or pipe call, and `publish` to a collect or pipe topic is refused with `policy-forbids`. A `trigger` request from an automation for a collect or pipe topic is rejected.
+- An automation's identity is `owner/<id>`. Its own topics are named `owner/<id>/<name>`. Its listener ID, used in trace chains (§12.1) and action records (§10.4), is its automation ID.
 - Each automation has an `enabled` switch in the Owner UI and the owner CLI. A disabled automation is inactive in the sense of §5.4. Deleting an automation removes its grants, topics and KV namespace.
 - Automations are stored in bus-owned storage and bound by content hash to their grants, like bundles. **Every** change to an automation's manifest or code requires owner confirmation, with a diff shown, even if the requested capabilities do not change. This stops another process from silently rewriting an approved automation's logic. A component's diff shows the old and new module hashes and sizes, since its code cannot be shown as text.
 - The bus MAY watch a directory for automations, one subdirectory per automation laid out as its bundle, but these are only **proposals**: they appear in the Owner UI's request queue and take effect only after approval. Proposals from the directory and from the owner CLI are limited to 10 per hour.
@@ -660,9 +671,9 @@ A wake carries `{ wakeId, entry, payload, source: { participant, verified }, tra
    - **Linux**: a participant that declares a Flatpak launch target is always launched with `flatpak run` on the exact approved ref, in the approved installation (`--user` or `--system`, plus the full ref), never by bare app ID, which would pick the per-user copy first, whether or not the bus could verify its app ID, so that the woken program stays confined; host commands are never accepted from it. For other participants, a D-Bus activatable name, a systemd user unit, or a command line. A participant-supplied unit or command is only a suggestion: the owner sees it verbatim and must accept it, or set a different one, before the bus will run it. On Linux, `activates: false` is advisory: the bus cannot stop a launched GUI application from taking focus.
    - Participants without a launch target (for example a CLI-only participant, or a macOS program that is not an application bundle) cannot be woken while not running. Wakes to them fail with `not-running` unless a component serving the entry is connected.
 3. Wake payloads are delivered only over the authenticated connection. They never travel through URL schemes or command-line arguments, which other processes could forge or observe.
-4. Two time limits apply. The **launch-and-connect wait**: a component must connect and serve the entry within 60 s of the launch. The **acknowledgement deadline**: once a wake is delivered over a connection, the component must `ack` it within 5 s (the `deadline` in the `wake` notification). A wake that misses either is recorded as failed.
+4. Two time limits apply. The **launch-and-connect wait**: a component must connect and serve the entry within 60 s of the launch. The **acknowledgement deadline**: once a wake is delivered over a connection, the component must `ack` it within 5 s (`timeoutMs` in the `wake` notification). A wake that misses either is recorded as failed.
 5. While a launch is in progress, further wakes for the same participant do not launch it again. They are held with the first, up to 32 held wakes per participant, and delivered in order once a serving component connects. Wakes beyond 32 are refused with `overloaded`.
-6. After 3 consecutive launches that end without a serving connection, the bus stops launching the participant for 10 minutes (doubling on repeat, up to 6 hours), refuses its wakes with `not-running`, and tells the owner.
+6. After 3 consecutive launches that end without a serving connection (a wait for an already-running instance that never serves the entry counts as one), the bus stops launching the participant for 10 minutes (doubling on repeat, up to 6 hours), refuses its wakes with `not-running`, and tells the owner.
 
 A participant MAY register its components to serve only some entries (`serve` in §13.4). The bus delivers a wake to the connection that serves the entry. If several do, it picks the primary component if connected, otherwise the earliest connection.
 
@@ -686,6 +697,7 @@ type Notification = {
 ```
 
 - The bus renders the attribution itself (e.g. subtitle "from GmailTray", or "from automation 'Review ready'"). Notifiers cannot set it.
+- A hosted listener or automation whose module has no notification-action handler (Appendix A) cannot post a notification with actions: `notify` refuses it with `not-permitted`.
 - `title`, `body` and action labels are display strings and are sanitized as in §5.3. Action IDs follow the identifier grammar of §5.3 and must be unique within a notification.
 - An action clicked while the bus is paused or the notifier is inactive is refused without consuming its record; it can be used once the notifier is active again, until the record expires.
 - On macOS, all notifications come from the bus's own app bundle. The bus registers notification categories for action sets as needed. On Linux, the bus uses the desktop notification service; where it does not support actions, the actions are available in the Owner UI's notification inbox.
@@ -740,7 +752,7 @@ Grants are held by grantees, not by individual listeners. A listener uses a gran
 
 - Each request has a `reason` shown to the owner.
 - A request naming a topic or entry that does not exist yet is held as **pending** and offered to the owner when the topic or entry appears. The participant sees such a request as pending, exactly like one waiting for the owner, and so is a request the topic's policy forbids; it cannot tell the three apart (§11.5). The Owner UI shows the real state.
-- The consent screen shows: the grantee's name, verified attributes or "unverified", description and docs link; then one row per request with the capability, object, view and the view's fields, the topic's or entry's documentation, the requested band, and the reason. Rows are approved individually.
+- The consent screen shows: the grantee's name, verified attributes or "unverified", description and docs link; then one row per request with the capability, object, view and the view's fields, the topic's or entry's documentation, the requested band, for `wake` the entry's `maxPerHour` and `activates`, and the reason. Rows are approved individually.
 - `transform`, `export`, and `wake` on other participants' entries are visually distinguished and need a separate confirmation.
 - Default is deny. Nothing is pre-approved.
 - Consent is asked after the first `register` and whenever a manifest or automation change adds requests or widens what an existing grant covers (§6.5). It is never asked per event.
@@ -830,7 +842,7 @@ Trace propagation is cooperative. A participant that drops the token starts a ne
 ### 12.4 Trace log, audit log and retention
 
 - **Trace log.** The bus keeps envelope metadata (everything except `payload`) and listener outcomes (invoked, duration, outcome kind, woke, published, notified) for a bounded window: 7 days, at most 100 000 entries in total, at most 20 000 per topic and at most 30 000 per publishing participant, so that one busy topic or participant cannot evict all others.
-- **Payload-like content.** Payloads, `log` messages, error messages (handler errors and exceptions, `ack` errors, `reply` errors), `aborted.reason`, and notification titles, bodies and `data` can all quote payload content. The trace log keeps none of them by default: outcomes record only an outcome kind and an error code. The owner MAY enable retention per topic for debugging.
+- **Payload-like content.** Payloads, `log` messages, error messages (handler errors and exceptions, `ack` errors, `reply` errors), `aborted.reason`, and notification titles, bodies and `data` can all quote payload content. The trace log keeps none of them by default: outcomes record only an outcome kind and an error code. The owner MAY enable retention per topic, or per listener or automation, for debugging.
 - **Notification inbox.** The inbox (§10.4) keeps notifications until they are acted on, dismissed, or 24 hours old, whichever comes first.
 - **Audit log.** Separately from the trace log, the bus keeps an audit log of pairings, joins, manifest versions installed, grants given, changed, suspended and revoked, owner-channel changes, and limit refusals. It contains no payload content and is kept for one year (owner-configurable).
 - The Owner UI shows traces as chains, so the owner can follow a notification back to the event that started it.
@@ -839,7 +851,7 @@ Trace propagation is cooperative. A participant that drops the token starts a ne
 
 ### 13.1 Transport
 
-- **Linux**: a Unix domain socket at `$XDG_RUNTIME_DIR/bearingkind-bus-api/api.sock`, mode `0600`, in a directory that contains nothing else. The owner socket (§13.2) and all bus storage live elsewhere. Flatpak participants need `--filesystem=xdg-run/bearingkind-bus-api:ro`; participants' documentation SHOULD say so. The read-only grant lets them connect but not remove or replace the socket. M3 (§20) includes a test on a packaged Flatpak that a participant can connect and cannot unlink or replace the endpoint.
+- **Linux**: a Unix domain socket at `$XDG_RUNTIME_DIR/bearingkind-bus-api/api.sock`, mode `0600`, in a directory that contains nothing else. The owner socket (§13.2) and all bus storage live elsewhere. Flatpak participants need `--filesystem=xdg-run/bearingkind-bus-api:ro`; participants' documentation SHOULD say so. The read-only grant lets them connect but not remove or replace the socket. Flatpak applies a `--filesystem` path only if it exists when the app starts, and a running sandbox keeps the directory it started with, so the directory is created when the user's systemd instance starts (by a `systemd-tmpfiles` user configuration the bus package installs) and the bus never removes it. An app started before the bus was installed must be restarted. M3 (§20) includes tests on a packaged Flatpak that a participant can connect and cannot unlink or replace the endpoint, including when the app was started before the bus.
 - **macOS**: a Unix domain socket at `~/Library/Application Support/bearingkind-bus/api.sock` for non-sandboxed participants; if that path does not fit in `sun_path` (104 bytes), `~/.bearingkind-bus/api.sock` in a `0700` directory. For sandboxed participants, including Mac App Store apps, a **loopback TCP** endpoint on `127.0.0.1`, reached with the standard outgoing-network entitlement.
 - **Discovery on macOS loopback.** Sandboxed apps cannot read the bus's files, and Bonjour can be spoofed, so the bus listens on a fixed default port, **47823**, falling back to the next free port in 47823–47827. Participants probe all five ports concurrently and identify the bus by the authenticated handshake (§13.3); a paired participant connects to the port whose peer presents its pinned bus key. Any other process that occupies a port in the range fails the handshake and is ignored, so squatting one port cannot stall a participant. Before pairing, a component that finds more than one port answering shows the owner the pairing code from each and pairs only with the one the owner confirms (§5.1). If all five ports are occupied when the bus starts, the bus alerts the owner and shows which processes hold them where it can tell. The Owner UI shows the active port. A participant MAY let the user set a different port. The range is only a hint: if all five ports are taken, the bus binds an ephemeral port. A paired participant that finds no bus in the range asks for the port by opening `bearingkind-bus://discover?participant=<participant ID>`; the bus answers by opening `bearingkind-bus-challenge://port?n=<port>` in that participant's approved installation (§5.2), and only if that installation is running, so no closed app is ever started by discovery. The participant ID in the URL is only a hint: the answer always goes to the approved installation, so naming another participant just sends that participant its own port. An app that is not paired yet has no approved installation to answer; it relies on the port shown in the Owner UI, which the owner enters in the app. The Owner UI shows the active port, so the owner can also enter it in an app's settings by hand. Since the handshake authenticates the bus, a participant may connect to any port it is told about.
 - **Other OS users.** Each OS user's bus binds its own port. The handshake makes a participant connect only to the bus whose key it paired with, and the bus accepts only components paired with it, so two users' buses cannot be confused.
@@ -878,15 +890,15 @@ Because the channel is encrypted and bound to both keys, a process that occupies
 | `unregister` / `setEnabled(enabled)` | lifecycle (§5.4) |
 | `serve({ wakeEntries?, notificationActions? })` | declare which wake entries this connection serves, and whether it receives actions on notifications posted over the API |
 | `subscribe(listenerId)` / `unsubscribe(listenerId)` | activate or deactivate a connected listener |
-| `publish(topic, payload, opts)` | dispatch trigger (§8.2) |
-| `collect(topic, payload, opts)` | collect trigger (§8.3) |
-| `pipe(topic, payload, opts)` | pipe trigger (§8.4) |
+| `publish(topic, schemaVersion, payload, opts)` | dispatch trigger (§8.2) |
+| `collect(topic, schemaVersion, payload, opts)` | collect trigger (§8.3) |
+| `pipe(topic, schemaVersion, payload, opts)` | pipe trigger (§8.4) |
 | `wake(target, payload, opts)` | wake an entry (own entries, or others' with a `wake` grant, §10) |
 | `notify(notification, opts)` | post a notification (§10.4) |
 | `reply(invocationId, result)` | answer a collect or pipe invocation |
 | `ack(id, outcome)` | acknowledge one delivery, wake or notification action by its ID |
 | `kv.get` / `kv.set` / `kv.delete` / `kv.list` / `kv.compareAndSet` | the participant's KV namespace (§9.4) |
-| `grants()` | the participant's grants and pending requests, so the app's settings screen can show them |
+| `grants()` | the participant's grants, pending requests and the status of its own listeners, so the app's settings screen can show them |
 
 Parameter and result schemas and error codes are in Appendix B.
 
@@ -932,6 +944,7 @@ Default limits, all owner-configurable:
 | Wake entries per participant | 32 |
 | Pending requests per grantee | 64 |
 | Concurrent connections per participant | 16 |
+| Connection attempts per participant | 60/min |
 | Unpaired connections, all | 8, plus 2 reserved for windows the owner opens in the Owner UI |
 | Enrollment windows opened by URL | one key-bound window per key at a time (a repeated URL for the same key extends nothing); at most 8 open at once and 20 per hour in total; windows opened in the Owner UI are exempt |
 | Notification action records | 50 per notifier, 1 000 in total; the oldest are evicted |
@@ -947,8 +960,8 @@ Excess is refused, recorded, and reported to the caller with the `rate-limited` 
 | Queued payload bytes per listener | 4 MiB |
 | In-flight invocations, all listeners | 32 |
 | In-flight invocations per grantee | 4 |
-| CPU time per grantee | 2 s per 10 s window; beyond it, the grantee's invocations wait. Schema validation of a publisher's events is charged to the publisher |
-| Pending TLS handshakes | 32; a handshake not completed within 2 s is closed |
+| CPU time per grantee | 2 s per 10 s window, measured on the threads that run the grantee's invocations; when it is used up, the grantee's running invocations end as timeouts and new ones wait for the window. Schema validation is charged to the caller whose payload is validated (publisher, `trigger` holder or waker) |
+| Pending TLS handshakes | Unix sockets: 32, closed if not completed within 2 s. Loopback TCP, counted separately: 32, closed if not completed within 500 ms; when the table is full, a randomly chosen pending handshake is dropped to admit the new one, so a flood from another OS user slows connection setup but cannot hold every slot |
 | In-flight collect and pipe triggers | 32 |
 | Buffered reply bytes, all in-flight collects and pipes | 16 MiB |
 
@@ -957,7 +970,7 @@ The per-grantee limits make sharing fair: one participant with many busy listene
 When a budget is exhausted, the bus sheds load **for that resource only**:
 
 - Queued payload bytes: it drops the oldest queued dispatch events of the listeners with the largest queues (recorded as drops), and refuses new publishes with `overloaded` if that is not enough.
-- In-flight invocations: work waits for a slot; nothing is dropped.
+- In-flight invocations: work waits for a slot; nothing is dropped. Free slots go round-robin to the grantees with waiting work, and in arrival order within a grantee.
 - In-flight collect and pipe triggers, or buffered reply bytes: new collect and pipe triggers are refused with `overloaded`. Each caller may also have at most 4 outstanding collect and pipe triggers.
 
 Callers see `overloaded` only for work the bus did not accept; work already accepted is never silently lost without a trace-log entry.
@@ -1234,8 +1247,8 @@ GmailTray lets the owner's own rules rewrite outgoing mail before it is sent.
 ## 19. Open questions
 
 1. **Name.** `bearingkind-bus` is a placeholder.
-2. **Listener runtime.** v1 runs listeners as WebAssembly components on Wasmtime, interpreted by Pulley, with JavaScript through a built-in QuickJS-ng component (§9.2). Open: (a) native compilation, about ten times faster, which on macOS needs the worker to hold `com.apple.security.cs.allow-unsigned-executable-memory` (or `allow-jit`, if Wasmtime publishes code through `MAP_JIT`) and on Linux needs executable mappings in the worker; (b) asynchronous functions (WASI 0.3) in the listener world, which v1 does not need because host calls return on acceptance; (c) language runtimes that exceed the bundle limits (Python, SpiderMonkey-based JavaScript), for example as shared runtime components the bus distributes, as it does the JavaScript runtime.
-3. **Per-grantee isolation on macOS.** Workers share one App Sandbox container (§9.2). Stronger isolation (for example a pool of helpers with distinct signing identities, or a supported per-process profile) would close the remaining cross-grantee channel.
+2. **Listener runtime.** v1 runs listeners as WebAssembly components on Wasmtime, interpreted by Pulley, with JavaScript through a built-in QuickJS-ng component (§9.2). Open: (a) native compilation, about ten times faster, which on macOS needs the worker to hold `com.apple.security.cs.allow-unsigned-executable-memory` (or `allow-jit`, if Wasmtime publishes code through `MAP_JIT`) and on Linux needs executable mappings in the worker; (b) WASI 0.3 components and asynchronous functions in the listener world, which v1 does not need because host calls return on acceptance; (c) language runtimes that exceed the bundle limits (Python, SpiderMonkey-based JavaScript), for example as shared runtime components the bus distributes, as it does the JavaScript runtime.
+3. **Worker isolation on macOS.** Workers share one App Sandbox container (§9.2), and App Sandbox leaves URL opening, the pasteboard and Darwin notifications open to an exploited worker. Stronger isolation (for example a pool of helpers with distinct signing identities, a supported per-process profile, or dropping the bootstrap port, which M1 evaluates) would close the remaining exfiltration and cross-grantee channels.
 4. **Schema language.** JSON Schema (restricted) is proposed for interoperability. TypeScript-first authoring with generated JSON Schema may be friendlier.
 5. **Stop-propagation dispatch.** reactive's `untilTrue`/`untilFalse` invoke listeners in order and stop at a result. Across processes this means sequential dispatch with veto power. Whether to add it, and how to present that power on consent screens, is open.
 6. **Topic catalogue.** Whether and how to define shared `bus/` topics for cross-app concepts without a central authority.
@@ -1257,8 +1270,8 @@ Client SDKs: the §17 participants GmailTray and TaskTray are native Swift appli
 
 Milestones. Every v1 feature belongs to exactly one:
 
-1. **M1, the §17.1 path on macOS.** Pairing (key-bound enrollment, commit-reveal, installation binding, joins with join tokens) and the TLS handshake; `register`, manifests and views; schema validation and versioning, where in M1 any schema change suspends every grant on the topic (per-field carry-over comes in M2); dispatch with queues (no retries); the listener runtime (Wasmtime with Pulley, the listener interface of Appendix D, the built-in JavaScript runtime, the compile limits); automations as JavaScript modules and as components (Owner UI editor, automation manifests, approval with diffs); wake entries, launch targets and held wakes; the Notifier with action records; consent, grants, the authorization procedure and revocation; trace context, trace tokens (no key rotation), loop protection; the trace log and audit log; limits and node budgets; the Owner UI with OS authentication; the macOS worker sandbox and its acceptance test; Swift and TypeScript SDKs.
-2. **M2, participant-shipped code and state.** Hosted participant listeners from bundles (§9.5), connected listeners, the KV store, code updates, key replacement, dispatch retries, per-field grant carry-over and grant revisions (§6.5), trace-token key rotation, `bus/` topics, the owner CLI (proposal mode).
+1. **M1, the §17.1 path on macOS.** Pairing (key-bound enrollment, commit-reveal, installation binding, joins with join tokens) and the TLS handshake; `register`, manifests and views; schema validation and versioning, where in M1 any schema change suspends every grant on the topic (per-field carry-over comes in M2); dispatch with queues (no retries); the listener runtime (Wasmtime with Pulley, the listener interface of Appendix D, the built-in JavaScript runtime, the compile limits); automations as JavaScript modules and as components (Owner UI editor, automation manifests, approval with diffs); wake entries, launch targets and held wakes; the Notifier with action records; the KV store (§9.4); consent, grants, the authorization procedure and revocation; trace context, trace tokens (no key rotation), loop protection; the trace log and audit log; limits and node budgets; the Owner UI with OS authentication; the macOS worker sandbox and its acceptance test; Swift and TypeScript SDKs.
+2. **M2, participant-shipped code and state.** Hosted participant listeners from bundles (§9.5), connected listeners, code updates, key replacement, dispatch retries, per-field grant carry-over and grant revisions (§6.5), trace-token key rotation, `bus/` topics, the owner CLI (proposal mode).
 3. **M3, Linux.** Transport, Flatpak identity, launch targets, the Linux worker sandbox, the owner CLI with passphrase on headless nodes, the Flatpak socket test.
 4. **M4, collect** (§8.3), with the §17.2 example.
 5. **M5, pipe** (§8.4), with the §17.3 example.
@@ -1275,8 +1288,8 @@ The listener interface itself is defined in WIT (Appendix D). The TypeScript typ
 Terms used across the spec:
 
 - **Conformance suite**: the set of test cases that ships with the reference implementation; a bus implementation conforms when it passes all of them. Cases named in this document are part of it.
-- **Evaluation step** (§6.4): one application of one keyword to one instance location by the validator.
-- **Destination** (§11.5 step 5): the bridge an `export` would send to; in v1 there are none.
+- **Evaluation step** (§6.4): one application of one keyword to one instance location by the validator, weighted as §6.4 describes.
+- **Destination** (§11.5 step 6): the bridge an `export` would send to; in v1 there are none.
 
 A hosted module must provide a handler for the mode of every topic its listener subscribes to: a component exports the matching handler interface (Appendix D.1), a JavaScript module's default export has the matching property (§9.3). The worker reports a module's handlers when it loads the module (§9.2). At `register`, the bus checks this only for subscriptions to the participant's own topics, and otherwise only that the module provides at least one handler, because checking another publisher's topic would reveal whether it exists and what its mode is. For other publishers' topics the check runs when the grant is approved or activated; a subscription whose module lacks the needed handler is inactive and shown as such in the Owner UI. Automations are checked at approval, where the owner sees the topics anyway.
 
@@ -1348,7 +1361,7 @@ type PipeAbort = { readonly [pipeAbort]: true; readonly reason?: string };
 
 All messages are JSON-RPC 2.0 over WebSocket over mutually authenticated TLS 1.3 (§13.3).
 
-**Encodings.** Public keys are always in SubjectPublicKeyInfo DER form, and every hash or HMAC is computed over raw bytes. Binary values travel as unpadded base64url in URLs (for example the key hash in `bearingkind-bus://enroll?key=`, which is SHA-256 of the SPKI DER key) and as standard padded base64 in JSON (nonces, commitments, `joinProof`, challenges). A join token is shown to people as unpadded base64url text; its HMAC key is the decoded bytes (at least 16), and `busPublicKey` in the join proof is the bus key's SPKI DER.
+**Encodings.** Public keys are always in SubjectPublicKeyInfo DER form, and every hash or HMAC is computed over raw bytes. Binary values travel as unpadded base64url in URLs (for example the key hash in `bearingkind-bus://enroll?key=`, which is SHA-256 of the SPKI DER key) and as standard padded base64 in JSON (nonces, commitments, `joinProof`, challenge proofs). The HMAC key of a challenge proof is the challenge's decoded 32 bytes. A join token is shown to people as unpadded base64url text; its HMAC key is the decoded bytes (at least 16), and `busPublicKey` in the join proof is the bus key's SPKI DER.
 
 ### B.1 Version negotiation
 
@@ -1367,7 +1380,7 @@ pairCommit({ pairingId: string; commitment: string /* SHA-256(nonceC), base64 */
 pairReveal({ pairingId: string; nonceC: string; joinProof?: string }) → {}   // both sides now compute the code (§13.3); joinProof for joins (§5.1 step 4)
 pairConfirm({ pairingId: string }) → {}   // the owner confirmed on the component side (§5.1 step 7)
 issueJoinToken({}) → { token: string; expiresAt: string }   // primary component only (§5.3); at least 128 random bits
-pairChallenge({ pairingId: string; challenge: string }) → {}   // installation binding (§5.2)
+pairChallenge({ pairingId: string; proof: string /* HMAC, base64 */ }) → {}   // installation binding (§5.2)
 // the key comes from the TLS session; each side derives the code itself (§5.1); the manifest and bundle follow with register (primary only)
 // pairing outcome arrives as the notification paired({ pairingId, approved: boolean })
 register({ manifest: Manifest; bundle?: string /* base64 zip */ }) → { grants: Grant[]; pending: Pending[] }
@@ -1397,19 +1410,19 @@ kv.set({ key: string; value: unknown }) → {}
 kv.delete({ key: string }) → {}
 kv.list({ prefix?: string; cursor?: string; limit?: number /* ≤ 1000 */ }) → { keys: string[]; cursor?: string }
 kv.compareAndSet({ key: string; expected: { found: false } | { found: true; value: unknown }; value: unknown }) → { ok: boolean }
-grants({}) → { grants: Grant[]; pending: Pending[] }
+grants({}) → { grants: Grant[]; pending: Pending[]; listeners: ListenerStatus[] }
 ```
 
 ### B.3 Bus → component (notifications)
 
 ```ts
-event({ deliveryId: string; listenerId: string; envelope: Envelope; deadline: number; traceToken: string })   // answer with ack(deliveryId)
-invoke({ invocationId: string; listenerId: string; mode: "collect" | "pipe"; envelope: Envelope; deadline: number })  // answer with reply; no traceToken (§12.2)
-action({ actionDeliveryId: string; action: NotificationAction; deadline: number; traceToken: string })  // answer with ack(actionDeliveryId)
+event({ deliveryId: string; listenerId: string; envelope: Envelope; timeoutMs: number; traceToken: string })   // answer with ack(deliveryId); timeoutMs: milliseconds left when sent
+invoke({ invocationId: string; listenerId: string; mode: "collect" | "pipe"; envelope: Envelope; timeoutMs: number })  // answer with reply; no traceToken (§12.2)
+action({ actionDeliveryId: string; action: NotificationAction; timeoutMs: number; traceToken: string })  // answer with ack(actionDeliveryId)
 cancel({ id: string /* deliveryId, invocationId, wakeDeliveryId or actionDeliveryId */ })
-wake({ wakeDeliveryId: string; wakeId: string; entry: string; payload: unknown; source: { participant: string; verified: boolean }; deadline: number; traceToken: string })  // answer with ack(wakeDeliveryId)
+wake({ wakeDeliveryId: string; wakeId: string; entry: string; payload: unknown; source: { participant: string; verified: boolean }; timeoutMs: number; traceToken: string })  // answer with ack(wakeDeliveryId)
 paired({ pairingId: string; approved: boolean })
-grantsChanged({ grants: Grant[]; pending: Pending[] })
+grantsChanged({ grants: Grant[]; pending: Pending[]; listeners: ListenerStatus[] })
 ```
 
 ### B.4 Error codes
@@ -1530,6 +1543,14 @@ type Request =
 type Pending =
     | { kind: "subscription"; listenerId: string; topic: string; view: string }
     | { kind: "request"; request: Request };
+
+// The participant's own listeners only. `reason` (≤ 200 characters) explains suspended and load-failed states;
+// an inactive listener's reason never names a topic of another publisher (§11.5).
+type ListenerStatus = {
+    listenerId: string;
+    state: "active" | "inactive" | "suspended" | "load-failed";
+    reason?: string;
+};
 
 type Grant = Request & {
     grantee: string;
@@ -1692,8 +1713,8 @@ interface types {
 interface compute {
     use types.{json, lookup, kv-page, bus-error, log-level};
 
-    /// The invocation's deadline, in milliseconds since the Unix epoch.
-    deadline: func() -> u64;
+    /// Milliseconds left before the invocation's deadline (§8.5).
+    remaining-ms: func() -> u32;
     kv-get: func(key: string) -> result<lookup, bus-error>;
     /// Keys in UTF-8 byte order; `limit` at most 1 000.
     kv-list: func(prefix: option<string>, cursor: option<string>, limit: option<u32>) -> result<kv-page, bus-error>;
@@ -1776,14 +1797,14 @@ world dispatch-listener {
 
 ### D.2 Permitted imports
 
-A component may import the interfaces of `bearingkind:bus` and, so that components built by standard toolchains load, the WASI interfaces below, in their 0.2 and 0.3 versions. The worker implements each with nothing behind it:
+A component may import the interfaces of `bearingkind:bus` and, so that components built by standard toolchains load, the WASI 0.2 interfaces below (0.2.0 or any later 0.2.x). The worker implements each with nothing behind it:
 
 | Interfaces | What the worker provides |
 |---|---|
 | `wasi:random/random`, `wasi:random/insecure`, `wasi:random/insecure-seed` | random bytes from the OS |
-| `wasi:clocks/wall-clock`, `wasi:clocks/monotonic-clock` | the clocks; waiting on a clock ends at the invocation's deadline with a trap |
-| `wasi:io/error`, `wasi:io/poll`, `wasi:io/streams` | streams for the standard streams below; blocking ends at the deadline |
-| `wasi:cli/environment`, `wasi:cli/exit`, `wasi:cli/stdin`, `wasi:cli/stdout`, `wasi:cli/stderr`, `wasi:cli/terminal-*` | no arguments, no environment variables, no initial working directory; empty stdin; stdout and stderr discarded; no terminal; `exit` traps (an `exit` with success still ends the invocation as a trap, so a handler must return normally) |
+| `wasi:clocks/wall-clock`, `wasi:clocks/monotonic-clock` | the clocks; waiting on a clock traps at once |
+| `wasi:io/error`, `wasi:io/poll`, `wasi:io/streams` | streams for the standard streams below; a wait that would block traps at once |
+| `wasi:cli/environment`, `wasi:cli/exit`, `wasi:cli/stdin`, `wasi:cli/stdout`, `wasi:cli/stderr`, `wasi:cli/terminal-*` | no arguments, no environment variables, no initial working directory; empty stdin; stdout and stderr go to `log` at levels `info` and `error`, one message per line, within the `log` limits (§9.3); no terminal; `exit` traps (an `exit` with success still ends the invocation as a trap, so a handler must return normally) |
 | `wasi:filesystem/types`, `wasi:filesystem/preopens` | no preopened directories, so no file can be opened |
 
 Any other import (`wasi:sockets`, `wasi:http` and everything else) makes the component fail to load, with the import named in the error. Tools that remove or virtualize unused imports (for example `wasi-virt`) can make a component fit this set.
@@ -1794,7 +1815,7 @@ The built-in JavaScript runtime (§9.2) is a component that imports exactly the 
 
 | WIT | JavaScript binding |
 |---|---|
-| `compute.deadline`, `kv-get`, `kv-list`, `log` | `ctx.deadline`, `ctx.kv.get`, `ctx.kv.list`, `ctx.log` |
+| `compute.remaining-ms`, `kv-get`, `kv-list`, `log` | `ctx.remainingMs()`, `ctx.kv.get`, `ctx.kv.list`, `ctx.log` |
 | `act.kv-set`, `kv-delete`, `kv-compare-and-set`, `wake`, `publish`, `notify` | `ctx.kv.set`, `ctx.kv.delete`, `ctx.kv.compareAndSet`, `ctx.wake`, `ctx.publish`, `ctx.notify`; absent from the `ctx` of collect and pipe handlers |
 | `lookup` `absent` / `present(v)` | `{ found: false }` / `{ found: true, value }` |
 | `answer` `abstain` / `value(v)` | `undefined` / any other return value |
