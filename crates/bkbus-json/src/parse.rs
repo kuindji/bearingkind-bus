@@ -11,11 +11,10 @@ use serde_json::{Map, Number, Value};
 /// TypeScript SDK uses the same value.
 pub const MAX_DEPTH: usize = 128;
 
-/// Nesting limit for data that has no schema and is stored and handed back
-/// inside a message: KV values and notification `data` (amendment 0005).
-/// It keeps every message that carries such data within [`MAX_DEPTH`]. The
-/// write paths check it with [`depth`].
-pub const MAX_DATA_DEPTH: usize = 64;
+/// Nesting limit for a KV value on its own (amendment 0005), so that every
+/// message carrying one stays within [`MAX_DEPTH`]. The KV write paths check
+/// it with [`depth`].
+pub const MAX_KV_DEPTH: usize = 64;
 
 /// Largest integer magnitude the profile allows: 2^53 − 1.
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
