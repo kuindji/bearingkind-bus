@@ -59,3 +59,21 @@ Review: `plan-sol-round5.md`. Of round 4's findings, #4, #6, #7 and #9 are resol
 | New 4 | A waiter past readiness whose worker dies before `Invoke` ends once, when its admit reply arrives: `NotAdmitted(r)` or `Killed(Collateral)`. | 06, 07c |
 | New 5 | 09's token-log test puts the masked denial first, then checks that the next step-10 refusal logs `invalid-payload`. | 09 |
 | New 6 | Handoff: updated in this session's final commit. | — |
+
+## Round 6 (re-review of 04a154b): dispositions
+
+Review: `plan-sol-round6.md`. Of the round-5 items, R4-8, R4-10, R4-11 and New 3 are resolved; the others are narrowed to the eleven findings below. Claude checked each one, and all are accepted.
+
+| # | Decision | Units |
+|---|---|---|
+| 1 | Activation and restart match `Enqueued`. `ListenerSuspended(code)` finishes the execution, pending action and inbox through one finalizer. Tests for activation and for restart. | 07c |
+| 2 | A close marks the connection dead in memory before its turn runs, and the mark survives a rollback. Lookups skip dead connections. 09's test sends a fresh wake between the rollback and the retry, and it reaches the surviving connection. | 07a, 09 |
+| 3 | The close report keeps the time it first arrived, and retries judge ack deadlines at that time; the 60 s window is checked at the re-offer. Test: a retry that crosses the 5 s boundary. | 07a, 09 |
+| 4 | A load failure suspends the listener only if the reporting version is the active one. The reporting invocation's own execution is finished either way. | 07b, 04 (if a version-checked update is needed) |
+| 5 | Compile reports carry a per-attempt ID that matches the staged outstanding job; the mark is consumed on commit. Test: replay of a failed report. The superseded-version test waits until the report has been handled. | 07b |
+| 6 | `fail_load` takes `LoadFailure::{Load(LoadError), Compile(CompileError)}`. Test: a compile error that is not a `Load` error. | 07b |
+| 7 | 06 ties the pre-send state to the selected worker until the `Invoke` frame is written. If the worker dies before that, the invocation ends `Killed(Collateral)` with no `Invoke`. The tests are gated on both boundaries. | 06, 07c |
+| 8 | `n` counts distinct grantees in both paragraphs of 00. | — (00 only) |
+| 9 | 00's breaker summary refers to the cause table. 06 adds a case with two overdue invocations. | 06 |
+| 10 | `publish_replies_before_delivery` holds the listener at admission and asserts that the reply arrives while it is blocked. | 07b |
+| 11 | 09's token-log test adds a masked denial, then a token-bearing oversized payload logged `too-large`. | 09 |

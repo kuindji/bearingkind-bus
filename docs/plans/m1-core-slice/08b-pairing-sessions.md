@@ -132,7 +132,7 @@ pub struct PairingConflict { pub record_id: String, pub at_ms: i64, pub particip
 pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewhere }
 // Node (00): pairing_begin(req, PairingConn) -> Result<PairingHandle, BusError>;
 //   #[cfg(any(feature = "testing", feature = "dev-approval"))] pending_pairings, confirm_pairing, pairing_conflicts
-// Pairings (RouterPart, part order 07b Dispatch, 08b Pairings, 09 Wakes, 07c Actions): on_tick, on_conn_closed and shutdown return
+// Pairings (RouterPart, part order 07b Dispatch, 08b Pairings, 09 Wakes, 07c Actions): on_tick, on_conn_closed(ctx, conn, closed_at) and shutdown return
 //   TurnResult<()> (00 "Router parts and hooks", round 3 #1): a store write uses `?`, and the router rolls the whole turn back on the
 //   first Refusal; finish_turn stays infallible and only applies or drops the stage
 #[cfg(feature = "dev-approval")] pub(crate) fn dev_rows(&self) -> Vec<DevRequest>;   // merged at 07a's ext(08b) line in Node::dev_requests
