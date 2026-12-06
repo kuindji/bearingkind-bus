@@ -2,7 +2,7 @@
 
 mod common;
 
-use bkbus_json::{JsonErrorKind, MAX_DEPTH, MAX_KV_DEPTH, check_value, depth, parse};
+use bkbus_json::{JsonErrorKind, MAX_DATA_DEPTH, MAX_DEPTH, check_value, depth, parse};
 use serde_json::{Map, Number, Value};
 
 /// The error kind a rejected case must produce, where the kind is the point
@@ -114,7 +114,7 @@ fn depth_counting() {
     assert_eq!(depth(&parse(r#""x""#).unwrap()), 0);
     assert_eq!(depth(&parse("[]").unwrap()), 1);
     assert_eq!(depth(&parse(r#"{"a":[1,{"b":[]}],"c":2}"#).unwrap()), 4);
-    assert_eq!(MAX_KV_DEPTH, 64);
+    assert_eq!(MAX_DATA_DEPTH, 64);
 }
 
 #[test]

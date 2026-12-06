@@ -76,3 +76,12 @@ fn ulid_shape() {
     }
     assert_ne!(a, b);
 }
+
+#[test]
+fn b64_std_complete_group_has_no_padding() {
+    assert_eq!(b64::std_encode(&[1, 2, 3]), "AQID");
+    assert_eq!(b64::std_decode("AQID").unwrap(), vec![1, 2, 3]);
+    assert!(b64::std_decode("AQID=").is_err());
+    assert_eq!(b64::std_encode(&[1]), "AQ==");
+    assert!(b64::std_decode("AQ=").is_err());
+}
