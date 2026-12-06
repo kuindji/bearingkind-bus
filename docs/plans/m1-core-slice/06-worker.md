@@ -27,21 +27,22 @@
 - **The §9.2 packaged acceptance test** (release build, Developer ID, the Data Protection keychain test, container cleanup without an App Data prompt) and **amendment 0002's execution probe** on the packaged helper belong to the later worker packaging plan. This unit verifies the development signing configuration and that the signed helper starts and runs through the production spawn path.
 - **Amendment 0003.** The slice does not drop the bootstrap port and claims nothing about the channels App Sandbox leaves open. The spike's bootstrap-port results are evidence about the tested set-up only.
 - **Cache persistence.** The compiled-code cache is in memory only (00 decision). Nothing compiled is written to or read from disk, so no unauthenticated code reaches a deserializer. Persistence and its integrity key come with the macOS storage plan.
-- **Breaker, suspension and slot derivation.** 07b derives `WorkerSpec.max_in_flight` from the grantee's listeners (§9.2, at most 4), counts crashes and kills toward the breaker, and suspends a listener on an initial load failure. This unit enforces the `max_in_flight` it is given and reports what happened (`InvocationEnd`).
+- **Breaker, suspension and slot derivation.** 07b derives `WorkerSpec.max_in_flight` from the grantee's listeners (§9.2, at most 4), counts crashes and kills toward the breaker (a `Timeout` or `Killed` only when the ticket's `cutoff` is `ListenerDeadline`), and suspends a listener on any load failure, first or later (00 "Worker authority"). This unit enforces the `max_in_flight` it is given, passes the router's ticket through unchanged, and reports what happened (`InvocationEnd`).
 
 ## Review focus
 
-1. **Admission at the ready boundary.** No `Invoke` is sent before `admit` succeeds, and the guest's budget starts at admission, not at `invoke()`. Tests: `refused_at_admit_never_reaches_worker`, `slow_cold_start_keeps_budget`.
-2. **Authority after admission.** Host calls are forwarded only while `now < authority_until`, only for an invocation in flight on that worker, and the kill comes at `authority_until + kill_grace`. Tests: `call_after_authority_refused`, `stalled_host_call_killed_at_backstop`.
+1. **Admission at the ready boundary.** No `Invoke` is sent before `admit` succeeds, none is sent once the ticket has expired, and the guest's budget starts at admission, not at `invoke()`. Tests: `refused_at_admit_never_reaches_worker`, `expired_ticket_never_sent`, `slow_cold_start_keeps_budget`.
+2. **Authority after admission.** The guest's deadline is the ticket's absolute `authority_until`, so a frame that arrives late shortens the budget and never extends it. Host calls are forwarded only while `now < authority_until`, only for an invocation in flight on that worker, and the kill comes at `authority_until + kill_grace`. Tests: `delayed_invoke_keeps_deadline`, `call_after_authority_refused`, `stalled_host_call_killed_at_backstop`.
 3. **Spawn.** Exactly fds 0–3 as specified, an empty environment, the production spawn path starting the signed helper. Tests: `spawn_fd_layout`, `spawn_env_empty`, `signed_worker_starts_via_spawn`.
 4. **No compiled code from disk or from run workers.** Tests: `cache_is_memory_only`, `run_worker_cannot_supply_cache_entries`.
 5. **Compute-only refusal end to end** through the real worker. Tests: `collect_act_refused_through_worker`, `pipe_act_refused_through_worker`.
+6. **Frames fit the code limit.** A module of exactly `MAX_CODE_BYTES` crosses the channel in both directions; a larger frame is refused before allocation. Tests: `module_at_code_limit_roundtrips`, `oversize_frame_rejected_before_alloc`.
 
 ## Interfaces
 
 - Consumes: `bkbus_types::*` (05a Task 1); `bkbus_runtime::{Runtime, RuntimeConfig, EntropySource, JS_COMPILE_FUEL, LoadedModule, InvokeOptions, Host}` (05a, 05b), in `bkbus-worker` only. `bkbus-core` never depends on `bkbus-runtime` (00 crate graph).
-- Produces: `bkbus-worker-proto` exactly as in 00 (`ToWorker`, `FromWorker`, `write_frame`, `read_frame`), depending on `bkbus-types`, `serde` and `postcard` only. There are no `*Wire` mirror types: `CompiledModule`, `Handler`, `InvocationOutcome`, `HostCall`, `HostReply`, `LoadError` and `BusErrorWire` cross the channel as the `bkbus-types` values themselves, so a `LoadError` stays typed end to end.
-- Produces `bkbus-core::workers` exactly as in 00's "Worker pool" block (`GranteeId`, `ModuleRef`, `WorkerSpec`, `InvocationRequest`, `InvocationTicket`, `AdmitRefusal`, `InvocationEnd`, `InvocationReport`, `HostCallRouter`, `CompileRequest`, `CacheKey`, `CompileError`, `DryRunRequest`, `DryRunReport`, `PoolConfig` without any cache path, `WorkerPool` with `evict(&CacheKey)`, `worker_ceiling`), plus:
+- Produces: `bkbus-worker-proto` exactly as in 00 (`ToWorker`, `FromWorker`, `MAX_FRAME`, `write_frame`, `read_frame`, `uptime_ns`, `instant_from_uptime`), depending on `bkbus-types`, `serde`, `postcard` and `libc` (for `clock_gettime_nsec_np`) only. There are no `*Wire` mirror types: `CompiledModule`, `Handler`, `InvocationOutcome`, `HostCall`, `HostReply`, `LoadError` and `BusErrorWire` cross the channel as the `bkbus-types` values themselves, so a `LoadError` stays typed end to end.
+- Produces `bkbus-core::workers` exactly as in 00's "Worker pool" block (`GranteeId`, `ModuleRef`, `WorkerSpec`, `InvocationRequest`, `InvocationTicket`, `Cutoff`, `AdmitRefusal`, `InvocationEnd`, `InvocationReport`, `HostCallRouter`, `DryRunRecorder`, `CompileRequest`, `CacheKey`, `CompileError`, `DryRunRequest`, `DryRunReport`, `PoolConfig` without any cache path, `WorkerPool` with `evict(&CacheKey)`, `worker_ceiling`), plus:
 
 ```rust
 pub struct PoolStats { pub workers: Vec<WorkerStat>, pub spawns: u64, pub compile_spawns: u64,
@@ -53,10 +54,13 @@ impl WorkerPool {
     /// compile-mode worker that is shut down at once if none has started) and keeps it.
     pub async fn engine_build(&self) -> Result<String, CompileError>;
 }
-#[cfg(feature = "testing")] pub mod testing { pub fn worker_exe(hooks: bool) -> PathBuf; }  // target/worker[-test]/bkbus-worker, checked signed
+#[cfg(feature = "testing")] pub mod testing {
+    pub fn worker_exe(hooks: bool) -> PathBuf;          // target/worker[-test]/bkbus-worker (debug profile), checked signed
+    pub fn worker_exe_release(hooks: bool) -> PathBuf;  // target/worker-release[-test]/bkbus-worker (release profile), checked signed
+}
 ```
 
-07a's `InvocationBackend` has exactly `WorkerPool`'s methods (all but `new`) and is implemented for `WorkerPool` by forwarding (00). The router's `HostCallRouter` is 07b's `RouterHostCalls`. Tests here use `TestRouter` (Task 5), a stub that 07b replaces.
+07a's `InvocationBackend` has exactly `WorkerPool`'s methods (all but `new`) and is implemented for `WorkerPool` by forwarding (00). The router's `HostCallRouter` is 07a's `RouterHostCalls` (`backend.rs`, 00 "Invocation backend"), whose `admit` and host-call commands 07b fills; the `DryRunRecorder` is 10a's. Tests here use `TestRouter` (Task 4), a stub of both that 07a/07b and 10a replace.
 
 ### The pool's half of "Worker authority" (00 contract)
 
@@ -66,16 +70,27 @@ For each `invoke(req)`:
 2. Get the live, non-retiring worker for `(spec.grantee, spec.version)`, or start one (Task 4): spawn, wait for `Ready`, send `Hello`, send `LoadModule` for every module of the spec, wait for every `Loaded`. Starting and loading are **not** charged to the invocation.
 3. If `req.module_id` failed to load, end `LoadFailed(err)` with the worker's typed `LoadError`. The router is not asked to admit it. Other modules of the same worker keep working; the failure is remembered for the worker's life.
 4. Wait in the worker's FIFO until fewer than `spec.max_in_flight` invocations are in flight on it.
-5. `ready_at = Instant::now()`; `router.admit(&req.invocation_id, ready_at)`. On `Err(r)` end `NotAdmitted(r)`: no `Invoke` frame is sent.
-6. Send `Invoke` with `remaining_ms = ticket.authority_until.saturating_duration_since(now).as_millis()` (capped at `u32::MAX`), taken just before writing the frame, so the guest's deadline (receipt + `remaining_ms`) never ends before `authority_until` and always ends before the kill. Arm the kill at `ticket.authority_until + kill_grace`.
-7. Each `HostCall` frame: if its `invocation_id` is in flight **on this worker** and `Instant::now() < ticket.authority_until`, forward `router.host_call(&ticket, call)` with the ticket from step 5; otherwise reply `not-permitted` without calling the router, and record the refusal in the report's logs (`Warn`). The ticket comes from the router, never from the worker. The pool does not judge the call's mode: the runtime refuses `act` from collect and pipe (05a) and the actor refuses it again from `ticket.mode` (07b).
+5. `ready_at = Instant::now()`; `router.admit(&req.invocation_id, ready_at)`. On `Err(r)` end `NotAdmitted(r)`: no `Invoke` frame is sent. On `Ok(ticket)` the pool keeps the ticket exactly as returned, `cutoff` included. It never reads or changes `cutoff`: 07b recorded it in the invocation record at admission and classifies `Timeout` and `Killed` from it.
+6. Just before writing the frame, read `u = uptime_ns()`, then `now = Instant::now()`, in that order. If `now >= ticket.authority_until`, end `NotAdmitted(AdmitRefusal::Expired)` and send nothing (admission took the whole remaining authority). Otherwise send `Invoke` with `deadline_uptime_ns = u + (ticket.authority_until − now).as_nanos()`. Reading `u` first can only make that deadline earlier, never later. The worker converts it back with `instant_from_uptime` when it acts on the frame, so the time the frame spends in transit comes out of the guest's budget, and the guest's deadline is never after `authority_until`. Arm the kill at `ticket.authority_until + kill_grace`.
+7. Each `HostCall` frame: if its `invocation_id` is in flight **on this worker** and `Instant::now() < ticket.authority_until`, forward `router.host_call(&ticket, call)` with the ticket from step 5, unchanged; otherwise reply `not-permitted` without calling the router, and record the refusal in the report's logs (`Warn`). The ticket comes from the router, never from the worker. The pool does not judge the call's mode: the runtime refuses `act` from collect and pipe (05a) and the actor refuses it again from `ticket.mode` (07b).
 8. `Done` ends the invocation with `Outcome(outcome)`. The report carries `ready: Some(ready_at)`.
 
 ## Task 1: `bkbus-worker-proto`
 
 **Files:** create `crates/bkbus-worker-proto/{Cargo.toml,src/lib.rs}` and `tests/frames.rs`.
 
-- [ ] **Step 1: tests** `roundtrip_all_messages` (every `ToWorker`/`FromWorker` variant through `write_frame`/`read_frame` over a `Vec<u8>` cursor is equal after the round trip); `load_error_stays_typed` (`Loaded { result: Err(LoadError::FunctionTooLarge { index: 3, bytes: 300_000 }) }` and `Compiled { result: Err(LoadError::JsSyntax("x".into())) }` come back as the same variants); `oversize_frame_rejected_before_alloc` (a header claiming 16 MiB + 1 → `read_frame` returns `InvalidData` without reading the body); `truncated_frame_is_eof` (`UnexpectedEof`); `depends_on_types_only` (reads the crate's `Cargo.toml` and asserts its `[dependencies]` are exactly `bkbus-types`, `serde` and `postcard`).
+`MAX_FRAME` is `MAX_CODE_BYTES + FRAME_OVERHEAD` from `bkbus-types` (00), never a separate number. `write_frame` encodes with `postcard::to_stdvec`, checks the length against `MAX_FRAME`, and only then writes the header and body. `read_frame` reads the 4-byte header and checks it against `MAX_FRAME` before allocating the body buffer. `uptime_ns()` is `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` (the clock behind std's `Instant` on macOS, the same in every process); `instant_from_uptime(d)` is `Instant::now() + (d − uptime_ns())`, or `Instant::now()` when `d` has passed.
+
+- [ ] **Step 1: tests**
+  - `roundtrip_all_messages`: every `ToWorker`/`FromWorker` variant through `write_frame`/`read_frame` over a `Vec<u8>` cursor is equal after the round trip.
+  - `load_error_stays_typed`: `Loaded { result: Err(LoadError::FunctionTooLarge { index: 3, bytes: 300_000 }) }` and `Compiled { result: Err(LoadError::JsSyntax("x".into())) }` come back as the same variants.
+  - `module_at_code_limit_roundtrips`: a `CompiledModule` whose `code` is exactly `MAX_CODE_BYTES` bytes (with a non-empty `entry` and `engine_build`), sent as `ToWorker::LoadModule` and as `FromWorker::Compiled { result: Ok(..) }`, each comes back equal, and each encoded frame is at most `MAX_FRAME` bytes.
+  - `write_refuses_oversize`: a `LoadModule` whose `code` is `MAX_FRAME` bytes → `write_frame` returns `InvalidInput` and the writer received 0 bytes.
+  - `oversize_frame_rejected_before_alloc`: a header claiming `MAX_FRAME + 1` → `read_frame` returns `InvalidData`, and a counting reader shows only the 4 header bytes were consumed. A header claiming exactly `MAX_FRAME` with a short body → `UnexpectedEof`, not `InvalidData` (the limit is inclusive).
+  - `truncated_frame_is_eof`: `UnexpectedEof`.
+  - `uptime_tracks_instant`: across a 20 ms sleep, the difference of two `uptime_ns()` readings and the `Instant` elapsed time agree within 1 ms.
+  - `instant_from_uptime_converts`: `instant_from_uptime(uptime_ns() + 50_000_000)` lies 49–50 ms after an `Instant::now()` taken just after; a deadline 10 ms in the past gives an instant not after `Instant::now()` taken just after.
+  - `depends_on_types_only`: reads the crate's `Cargo.toml` and asserts its `[dependencies]` are exactly `bkbus-types`, `serde`, `postcard` and `libc`.
 - [ ] **Step 2:** FAIL. **Step 3:** implement with `postcard` (`use-std`). **Step 4:** PASS. **Step 5:** commit `06: worker channel protocol`.
 
 ## Task 2: Spawning and signing: the worker skeleton, `cargo xtask sign`, `workers::spawn`
@@ -95,7 +110,16 @@ For each `invoke(req)`:
 
 Every other descriptor is closed by `POSIX_SPAWN_CLOEXEC_DEFAULT` (§9.2: "closes every inherited descriptor except the channel"). `envp` is empty, argv is `[exe, "run"|"compile"]`. The parent closes its copy of the child end after spawning and hands the bus end, non-blocking, to a tokio `UnixStream`. On a target other than macOS, `spawn` returns an error without starting anything, and the pool ends the invocation with `StartFailed("worker sandbox not available on this OS (M3)")`.
 
-**Signing.** `cargo xtask sign [--test-hooks] [--path <file>]`. Without `--path` it builds `bkbus-worker` (`cargo build -p bkbus-worker`, plus `--features test-hooks` with `--test-hooks`), copies the binary to `target/worker[-test]/bkbus-worker-unsigned` and `target/worker[-test]/bkbus-worker`, and signs the latter:
+**Signing.** `cargo xtask sign [--release] [--test-hooks] [--path <file>]`. Without `--path` it builds `bkbus-worker` (`cargo build -p bkbus-worker`, plus `--release` with `--release` and `--features test-hooks` with `--test-hooks`), copies the binary from `target/debug/` or `target/release/` at once (the next build overwrites it) to `bkbus-worker-unsigned` and `bkbus-worker` in its output directory, and signs the latter. The four output directories:
+
+| Command | Profile | Output directory |
+|---|---|---|
+| `cargo xtask sign` | debug | `target/worker/` |
+| `cargo xtask sign --test-hooks` | debug | `target/worker-test/` |
+| `cargo xtask sign --release` | release | `target/worker-release/` |
+| `cargo xtask sign --release --test-hooks` | release | `target/worker-release-test/` |
+
+The signing command:
 
 ```
 codesign --force --timestamp=none -o runtime -i com.bearingkind.bus.worker \
@@ -103,25 +127,25 @@ codesign --force --timestamp=none -o runtime -i com.bearingkind.bus.worker \
   -s "${BKBUS_SIGN_IDENTITY:-DDB307A988C42AE8C2F53C3E3FFD32E712F68AE5}" <path>
 ```
 
-Then it verifies the result and exits non-zero on any difference: `codesign --verify --strict` passes; `codesign -d --entitlements :- <path>` lists exactly one key, `com.apple.security.app-sandbox = true`; `codesign -dv --verbose=4` shows `Identifier=com.bearingkind.bus.worker`, `flags=0x10000(runtime)`, `TeamIdentifier=9SX8S58CA8`, and an embedded `Info.plist`. `--path` signs and verifies a given file (10b uses it). Developer ID is only for the later packaging plan. `workers::testing::worker_exe(hooks)` returns `target/worker[-test]/bkbus-worker` after `codesign --verify --strict` passes on it, and panics with "run `cargo xtask sign [--test-hooks]` first" otherwise.
+Then it verifies the result and exits non-zero on any difference: `codesign --verify --strict` passes; `codesign -d --entitlements :- <path>` lists exactly one key, `com.apple.security.app-sandbox = true`; `codesign -dv --verbose=4` shows `Identifier=com.bearingkind.bus.worker`, `flags=0x10000(runtime)`, `TeamIdentifier=9SX8S58CA8`, and an embedded `Info.plist`. After verifying a built worker it writes `sign.json` next to it: `{"profile": "debug"|"release", "testHooks": bool, "path": <absolute path>, "identity": <the SHA-1 identity hash passed to -s>, "teamIdentifier": <TeamIdentifier from codesign -dv>}`. `--path` signs and verifies a given file (10b uses it) and writes no `sign.json`; `--release` and `--test-hooks` are refused with `--path`. Developer ID is only for the later packaging plan. `workers::testing::worker_exe(hooks)` returns `target/worker[-test]/bkbus-worker` and `worker_exe_release(hooks)` returns `target/worker-release[-test]/bkbus-worker`, each after `codesign --verify --strict` passes on it, and panics with "run `cargo xtask sign [--release] [--test-hooks]` first" otherwise.
 
 - [ ] **Step 1: tests**
-  - `signing_configuration` (`xtask/tests/sign.rs`): for both `target/worker/bkbus-worker` and `target/worker-test/bkbus-worker`, the verification above passes and the two entitlement plists are identical.
+  - `signing_configuration` (`xtask/tests/sign.rs`): for each of the four signed workers, the verification above passes, the entitlement plists are identical, and `sign.json` names the profile and hooks its directory says, its own path, and `teamIdentifier == "9SX8S58CA8"`.
   - `signed_worker_starts_via_spawn` (`workers_spawn.rs`): `spawn::spawn(worker_exe(false), Mode::Run)` → a `Ready` frame whose `pid` is the spawned pid and whose `engine_build` is non-empty; from the bus side `sandbox_check(pid, NULL, SANDBOX_FILTER_NONE) == 1`; after `Shutdown` the process exits 0.
   - `unsigned_worker_refuses`: the same spawn of `bkbus-worker-unsigned` → exit code 78 and no bytes on the channel.
   - `spawn_fd_layout`: the bus side lists the worker's descriptors with `proc_pidinfo(PROC_PIDLISTFDS)` while it waits for frames: exactly {0, 1, 2, 3}. `proc_pidfdinfo(PROC_PIDFDVNODEPATHINFO)` gives `/dev/null` for 0, 1 and 2, with open mode read for 0 and write for 1 and 2; `PROC_PIDFDSOCKETINFO` for 3 gives `AF_UNIX`, `SOCK_STREAM`. Before spawning, the test opens a file and a pipe **without** `O_CLOEXEC` in the parent; neither appears in the worker.
   - `spawn_env_empty`: `sysctl(KERN_PROCARGS2)` on the worker's pid reports an argument count of 2 and no environment strings.
   - `child_end_moved_high` (unit test of `spawn::plan`): the source descriptor of the `adddup2` action is ≥ 10.
-- [ ] **Step 2:** `cargo xtask sign && cargo xtask sign --test-hooks && cargo test -p xtask --test sign && cargo test -p bkbus-core --features testing --test workers_spawn` → FAIL.
+- [ ] **Step 2:** `cargo xtask sign && cargo xtask sign --test-hooks && cargo xtask sign --release && cargo xtask sign --release --test-hooks && cargo test -p xtask --test sign && cargo test -p bkbus-core --features testing --test workers_spawn` → FAIL.
 - [ ] **Step 3:** implement. **Step 4:** PASS. **Step 5:** commit `06: worker skeleton, spawn, xtask sign`.
 
 ## Task 3: Worker run and compile modes
 
 **Files:** create `crates/bkbus-worker/src/{run.rs,compile.rs,hooks.rs}` and `crates/bkbus-core/tests/workers_modes.rs`. The tests start the signed worker through `workers::spawn` and drive frames by hand.
 
-- **Run mode:** after `Ready`, it expects `Hello` and creates `Runtime` with the 05a/05b defaults (`max_memory_bytes` 16 MiB, `max_stack_bytes` 512 KiB, `js_compile_fuel = JS_COMPILE_FUEL`, `entropy: Os`). If `Hello.engine_build` differs from its own, it exits with code 79. On `LoadModule` it calls `Runtime::load` and sends `Loaded` with the typed result. Each `Invoke` runs on its own thread with `InvokeOptions { deadline: receipt + remaining_ms, time_zone, utc_offset_minutes }`. Its `Host` implementation sends `HostCall` with an increasing `seq` and blocks on a per-invocation reply slot, which the reader thread fills from `HostReply`. `log` goes one way as `Log`. When the invocation ends the worker sends `Done`. More than 4 concurrent invocations (the §9.2 maximum) is a protocol error: exit 70. `Shutdown` → finish in-flight invocations, then exit 0. EOF on fd 3 → exit at once.
+- **Run mode:** after `Ready`, it expects `Hello` and creates `Runtime` with the 05a/05b defaults (`max_memory_bytes` 16 MiB, `max_stack_bytes` 512 KiB, `js_compile_fuel = JS_COMPILE_FUEL`, `entropy: Os`). If `Hello.engine_build` differs from its own, it exits with code 79. On `LoadModule` it calls `Runtime::load` and sends `Loaded` with the typed result. Each `Invoke` runs on its own thread with `InvokeOptions { deadline: instant_from_uptime(deadline_uptime_ns), time_zone, utc_offset_minutes }`, converted on that thread just before `Runtime::invoke`; the worker never computes a deadline from the time it received the frame. Its `Host` implementation sends `HostCall` with an increasing `seq` and blocks on a per-invocation reply slot, which the reader thread fills from `HostReply`. `log` goes one way as `Log`. When the invocation ends the worker sends `Done`. More than 4 concurrent invocations (the §9.2 maximum) is a protocol error: exit 70. `Shutdown` → finish in-flight invocations, then exit 0. EOF on fd 3 → exit at once.
 - **Compile mode:** sets `RLIMIT_CPU` to 30 s (soft and hard) before reading anything. Reads one `Compile`, calls `compile_component` or `compile_js`, sends `Compiled` (the `HandlerSet` and, for JavaScript, the entry inside the `CompiledModule`), exits 0. `Shutdown` before `Compile` → exit 0 (used by `engine_build()`).
-- **Test hooks** (`hooks.rs`, feature `test-hooks`, also enables `bkbus-runtime/entry-marker`; never in `target/worker/`): run mode with `Hello.grantee == "__slow_load_300ms"` sleeps 300 ms in each `LoadModule`; `"__late_deadline_100ms"` adds 100 ms to every invocation's deadline (models a worker that ignores its deadline); `"__forge_compiled"` sends an unsolicited `Compiled { result: Ok(<a module>) }` after `Hello`; every `Invoke` logs `bkbus-invoke-marker <CLOCK_UPTIME_RAW ns>` at receipt. Compile mode: entry `"__sleep_500ms"` sleeps, `"__spin"` spins, `"__compiled_twice"` sends `Compiled` twice.
+- **Test hooks** (`hooks.rs`, feature `test-hooks`, also enables `bkbus-runtime/entry-marker`; never in `target/worker/` or `target/worker-release/`): run mode with `Hello.grantee == "__slow_load_300ms"` sleeps 300 ms in each `LoadModule`; `"__late_deadline_100ms"` adds 100 ms to every invocation's deadline (models a worker that ignores its deadline); `"__forge_compiled"` sends an unsolicited `Compiled { result: Ok(<a module>) }` after `Hello`; `"__delay_invoke_ms_<n>"` (for example `__delay_invoke_ms_100`) makes each invocation's thread sleep `n` ms after the `Invoke` frame is read and before its deadline is converted, which models a frame that arrives `n` ms late; every `Invoke` logs `bkbus-invoke-marker <CLOCK_UPTIME_RAW ns>` at receipt. Compile mode: entry `"__sleep_500ms"` sleeps, `"__spin"` spins, `"__compiled_twice"` sends `Compiled` twice.
 
 - [ ] **Step 1: tests**
   - `run_mode_invokes_component`: `Hello` → `LoadModule(lupe-mail-rust)` → `Invoke(lupe payload)` → one `HostCall::Act(Wake…)`. The test replies `Ok(Act(Id("w1")))` and receives `Done(Ok(None))`.
@@ -135,7 +159,7 @@ Then it verifies the result and exits non-zero on any difference: `codesign --ve
 
 ## Task 4: `WorkerPool`: lifecycle
 
-**Files:** create `crates/bkbus-core/src/workers/{worker.rs,pool.rs}` and `crates/bkbus-core/tests/workers_lifecycle.rs`; add `TestRouter` to `workers/testing.rs` (feature `testing`). `TestRouter` implements `HostCallRouter` with a scripted `admit` (a ticket with `authority_until = ready_at + timeout` and the mode registered per invocation ID, or a scripted refusal), scripted host-call replies, optional delays, and a log of every `admit` and host call. `// stub: replaced by 07b's RouterHostCalls, which runs the real admission and authority checks (event expiry, eligibility, the actor's own now < authority_until check).`
+**Files:** create `crates/bkbus-core/src/workers/{worker.rs,pool.rs}` and `crates/bkbus-core/tests/workers_lifecycle.rs`; add `TestRouter` to `workers/testing.rs` (feature `testing`). `TestRouter` implements `HostCallRouter` with a scripted `admit` (a ticket with `authority_until = ready_at + timeout`, `cutoff: ListenerDeadline` and the mode registered per invocation ID; or a scripted `authority_until` and `cutoff`; or a scripted refusal), scripted host-call replies, optional delays (of `admit` and of each reply), and one ordered log of every `admit`, `compiled` and host call. It also implements `DryRunRecorder`: `compiled(&handlers)` is logged. `// stub: replaced by 07b's RouterHostCalls, which runs the real admission and authority checks (event expiry, eligibility, the actor's own now < authority_until check), and by 10a's dry-run recorder.`
 
 - **One worker per (grantee, version)**, started on demand by the first `invoke` for that pair, with the `Hello` engine build the pool learned from its first `Ready`. It loads every module of the spec before taking invocations (pool steps 2–3 above), and has at most `spec.max_in_flight` in flight (more wait in a per-worker FIFO). When idle for `idle_timeout` it gets `Shutdown`. `retire(grantee, keep)` stops sending work to other versions; they finish in-flight invocations, then shut down (§9.2: "the old worker finishes its invocations and exits"). `forget(grantee)` sends `Shutdown` to every worker of the grantee, kills any still running after `kill_grace` (their in-flight invocations end `Killed`), and drops the grantee's cache entries.
 - This task implements pool steps 1–8 ("The pool's half of Worker authority") and the protocol-violation kill. Task 5 adds the backstop, crash reporting and log limits, and tests the authority edges.
@@ -160,8 +184,10 @@ Then it verifies the result and exits non-zero on any difference: `codesign --ve
 - **Crash:** EOF or child exit with invocations in flight → each ends `WorkerCrashed` (§9.2: "every invocation running in it fails"). The breaker accounting is 07b's (§8.6).
 - **Logs:** `Log` frames are appended to the report. The pool applies the §9.3 limits again (a worker is not trusted): at most 100 entries of at most 1 KiB each, then one `(Warn, "log limit reached")`.
 - [ ] **Step 1: tests**
-  - `host_call_carries_ticket`: the router sees `ticket.grantee == GranteeId::Automation("lupe-mail")`, the version and the invocation ID from the request, whatever the worker sends.
+  - `host_call_carries_ticket`: the router sees `ticket.grantee == GranteeId::Automation("lupe-mail")`, the version and the invocation ID from the request, whatever the worker sends, and the `cutoff` its `admit` returned (scripted `EventExpiry`, with `authority_until = ready_at + 150ms` under a 200 ms timeout).
   - `refused_at_admit_never_reaches_worker`: `TestRouter` refuses `admit` with `Expired` → `NotAdmitted(Expired)`, `stats().invokes_sent` unchanged, and the router saw no host call for that ID (the probe's first op is `kvGet`).
+  - `expired_ticket_never_sent`: `timeout = 50ms` and `TestRouter` holds `admit` for 100 ms, so the ticket it returns (`authority_until = ready_at + 50ms`) has passed → `NotAdmitted(Expired)`, `stats().invokes_sent` unchanged, and no host call for that ID (ops `[{"kvGet":"k"}]`). A control with `admit` held 10 ms → `Ok`.
+  - `delayed_invoke_keeps_deadline`: grantee `"__delay_invoke_ms_100"`, `timeout = 200ms`, ops `[{"remaining":true}]` → `Ok`, and the logged `remaining` is in [75, 100] (a deadline computed as "now + remaining time" when the worker acts on the frame would give about 200). With grantee `"__delay_invoke_ms_250"` and the same timeout → `Outcome(Timeout)` with no `remaining=` log (the deadline had passed before the guest ran), not `Killed`, and `ended − ready` < 700 ms.
   - `slow_cold_start_keeps_budget`: grantee `"__slow_load_300ms"`, `timeout = 200ms`, ops `[{"remaining":true}]` → `Ok`; the logged `remaining` is in [180, 200]; `report.ready − invoke_called ≥ 300 ms`; `admit` was called once, with that `ready_at`.
   - `call_after_authority_refused`: grantee `"__late_deadline_100ms"`, `timeout = 50ms`, ops `[{"spinMs":80},{"act":"kv-set"}]` through `Dispatch` → the router never sees the `KvSet`, the probe logs `act=not-permitted`, and the report's logs contain the pool's refusal.
   - `stalled_host_call_killed_at_backstop`: the router holds the reply for 2 s, timeout 100 ms → `Killed`, with `ended − ready` in [600, 700) ms. The worker process is gone, and the next invoke works on a new pid.
@@ -204,30 +230,31 @@ Then it verifies the result and exits non-zero on any difference: `codesign --ve
 
 **Files:** create `crates/bkbus-core/src/workers/dry_run.rs` and `tests/workers_dry_run.rs`.
 
-`dry_run(req)` takes the single dry-run permit (a semaphore of 1, separate from the compile slots, §9.2: "one at a time … never displace production workers"). It creates the grantee `DryRun(<ulid>)`, compiles in a compile-mode worker (no cache read or write), then starts a run-mode worker for that grantee with `max_in_flight = 1`, and invokes once through the same admission path, with `req.recorder` as the `HostCallRouter` (its `admit` returns the ticket; its host calls answer act calls). It kills both workers afterwards. The recorder is 10a's; tests use a `TestRouter` that records (`// stub: replaced by 10a's dry-run recorder`).
+`dry_run(req)` takes the single dry-run permit (a semaphore of 1, separate from the compile slots, §9.2: "one at a time … never displace production workers"). It creates the grantee `DryRun(<ulid>)`, compiles in a compile-mode worker (no cache read or write), then starts a run-mode worker for that grantee with `max_in_flight = 1`, and invokes once through the same admission path, with `req.recorder` (an `Arc<dyn DryRunRecorder>`) as the `HostCallRouter` (trait upcasting; its `admit` returns the ticket; its host calls answer act calls). **After a successful compile and before the run worker is admitted, the lane calls `req.recorder.compiled(&handlers)`** with the compile's `HandlerSet`, so the recorder can judge `notify` against the draft's own handlers (00). A compile error skips `compiled`, the run worker and `admit`. It kills both workers afterwards. The recorder is 10a's; tests use `TestRouter` as the recorder (`// stub: replaced by 10a's dry-run recorder`).
 
-- [ ] **Step 1: tests** `dry_run_records_calls` (an inline JS module whose dispatch handler wakes `com.bearingkind.tasktray` entry `task.create` → `invocation.end == Outcome(Ok(None))`, the recorder saw `admit` once and exactly one `Act(Wake{participant:"com.bearingkind.tasktray", entry:"task.create", …})`, and `stats().cache_entries` is unchanged); `dry_runs_serialized` (two concurrent dry runs, each with a recorder that holds 200 ms → their invocation windows don't overlap); `dry_run_compile_error_reported` (a syntax error → `compile: Err(Load(JsSyntax(_)))`, `invocation: None`). 10a runs the §17.4 `starred-to-task` fixture through the real recorder.
+- [ ] **Step 1: tests** `dry_run_records_calls` (an inline JS module whose dispatch handler wakes `com.bearingkind.tasktray` entry `task.create` → `invocation.end == Outcome(Ok(None))`, the recorder saw `admit` once and exactly one `Act(Wake{participant:"com.bearingkind.tasktray", entry:"task.create", …})`, and `stats().cache_entries` is unchanged); `dry_run_compiled_before_admit` (a JS module exporting `dispatch` and `notificationAction` → the recorder's log starts with exactly one `compiled(HandlerSet { dispatch: true, action: true, collect: false, pipe: false })`, followed by `admit`, and the report's `compile` is `Ok` with the same `HandlerSet`); `dry_runs_serialized` (two concurrent dry runs, each with a recorder that holds 200 ms → their invocation windows don't overlap); `dry_run_compile_error_reported` (a syntax error → `compile: Err(Load(JsSyntax(_)))`, `invocation: None`, and the recorder logged neither `compiled` nor `admit`). 10a runs the §17.4 `starred-to-task` fixture through the real recorder.
 - [ ] **Steps 2–5:** FAIL → implement → PASS → commit `06: dry-run lane`.
 
 ## Task 9: Signed-worker measurement and the A/B decision
 
 **Files:** create `crates/bkbus-core/examples/worker_latency.rs` (feature `testing`); update `docs/spikes/worker-runtime.md` ("M1 follow-up") and `handoff.md`.
 
-The example drives a real `WorkerPool` with the signed `target/worker-test/bkbus-worker` (the only differences from `target/worker/` are the test hooks and the entry marker), a `HostCallRouter` that admits at once, and modules compiled through `pool.compile` (compile workers, memory cache). Modules: `noop-dispatch-rust` (05a) and an inline JavaScript module `export default { dispatch(e, ctx) { ctx.remainingMs(); } }`, the "trivial handler" of §9.2, both with `remainingMs` as the first statement. Handler entry is the runtime's `bkbus-entry-marker` (first `remaining-ms`, 05a); every timestamp is `CLOCK_UPTIME_RAW`.
+The example drives a real `WorkerPool` with the signed **release-profile** worker `target/worker-release-test/bkbus-worker` (`testing::worker_exe_release(true)`; the only differences from `target/worker-release/` are the test hooks and the entry marker), so the driver and the worker are both release builds. Before measuring it reads that directory's `sign.json` and refuses to run unless `profile == "release"` and `testHooks == true`, and re-reads `TeamIdentifier` with `codesign -dv --verbose=4`, which must match `sign.json`. It uses a `HostCallRouter` that admits at once, and modules compiled through `pool.compile` (compile workers, memory cache). Modules: `noop-dispatch-rust` (05a) and an inline JavaScript module `export default { dispatch(e, ctx) { ctx.remainingMs(); } }`, the "trivial handler" of §9.2, both with `remainingMs` as the first statement. Handler entry is the runtime's `bkbus-entry-marker` (first `remaining-ms`, 05a); every timestamp is `CLOCK_UPTIME_RAW`.
 
 - **Warm**, n = 1 000 per module: one running worker; from just before `pool.invoke` to the marker. This includes admission, the channel, instantiation, initialization (design A creates the QuickJS runtime and context here), bytecode load and module evaluation. The in-worker part (`bkbus-invoke-marker` to the entry marker) is reported as well.
 - **Cold**, n = 50 per module: 50 grantees compiled beforehand (so the code is cached); for each, from just before `pool.invoke` with no worker (spawn, sandbox start, `Ready`, `Hello`, `LoadModule`, admission) to the marker.
 - The example reads `getloadavg` before and after each series, and refuses to report a gate result if either reading is above 10.
 
-- [ ] **Step 1:** `cargo xtask sign --test-hooks && cargo run -p bkbus-core --features testing --example worker_latency --release`. It prints p50 and p95 for each series and the load averages.
+- [ ] **Step 1:** `cargo xtask sign --release --test-hooks && cargo run -p bkbus-core --features testing --example worker_latency --release`. It prints p50 and p95 for each series, the load averages, and the worker's profile, path, signing identity hash and team (from `sign.json`).
 - [ ] **Step 2: decide.** Gate (00 decision): JavaScript warm p95 ≤ 8 ms and cold p95 ≤ 60 ms through the pool. If both hold, design A stays, and the handoff says "05b Task 6 not needed". If either fails, the handoff names 05b Task 6 (design B) as the next session, after which this task is re-run against the snapshot image. Rust numbers are recorded for comparison; they don't gate.
-- [ ] **Step 3:** record the numbers, the load averages, the machine and the decision in `docs/spikes/worker-runtime.md` under "M1 follow-up", and commit `06: signed-worker measurement, A/B decision`. These numbers are from the development machine; the §9.2 measurement on the slowest supported hardware stays with the later packaging plan.
+- [ ] **Step 3:** record the numbers, the load averages, the machine, the worker's profile, path, signing identity hash and team, and the decision in `docs/spikes/worker-runtime.md` under "M1 follow-up", and commit `06: signed-worker measurement, A/B decision`. These numbers are from the development machine; the §9.2 measurement on the slowest supported hardware stays with the later packaging plan.
 
 ## Unit acceptance
 
 ```bash
 cargo xtask jsrt && cargo xtask fixtures
 cargo xtask sign && cargo xtask sign --test-hooks
+cargo xtask sign --release && cargo xtask sign --release --test-hooks
 cargo test -p xtask --test sign
 cargo test -p bkbus-worker-proto -p bkbus-worker
 cargo test -p bkbus-core --features testing --test 'workers_*'
@@ -244,12 +271,14 @@ git diff <base>..HEAD > "$ART/diff"
 cat > "$ART/prompt.md" <<EOF
 Review the diff in $ART/diff, which implements docs/plans/m1-core-slice/06-worker.md (read it and
 00-architecture.md, especially the "Worker authority" contract) against docs/spec.md §8.5, §8.6, §9.2 and §13.6.
-Work read-only. Look for: an Invoke sent before admit succeeds, or a guest budget that starts before the ready
-boundary; host calls forwarded after authority_until or for an invocation not in flight on that worker; kill paths
+Work read-only. Look for: an Invoke sent before admit succeeds or after the ticket expired, a guest budget that
+starts before the ready boundary, or a guest deadline counted from frame receipt instead of deadline_uptime_ns;
+frames that cannot carry a module of exactly MAX_CODE_BYTES; host calls forwarded after authority_until or for an invocation not in flight on that worker; kill paths
 that miss the backstop, a crash or the memory ceiling; descriptors other than 0-3 reaching the worker, a non-empty
 environment, or a sandbox self-check that trusts the environment; compiled code written to or read from disk, or
-cache entries a run worker can create; compile slots, CPU backstop and dry-run serialization; whether the
-measurement in Task 9 measures what the A/B gate needs. Report numbered findings with severity, file:line, the
+cache entries a run worker can create; compile slots, CPU backstop, dry-run serialization and the recorder's
+compiled call before admit; whether the measurement in Task 9 measures a signed release worker and what the A/B
+gate needs. Report numbered findings with severity, file:line, the
 problem and the fix.
 EOF
 codex exec -m gpt-6.2-sol -s read-only -C "$PWD" -o "$ART/report.md" - < "$ART/prompt.md" > "$ART/log" 2>&1
@@ -259,4 +288,4 @@ Verify each finding. Record it as fixed or declined, with a reason, in `docs/pla
 
 ## Handoff
 
-Update `handoff.md` in the last commit: the commit range; the `WorkerPool` API as built if it differs from 00 (in particular `engine_build()`); the A/B decision with its numbers, and whether 05b Task 6 is next; the `PoolConfig` values 07a must pass (`idle_timeout` 60 s, `kill_grace` 500 ms, `sample_every` 100 ms, `compile_slots` 2, `compile_cpu_limit` 30 s); that tests and daemons need `cargo xtask sign` (production worker at `target/worker/bkbus-worker`); that `TestRouter` is a stub 07b replaces with `RouterHostCalls`.
+Update `handoff.md` in the last commit: the commit range; the `WorkerPool` API as built if it differs from 00 (in particular `engine_build()`); the A/B decision with its numbers, and whether 05b Task 6 is next; the `PoolConfig` values 07a must pass (`idle_timeout` 60 s, `kill_grace` 500 ms, `sample_every` 100 ms, `compile_slots` 2, `compile_cpu_limit` 30 s); that tests and daemons need `cargo xtask sign` (production worker at `target/worker/bkbus-worker`; release-profile workers from `cargo xtask sign --release [--test-hooks]` in `target/worker-release[-test]/`); that `TestRouter` is a stub 07b replaces with `RouterHostCalls`.

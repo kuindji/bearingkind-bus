@@ -19,19 +19,19 @@ Each row is one implementation unit and one session. A unit starts only when eve
 | 00 | [Architecture and conventions](m1-core-slice/00-architecture.md) | decisions, layering, ownership, cross-section interfaces and contracts | — |
 | 01 | [JSON profile and shared vectors](m1-core-slice/01-json.md) | workspace, `bkbus-json`, JSON vectors | 00 |
 | 02 | [Schemas](m1-core-slice/02-schema.md) | amendment 0004, `bkbus-schema`, schema vectors | 01 |
-| 03 | [Manifests, bundles and wire types](m1-core-slice/03-manifest.md) | `bkbus-proto`, `bkbus-manifest`, shared fixtures | 01, 02, 05a Task 1 (`bkbus-types`) |
+| 03 | [Manifests, bundles and wire types](m1-core-slice/03-manifest.md) | `bkbus-proto`, `bkbus-manifest`, shared fixtures | 01, 02 (its `conformance/vectors/schema/c1/` fixtures), 05a Task 1 (`bkbus-types`) |
 | 04 | [Store](m1-core-slice/04-store.md) | `bkbus-store` (every table) | 03 |
 | 05a | [Component runtime](m1-core-slice/05a-component-runtime.md) | `bkbus-types`, `wit/`, `bkbus-runtime` (components), fixture components | 01 |
 | 05b | [JavaScript runtime](m1-core-slice/05b-js-runtime.md) | `bkbus-jsrt`, JS compile path; design B as a separately gated task | 05a |
 | 06 | [Worker process and supervisor](m1-core-slice/06-worker.md) | `bkbus-worker-proto`, `bkbus-worker`, `workers` in `bkbus-core`; the signed-worker measurement that decides A/B | 05a, 05b |
-| 07a | [Router: actor and durable consent](m1-core-slice/07a-router-consent.md) | actor, snapshot, backend trait, register, automations and proposals, requests, grants, approval binding | 03, 04, 06 |
-| 07b | [Router: dispatch, invocation and authority](m1-core-slice/07b-router-dispatch.md) | authorization, trace context, publish, queues, scheduler, invocations, host calls, breaker, KV | 07a |
-| 07c | [Router: notifications and trace tokens](m1-core-slice/07c-router-notify.md) | trace tokens, owner interruptions, notify, inbox, action records and delivery, dry-run judging, router integration | 07b |
-| 08a | [Local API: transport](m1-core-slice/08a-api-transport.md) | `bkbus-api`: socket binding, peer admission, TLS, WebSocket, JSON-RPC | 07c |
+| 07a | [Router: actor and durable consent](m1-core-slice/07a-router-consent.md) | amendments for gaps #12 and #18, actor, snapshot, backend trait, register, automations and proposals, requests, grants, approval binding, `bkbus_proto::owner` dev types, `conformance/fixtures/owner/dev-wire.json` | 03, 04, 06 |
+| 07b | [Router: dispatch, invocation and authority](m1-core-slice/07b-router-dispatch.md) | authorization, trace context, `TokenState` and the token-use log, publish, queues, scheduler, invocations, host calls, breaker, KV | 07a |
+| 07c | [Router: notifications and trace tokens](m1-core-slice/07c-router-notify.md) | amendment for gap #30, trace-token codec, owner interruptions, notify, inbox, action records and delivery, dry-run judging, `InboxEntry`/`TraceNodeInfo`, router integration | 07b |
+| 08a | [Local API: transport](m1-core-slice/08a-api-transport.md) | amendment for gaps #48 and #53, `bkbus_proto::paths`, `conformance/vectors/paths/socket-paths.json`, `bkbus-api`: socket binding, peer admission, TLS, WebSocket, JSON-RPC | 07c |
 | 08b | [Local API: pairing, sessions and `bkbusd`](m1-core-slice/08b-pairing-sessions.md) | pairing state machine, session routing and limits, `bkbusd` | 08a |
-| 09 | [Wake delivery](m1-core-slice/09-wake.md) | wake path in `bkbus-core` and `bkbus-api` | 07c, 08b |
-| 10a | [Owner operations](m1-core-slice/10a-owner-ops.md) | `OwnerOps` in `bkbus-core` (catalogue, guide, check, dry run, propose, status, export, disable, pause, `dev_*`) | 07c |
-| 10b | [Owner socket, CLI and fixture daemon](m1-core-slice/10b-owner-cli.md) | `bkbus-owner`, `bkbus-cli`, `bkbusd-fixture`, release check | 08b, 09, 10a |
+| 09 | [Wake delivery](m1-core-slice/09-wake.md) | amendment for gaps #19, #55 and #58, wake path in `bkbus-core` and `bkbus-api` | 07c, 08b |
+| 10a | [Owner operations](m1-core-slice/10a-owner-ops.md) | owner-channel amendment (gaps #27, #28, #59, #60), `OwnerOps` in `bkbus-core` (catalogue, guide, check, dry run, propose, status, export, disable, pause, `dev_*`), non-dev `bkbus_proto::owner` types | 07c |
+| 10b | [Owner socket, CLI and fixture daemon](m1-core-slice/10b-owner-cli.md) | `bkbus-owner`, `bkbus-cli`, `bkbusd-fixture`, owner cases in `socket-paths.json`, release check | 08a (`bkbus_proto::paths`), 08b, 09, 10a |
 | 11 | [TypeScript client SDK and end-to-end fixtures](m1-core-slice/11-ts-sdk-e2e.md) | `sdk/typescript`, `conformance/e2e` | 08b, 09, 10b |
 
 05a Task 1 (`bkbus-types`) is small and is done first among 03 and 05a, so 02–04 and 05a–06 can run in parallel after it. 10a can run in parallel with 08a–09.

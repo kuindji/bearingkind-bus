@@ -2,21 +2,21 @@
 
 **Goal:** participants reach the bus over the Unix socket: peer admission by UID, mutually authenticated TLS 1.3 with pinned P-256 keys, WebSocket and JSON-RPC 2.0 with the B.4 error mapping. A paired key (seeded through 07a's `TestNode`) gets a session; an unpaired key gets `paired: false`. Pairing itself is 08b.
 
-**Crates:** `crates/bkbus-api` (new), `crates/bkbus-core` (`Node::is_paired`, `Node::open_session` in `node.rs`).
+**Crates:** `crates/bkbus-api` (new), `crates/bkbus-proto` (`paths`), `crates/bkbus-core` (`Node::is_paired` in `node.rs`), `conformance/vectors/paths/`, `docs/amendments/` (Task 0).
 
-**Spec:** §13.1, §13.3, §13.7 (pending handshakes, unpaired connections), §14.2, §11.5 (masking), Appendix B (JSON profile, B.1, B.4).
+**Spec:** §13.1, §13.3, §13.7 (pending handshakes, unpaired connections), §14.2, §11.5 (masking), Appendix B (JSON profile, B.1, B.4); §5.1 and §5.3 for the amendment of Task 0. Amendment: one, for gaps #48 and #53, written in Task 0 with the next free number and Sol-reviewed before Task 1.
 
 **Prerequisites:** 07c is merged (index). Read `handoff.md`, `00-architecture.md` (in particular "Router, Node and Session", "Processes", "Feature policy", and the contracts "Authorization" and "Identity and consent lifecycle") and this file. Note the unit's base commit with `git rev-parse HEAD`, for the review diff.
 
-**Layering:** `bkbus-api` owns the wire: socket binding, peer admission, TLS, WebSocket, JSON-RPC framing and the per-connection task. 08b adds the pairing states of that task and the pairing state machine in `bkbus-core`.
+**Layering:** `bkbus-api` owns the wire: socket binding, peer admission, TLS, WebSocket, JSON-RPC framing and the per-connection task. 08b adds the pairing states of that task and the pairing state machine in `bkbus-core`. Nothing in 08a names an 08b type: the connection's unpaired state holds an opaque `PairingSlot` that 08a defines with no pairing behaviour and 08b fills (Task 5).
 
 **Tech stack:** rustls 0.23 (`aws-lc-rs`, TLS 1.3 only), tokio-rustls, rcgen 0.14, x509-parser, p256 0.14 (`pkcs8`, `spki`), tokio-tungstenite 0.30, rand (`OsRng`), libc.
 
-**Features:** `bkbus-api` has `testing` (the `TestClient`, `ApiServer::start_with_creds`, `ApiServer::stats`, `testing::FixedCreds`). Its tests take `bkbus-core` with `testing` as a dev-dependency. `bkbus-api/testing` enables no `bkbus-core` feature. Nothing in this unit enables `dev-approval`.
+**Features:** `bkbus-api` has `testing` (the `TestClient`, `ApiServer::start_with_creds`, `ApiServer::stats`, `testing::FixedCreds`). Its tests take `bkbus-core` with `testing` as a dev-dependency. `bkbus-api/testing` enables no `bkbus-core` feature. Nothing in this unit enables `dev-approval`, and no test in this unit calls `approve_all` (which needs it).
 
 ## Global constraints (from the spec, verbatim values)
 
-- Socket: `~/Library/Application Support/bearingkind-bus-api/api.sock`; if that path does not fit in `sun_path` (104 bytes including the NUL), `~/.bearingkind-bus/api/api.sock`; if neither fits, 00's short root `/tmp/bkbus-<uid>/api/api.sock` (not in the spec; spec-gap row). Socket mode `0600`, in a directory of its own that contains nothing else (§13.1). Linux (`$XDG_RUNTIME_DIR/bearingkind-bus-api/api.sock`) is M3 and only compiled here.
+- Socket: `~/Library/Application Support/bearingkind-bus-api/api.sock`; if that path does not fit in `sun_path` (104 bytes including the NUL), `~/.bearingkind-bus/api/api.sock`; if neither fits, `/tmp/bkbus-<uid>/api/api.sock` (not in the spec: gap #48, amendment written in Task 0). Directory policy as in 00 "Processes" (`check_socket_dirs`). Socket mode `0600`, in a directory of its own that contains nothing else (§13.1). Linux (`$XDG_RUNTIME_DIR/bearingkind-bus-api/api.sock`) is M3 and only compiled here.
 - Data dir `~/Library/Application Support/bearingkind-bus`, mode `0700` (§13.5).
 - WebSocket path `/`. UTF-8 text frames only. No JSON-RPC batches. `hello` MUST be first. Ping every 30 s, close if no answer within 10 s. Message ≤ 8 MiB; larger closes the connection. Handshakes carrying an `Origin` header are rejected (§13.1).
 - TLS 1.3 only, mutual, self-signed P-256 certificates. Each side checks only the peer's SubjectPublicKeyInfo (§13.3).
@@ -32,12 +32,14 @@ The pairing constraints above are implemented in 08b; 08a only enforces the unpa
 ## Review focus
 
 1. **Peer admission happens before TLS.** A foreign or unreadable peer credential never reaches the TLS or WebSocket upgrade, in the real accept loop. Test in Task 5.
-2. **Stale sockets.** `bind_unix` never unlinks a live endpoint and refuses a squatted directory. Test in Task 1.
+2. **Stale sockets and directories.** `bind_unix` never unlinks a live endpoint and refuses a squatted directory. `check_socket_dirs` holds the tier's own directories to `0700` and only checks the ancestors, exactly as 00 "Processes" says, and the tier choice matches the shared vector. Tests in Task 1.
 3. **Error mapping.** A masked denial is exactly `BusError::masked()` on the wire (code, message and data). A JSON-profile failure is rejected at decoding, before authorization, distinct from a schema failure. Test in Task 4 (08b Task 9 repeats it through sessions).
 
 ## Interfaces this unit produces (summary; 00 lists the shared ones)
 
-- `bkbus_proto::paths` (re-exported as `bkbus_api::paths`): `api_socket_path(home)`, `api_socket_path_in(home, short_root)`, `data_dir(home)`, `fits_sun_path`. It lives in `bkbus-proto` so that `bkbus-cli`, which does not link `bkbus-api`, uses the same rule; 10b adds `owner_socket_path` there.
+- `bkbus_proto::paths` (re-exported as `bkbus_api::paths`): `SocketNames`, `API`, `Tier`, `SocketPath` (with `SocketPath::explicit`), the tier function `socket_path`, `short_root`, `api_socket_path(home, uid)`, `check_socket_dirs(&SocketPath, DirMode)`, `data_dir(home)`, `fits_sun_path`. It lives in `bkbus-proto` so that `bkbus-cli`, which does not link `bkbus-api`, uses the same rule; 10b adds `OWNER` and `owner_socket_path` over the same tier function.
+- `conformance/vectors/paths/socket-paths.json` (format in Task 1; read by `bkbus-proto`'s test and by 11).
+- `docs/amendments/NNNN-socket-fallback-and-decline-delay.md` (Task 0).
 - `bkbus_api::peer` (the one peer admission path; 10b reuses it for the owner socket): `PeerCred`, `CredSource`, `OsCreds`, `Admission`, `Refused`, `bind_unix`; `testing::FixedCreds`.
 - `bkbus_api::{tls, rpc, server}`: `ApiConfig`, `ApiServer`, the TLS and JSON-RPC functions below.
 - `bkbus_api::testing::TestClient` (feature `testing`) for 09, 10b and 11.
@@ -48,26 +50,76 @@ The pairing constraints above are implemented in 08b; 08a only enforces the unpa
 
 ---
 
-Of these, 08a produces `bkbus_api::paths`, `bkbus_api::peer`, `bkbus_api::{tls, rpc, server}`, the WebSocket parts of `TestClient`, `Node::is_paired` and `Node::open_session`. The rest is 08b's.
+Of these, 08a produces the amendment, `bkbus_proto::paths` and its vector, `bkbus_api::peer`, `bkbus_api::{tls, rpc, server}`, the WebSocket parts of `TestClient`, the empty `PairingSlot` and `Node::is_paired`. `Node::open_session` is 07a's (00 "Router parts and hooks"); 08a calls it from `hello`. The rest is 08b's.
 
 ---
 
-### Task 1: Crate scaffold, socket paths, socket binding, peer admission
+### Task 0: Amendment for the third socket tier and the capped decline delay (gaps #48, #53)
 
 **Files:**
-- Create: `crates/bkbus-api/Cargo.toml` (`[features] testing = []`), `crates/bkbus-api/src/lib.rs`, `crates/bkbus-proto/src/paths.rs` (plus `pub mod paths;` in `bkbus-proto/src/lib.rs`, and `pub use bkbus_proto::paths;` in `bkbus-api`), `crates/bkbus-api/src/peer.rs`, `crates/bkbus-api/src/testing.rs`
+- Create: `docs/amendments/NNNN-socket-fallback-and-decline-delay.md`. `NNNN` is the next free number at the time: list `docs/amendments/` and search `spec-gaps.md` and the plan for numbers already reserved (0004 is reserved for 02's amendment even if its file does not exist yet; 0005 and 0006 exist; 07a, 07c, 09 and 10a take theirs the same way). Follow `docs/amendments/README.md`.
+- Modify: `docs/spec.md` (§13.1 macOS bullet; the §5.3 sentence on the 20–60 s delay; the status line's applied list), `docs/plans/m1-core-slice/spec-gaps.md` (rows #48 and #53: "amendment NNNN, written in 08a Task 0")
+
+The amendment states two rules.
+- **Third socket tier and directory policy (gap #48).** If neither §13.1 macOS path fits `sun_path` (byte length + 1 ≤ 104), the socket is `/tmp/bkbus-<uid>/api/api.sock` (the owner socket uses the same tiers, §13.2). The tier is chosen by length only. The tier's own directories (tier 1 `bearingkind-bus-api/`; tier 2 `.bearingkind-bus/` and `api/`; tier 3 `bkbus-<uid>/` and `api/`; for a path set explicitly, the socket's parent) are real directories (no symlink), owned by the bus's UID, mode exactly `0700`; the bus creates a missing one, a client never does. The socket's directory holds nothing but the socket. Ancestors above them are checked, never changed: one owned by the UID must be a real directory not writable by group or others; the first not owned by the UID, after resolving links, must be root-owned and sticky if others may write it. Bus and clients refuse anything else before binding or connecting. Text is 00 "Processes", "Directory policy".
+- **Decline delay capped by the five-minute limit (gap #53).** The random 20–60 s delay before `paired { approved: false }` runs from the decision, but never past the pairing's five-minute limit (measured from the connection's TLS completion): at the limit the decline is delivered and the connection closed. A pairing with an undelivered decline does not expire silently.
+
+- [ ] **Step 1: Write the amendment** in the README format: **Finding** (§13.1 has no path for a home whose fallback is too long; the plan review, Sol round 2 #18 and #19: three diverging directory policies, and gap #53's open-ended delay outliving §5.1's five-minute limit); **Change** (the two rules above as spec text, with the section of each edit); **Why** (a fixed root under `/tmp` keeps every home usable and is checked like any other tier; rejected: refusing to start, `$TMPDIR` (per-login, not stable for clients), an unchecked `/tmp` path; for the delay, rejected: delivering after the limit, which keeps an unpaired connection beyond §5.1's bound); **Review** ("pending Sol" until Step 3).
+- [ ] **Step 2: Edit `docs/spec.md`** with the same text, keeping each edit to the sentences it touches, and add `NNNN` to the status line's applied list. Update rows #48 and #53 of `spec-gaps.md`.
+- [ ] **Step 3: Sol review of the amendment.** Run it in the background.
+
+```bash
+ART=$(mktemp -d "${TMPDIR:-/tmp}/sol-NNNN.XXXXXX")
+git diff -- docs/spec.md docs/amendments > "$ART/diff"; cat docs/amendments/NNNN-socket-fallback-and-decline-delay.md >> "$ART/diff"
+cat > "$ART/prompt.md" <<EOT
+Review amendment NNNN (docs/amendments/NNNN-socket-fallback-and-decline-delay.md) and its spec edits in $ART/diff
+against docs/spec.md §5.1, §5.3, §13.1, §13.2 and §13.7, and docs/plans/m1-core-slice/00-architecture.md "Processes"
+and "Pairing". Work read-only. Check that the tier choice gives one answer for every home (byte lengths, non-ASCII
+homes), that the directory policy cannot be satisfied by a directory another UID controls or by a symlink, that
+a client and the bus apply the same rule, and that the capped decline delay keeps declines indistinguishable from
+conflicts, refused names and discarded joins. Report numbered findings with severity, the spec text, the problem and the fix.
+EOT
+codex exec -m gpt-6.2-sol -s read-only -C "$PWD" -o "$ART/report.md" - < "$ART/prompt.md" > "$ART/log" 2>&1
+```
+
+- [ ] **Step 4: Verify each finding.** Fix the amendment, the spec text and this unit's tasks together. Record dispositions in `docs/plans/m1-core-slice/reviews/08a-amendment-sol.md`. Set the amendment's review line to `- **Review:** Sol (gpt-6.2-sol), <date>: accepted.` followed by a one-sentence summary.
+- [ ] **Step 5: Commit** `08a: amendment NNNN (third socket tier, capped decline delay)`.
+
+### Task 1: Crate scaffold, socket paths, directory policy, socket binding, peer admission
+
+Starts after Task 0 Step 4: `grep -q '^- \*\*Review:\*\* Sol (gpt-6.2-sol), .*: accepted' docs/amendments/*-socket-fallback-and-decline-delay.md`. If it fails, stop.
+
+**Files:**
+- Create: `crates/bkbus-api/Cargo.toml` (`[features] testing = []`), `crates/bkbus-api/src/lib.rs`, `crates/bkbus-proto/src/paths.rs` (plus `pub mod paths;` in `bkbus-proto/src/lib.rs`, `libc` as a `bkbus-proto` dependency for `geteuid`, and `pub use bkbus_proto::paths;` in `bkbus-api`), `crates/bkbus-api/src/peer.rs`, `crates/bkbus-api/src/testing.rs`
+- Create: `conformance/vectors/paths/socket-paths.json`
 - Test: `crates/bkbus-proto/tests/paths.rs`, `crates/bkbus-api/tests/peer.rs`
 
 **Interfaces (produces):**
 
 ```rust
-// paths.rs
-pub fn api_socket_path(home: &Path) -> PathBuf;               // api_socket_path_in(home, /tmp/bkbus-<uid>)
-pub fn api_socket_path_in(home: &Path, short_root: &Path) -> PathBuf;
-    // 1. <home>/Library/Application Support/bearingkind-bus-api/api.sock if it fits; 2. §13.1's <home>/.bearingkind-bus/api/api.sock
-    // if it fits; 3. <short_root>/api/api.sock (00 "Processes"; spec-gap row "short socket fallback", shared with 10b's owner socket)
+// bkbus_proto::paths (00 "Processes")
+pub struct SocketNames { pub spec_dir: &'static str, pub sub: &'static str, pub file: &'static str }
+pub const API: SocketNames = SocketNames { spec_dir: "bearingkind-bus-api", sub: "api", file: "api.sock" };   // 10b adds OWNER
+pub enum Tier { Spec = 1, SpecFallback = 2, Short = 3, Explicit = 0 }
+pub struct SocketPath { pub path: PathBuf, pub tier: Tier, pub own_dirs: Vec<PathBuf> /* outermost first; the last is the socket's directory */ }
+impl SocketPath { pub fn explicit(path: PathBuf) -> SocketPath; }        // --api-socket, BKBUS_*_SOCKET: Tier::Explicit, own_dirs = [parent]
+/// The tier function. 1: <home>/Library/Application Support/<spec_dir>/<file>, own [<spec_dir>];
+/// 2: <home>/.bearingkind-bus/<sub>/<file>, own [.bearingkind-bus, <sub>]; 3: <short_root>/<sub>/<file>, own [<short_root>, <sub>].
+/// The first that fits_sun_path wins; tier 3 is not checked for length.
+pub fn socket_path(names: &SocketNames, home: &Path, short_root: &Path) -> SocketPath;
+pub fn short_root(uid: u32) -> PathBuf;                                 // "/tmp/bkbus-<uid>" (literal /tmp, not /private/tmp)
+pub fn api_socket_path(home: &Path, uid: u32) -> SocketPath;            // socket_path(&API, home, &short_root(uid))
+pub fn fits_sun_path(p: &Path) -> bool;                                 // p.as_os_str().len() + 1 <= 104 (bytes, not characters)
 pub fn data_dir(home: &Path) -> PathBuf;
-pub fn fits_sun_path(p: &Path) -> bool;                       // p.as_os_str().len() + 1 <= 104
+pub enum DirMode { Create, Verify }
+/// 00 "Processes", "Directory policy", for the bus's UID (geteuid). Own directories (sp.own_dirs): each must be a real
+/// directory by lstat, owned by the UID, mode exactly 0700; Create makes a missing one with 0700 (mkdir, then lstat
+/// again), Verify never creates (missing → NotFound). The socket's directory holds nothing but sp.path's file name
+/// (Verify: at most the socket; Create: empty, or only a socket of that name). Ancestors of the outermost own directory,
+/// walking up: one owned by the UID must be a real directory (lstat) not writable by group or others; the first not
+/// owned by the UID is stat'ed through links and must be root-owned, and sticky if others may write it; the walk stops
+/// there. A missing ancestor is NotFound. Never changes an ancestor. Every error names the failing path.
+pub fn check_socket_dirs(sp: &SocketPath, mode: DirMode) -> io::Result<()>;
 // peer.rs
 pub struct PeerCred { pub uid: u32, pub pid: Option<i32> }
 pub trait CredSource: Send + Sync + 'static { fn peer_cred(&self, s: &tokio::net::UnixStream) -> io::Result<PeerCred>; }
@@ -81,54 +133,67 @@ impl Admission {
     pub fn admit(&self, s: &tokio::net::UnixStream) -> Result<PeerCred, Refused>;
     pub fn refused(&self) -> (u64 /* foreign uid */, u64 /* unavailable */);
 }
-/// Prepares the directories and binds. Missing directories are created with 0700. The socket's parent must be a
-/// real directory (not a symlink), owned by this UID, mode exactly 0700, holding nothing but this socket. Every
-/// other ancestor this UID owns must be a real directory not writable by group or others; the first ancestor it
-/// does not own (followed through links, as /tmp is on macOS) must be root-owned, and sticky if others may write it.
-/// An existing path is unlinked only if it is a socket with no live endpoint (connect refused); a live endpoint
-/// gives ErrorKind::AddrInUse and is left untouched; a non-socket is refused and left in place. chmod 0600 after bind.
-pub fn bind_unix(path: &Path) -> io::Result<tokio::net::UnixListener>;
+/// check_socket_dirs(sp, Create), then bind. An existing path is unlinked only if it is a socket with no live endpoint
+/// (connect refused); a live endpoint gives ErrorKind::AddrInUse and is left untouched; a non-socket is refused and
+/// left in place. chmod 0600 after bind. 10b binds the owner socket through the same function.
+pub fn bind_unix(sp: &SocketPath) -> io::Result<tokio::net::UnixListener>;
 ```
+
+**Vector format** (normative for 08a, 10b and 11): `{ "version": 1, "cases": [ { "name", "socket": "api", "home", "uid", "path", "tier": 1 | 2 | 3, "ownDirs": [ … ] } ] }`. `path` and `ownDirs` are what `socket_path` with `short_root(uid)` gives; `ownDirs` outermost first. 10b may append cases with `"socket": "owner"`. Cases, with lengths in UTF-8 bytes: `tier1-typical` (`/Users/a`), `tier1-boundary` (a 46-byte home: the tier-1 path is exactly 103 bytes), `tier2-boundary-low` (47 bytes), `tier2-boundary-high` (73 bytes: tier-2 path exactly 103), `tier3-boundary` (74 bytes), `tier3-long` (200 bytes), `tier2-non-ascii` (a home of 47 bytes but fewer characters, using `é`: tier 2, not tier 1), `uid-zero` (uid 0, tier 3: `/tmp/bkbus-0/api/api.sock`). The file is written by hand in this task; the Rust test checks every case, so a wrong hand-computed length fails here first.
 
 - [ ] **Step 1: Write failing tests**
 
 ```rust
-// tests/paths.rs
-#[test] fn socket_path_default() { // §13.1
-    assert_eq!(api_socket_path(Path::new("/Users/a")),
-        PathBuf::from("/Users/a/Library/Application Support/bearingkind-bus-api/api.sock")); }
-#[test] fn spec_fallback_used_and_fits() { // §13.1 sun_path 104 bytes, with a home whose fallback really fits
-    let home = PathBuf::from(format!("/Users/{}", "x".repeat(60)));          // default 124 bytes, fallback 97
-    let p = api_socket_path(&home);
-    assert_eq!(p, home.join(".bearingkind-bus/api/api.sock")); assert!(fits_sun_path(&p)); }
-#[test] fn short_root_when_neither_fits() {
-    let home = PathBuf::from(format!("/Users/{}", "x".repeat(80)));          // fallback 117 bytes
-    assert_eq!(api_socket_path_in(&home, Path::new("/tmp/bkbus-501")), PathBuf::from("/tmp/bkbus-501/api/api.sock")); }
-// tests/peer.rs (real sockets in a short temp dir: tempfile::Builder::new().prefix("bk").tempdir_in("/tmp"))
+// crates/bkbus-proto/tests/paths.rs
+#[test] fn socket_paths_match_shared_vector() { // §13.1, amendment NNNN; shared with 11
+    for c in load("conformance/vectors/paths/socket-paths.json")["cases"].as_array().unwrap().iter().filter(|c| c["socket"] == "api") {
+        let sp = api_socket_path(Path::new(s(c, "home")), c["uid"].as_u64().unwrap() as u32);
+        assert_eq!(sp.path, PathBuf::from(s(c, "path")), "{}", s(c, "name"));
+        assert_eq!(sp.tier as u8, c["tier"].as_u64().unwrap() as u8, "{}", s(c, "name"));
+        assert_eq!(sp.own_dirs, strings(c, "ownDirs").map(PathBuf::from).collect::<Vec<_>>());
+        assert!(fits_sun_path(&sp.path)); } }
+#[test] fn vector_covers_every_tier() { /* tiers 1, 2 and 3 each appear; both boundaries of tier 2 appear */ }
+#[test] fn explicit_path_owns_only_its_parent() {
+    let sp = SocketPath::explicit("/x/y/api.sock".into()); assert_eq!(sp.own_dirs, vec![PathBuf::from("/x/y")]); }
+// directory policy, real directories under tempfile::Builder::new().prefix("bk").tempdir_in("/tmp"):
+// `home` is <tmp>/h with Library/Application Support created 0700 unless the test says otherwise
+#[test] fn create_makes_own_dirs_0700() {
+    let sp = socket_path(&API, &home, &root); check_socket_dirs(&sp, DirMode::Create).unwrap();
+    for d in &sp.own_dirs { assert_eq!(mode(d) & 0o777, 0o700); } }
+#[test] fn verify_never_creates() {
+    assert_eq!(check_socket_dirs(&sp, DirMode::Verify).unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert!(!sp.own_dirs[0].exists()); }
+#[test] fn owned_ancestor_0755_passes() { /* home chmod 0755: Create and then Verify succeed (home is an ancestor) */ }
+#[test] fn own_dir_0755_refused() { /* bearingkind-bus-api pre-created 0755: Create fails naming it, mode left 0755 */ }
+#[test] fn symlinked_own_dir_refused() { /* bearingkind-bus-api is a symlink to a 0700 dir: Create and Verify fail */ }
+#[test] fn group_writable_owned_ancestor_refused() { /* home chmod 0775: fails naming home; nothing created */ }
+#[test] fn tier2_both_own_dirs_checked() { /* tier-2 home: .bearingkind-bus 0700 but api/ 0711 → refused; .bearingkind-bus 0755 → refused */ }
+#[test] fn tier3_root_is_own_dir() { /* socket_path with a long home and root <tmp>/r: own_dirs [<tmp>/r, <tmp>/r/api]; <tmp>/r pre-created 0755 → refused */ }
+#[test] fn extra_entry_in_socket_dir_refused() { /* socket dir 0700 holding "other": Create and Verify fail */ }
+#[test] fn tmp_symlink_ancestor_resolved() { /* the walk passes /tmp → /private/tmp (root, sticky, o+w) for a tier-3 root under /tmp */ }
+// crates/bkbus-api/tests/peer.rs (real sockets in a short temp dir, same helpers)
 #[tokio::test] async fn spec_fallback_binds_and_accepts() {
-    let t = short_tmp(); let home = t.path().join(pad_to(t.path(), 60));      // a real home of exactly 60 bytes
-    std::fs::create_dir(&home).unwrap();
-    let p = api_socket_path(&home); assert!(p.ends_with(".bearingkind-bus/api/api.sock"));
-    let l = bind_unix(&p).unwrap(); let _c = tokio::net::UnixStream::connect(&p).await.unwrap(); l.accept().await.unwrap();
-    assert_eq!(mode(&p) & 0o777, 0o600); assert_eq!(mode(p.parent().unwrap()) & 0o777, 0o700); }
+    let t = short_tmp(); let home = t.path().join(pad_to(t.path(), 60)); mkdir_home(&home);   // a real home of exactly 60 bytes
+    let sp = socket_path(&API, &home, &t.path().join("r")); assert_eq!(sp.tier, Tier::SpecFallback);
+    let l = bind_unix(&sp).unwrap(); let _c = tokio::net::UnixStream::connect(&sp.path).await.unwrap(); l.accept().await.unwrap();
+    assert_eq!(mode(&sp.path) & 0o777, 0o600);
+    for d in &sp.own_dirs { assert_eq!(mode(d) & 0o777, 0o700); } }
 #[tokio::test] async fn short_root_binds_and_accepts() {
-    let t = short_tmp(); let home = t.path().join(pad_to(t.path(), 80)); std::fs::create_dir(&home).unwrap();
-    let p = api_socket_path_in(&home, &t.path().join("r")); assert!(fits_sun_path(&p));   // never the real /tmp/bkbus-<uid>
-    let l = bind_unix(&p).unwrap(); let _c = tokio::net::UnixStream::connect(&p).await.unwrap(); l.accept().await.unwrap(); }
+    let t = short_tmp(); let home = t.path().join(pad_to(t.path(), 80)); mkdir_home(&home);
+    let sp = socket_path(&API, &home, &t.path().join("r")); assert_eq!(sp.tier, Tier::Short);   // never the real /tmp/bkbus-<uid>
+    let l = bind_unix(&sp).unwrap(); let _c = tokio::net::UnixStream::connect(&sp.path).await.unwrap(); l.accept().await.unwrap();
+    check_socket_dirs(&sp, DirMode::Verify).unwrap(); }                       // what a client checks passes after bind
 #[tokio::test] async fn live_endpoint_is_not_unlinked() {
-    let p = sock_in(short_tmp()); let live = bind_unix(&p).unwrap();
-    assert_eq!(bind_unix(&p).unwrap_err().kind(), io::ErrorKind::AddrInUse);
-    let _c = tokio::net::UnixStream::connect(&p).await.unwrap(); live.accept().await.unwrap(); }   // first listener still serves
+    let sp = sock_in(short_tmp()); let live = bind_unix(&sp).unwrap();
+    assert_eq!(bind_unix(&sp).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    let _c = tokio::net::UnixStream::connect(&sp.path).await.unwrap(); live.accept().await.unwrap(); }   // first listener still serves
 #[tokio::test] async fn stale_socket_is_replaced() {
-    let p = sock_in(short_tmp()); drop(bind_unix(&p).unwrap()); assert!(p.exists());    // the file stays after close
-    let l = bind_unix(&p).unwrap(); let _c = tokio::net::UnixStream::connect(&p).await.unwrap(); l.accept().await.unwrap(); }
+    let sp = sock_in(short_tmp()); drop(bind_unix(&sp).unwrap()); assert!(sp.path.exists());    // the file stays after close
+    let l = bind_unix(&sp).unwrap(); let _c = tokio::net::UnixStream::connect(&sp.path).await.unwrap(); l.accept().await.unwrap(); }
 #[test] fn non_socket_is_refused_and_kept() {
-    let p = sock_in(short_tmp()); mkdir_0700(p.parent()); std::fs::write(&p, b"x").unwrap();
-    assert!(bind_unix(&p).is_err()); assert_eq!(std::fs::read(&p).unwrap(), b"x"); }
-#[test] fn wrong_dir_mode_refused() { /* parent exists with 0755: error, no socket created */ }
-#[test] fn symlinked_dir_refused() { /* parent is a symlink to a 0700 dir: error */ }
-#[test] fn group_writable_ancestor_refused() { /* <tmp>/a is 0775 and ours, socket at <tmp>/a/b/api.sock: error */ }
-#[test] fn extra_entry_in_dir_refused() { /* parent 0700 holding "other": error */ }
+    let sp = sock_in(short_tmp()); check_socket_dirs(&sp, DirMode::Create).unwrap(); std::fs::write(&sp.path, b"x").unwrap();
+    assert!(bind_unix(&sp).is_err()); assert_eq!(std::fs::read(&sp.path).unwrap(), b"x"); }
+#[test] fn bind_refuses_what_check_refuses() { /* own dir 0755: bind_unix fails and no socket is created */ }
 #[tokio::test] async fn admission_rules() {
     let (a, _b) = tokio::net::UnixStream::pair().unwrap();
     assert!(Admission::new(Arc::new(FixedCreds::uid(own_uid()))).admit(&a).is_ok());
@@ -140,12 +205,12 @@ pub fn bind_unix(path: &Path) -> io::Result<tokio::net::UnixListener>;
     assert_eq!(c.uid, unsafe { libc::geteuid() }); assert_eq!(c.pid, Some(std::process::id() as i32)); }
 ```
 
-`FixedCreds` (a `CredSource` returning a fixed `PeerCred` or an error) lives in `bkbus_api::testing`, so 10b's accept-loop test uses the same one.
+`sock_in(t)` is `SocketPath::explicit(t.path().join("s/api.sock"))`. `FixedCreds` (a `CredSource` returning a fixed `PeerCred` or an error) lives in `bkbus_api::testing`, so 10b's accept-loop test uses the same one.
 
-- [ ] **Step 2: Run** `cargo test -p bkbus-api --features testing --test paths --test peer`. Expected: FAIL (items missing).
-- [ ] **Step 3: Implement** `paths.rs`, `peer.rs` and `testing::FixedCreds`. `bind_unix` probes an existing socket with a blocking `std::os::unix::net::UnixStream::connect`: success means live (`AddrInUse`), `ECONNREFUSED` means stale (unlink), any other error is returned. Declare `pub mod paths; pub mod peer;` (and `#[cfg(feature = "testing")] pub mod testing;`) in `lib.rs` in this commit.
+- [ ] **Step 2: Run** `cargo test -p bkbus-proto --test paths && cargo test -p bkbus-api --features testing --test peer`. Expected: FAIL (items missing).
+- [ ] **Step 3: Implement** `paths.rs` (the vector file too), `peer.rs` and `testing::FixedCreds`. `bind_unix` calls `check_socket_dirs(sp, DirMode::Create)` first, then probes an existing socket with a blocking `std::os::unix::net::UnixStream::connect`: success means live (`AddrInUse`), `ECONNREFUSED` means stale (unlink), any other error is returned. Declare `pub mod paths; pub mod peer;` (and `#[cfg(feature = "testing")] pub mod testing;`) in `lib.rs` in this commit.
 - [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** `08a: api crate, socket paths, bind_unix, peer admission`.
+- [ ] **Step 5: Commit** `08a: api crate, socket paths and directory policy, bind_unix, peer admission`.
 
 ### Task 2: Node identity checks for TLS
 
@@ -269,15 +334,15 @@ pub fn bind_unix(path: &Path) -> io::Result<tokio::net::UnixListener>;
 ### Task 5: Listener, accept loop, WebSocket and connection loop
 
 **Files:**
-- Create: `crates/bkbus-api/src/server.rs`, `crates/bkbus-api/src/conn.rs`
+- Create: `crates/bkbus-api/src/server.rs`, `crates/bkbus-api/src/conn.rs`, `crates/bkbus-api/src/pairing_slot.rs`
 - Modify: `crates/bkbus-api/src/testing.rs` (WebSocket, `connect`, `hello`, `call`, `next_notification`, `send_raw`, `is_closed`, `close_code`)
 - Test: `crates/bkbus-api/tests/server.rs`
 
 **Interfaces:**
-- Consumes: `Node::identity` (00), `bkbus_core::testing::TestNode` (07a) for the node under test.
-- Adds to `node.rs` (00 signatures): `Node::is_paired`, a lookup of an **active** component key through the store's read-only connection (`component_by_key(spki).is_some()`); and `Node::open_session`, a command over 07a's in-actor session opening (`session::open_in_actor(ctx, key_spki, conn)`, the function `TestNode::participant(...).session()` uses). 08b Task 9 adds its connection limits.
+- Consumes: `Node::identity`, `Node::open_session` (00; 07a's command over `session::open_in_actor`, the function `TestNode::participant(...).session()` uses; 08b Task 7 puts its connection limits behind it), `bkbus_core::testing::TestNode` (07a) for the node under test, `bind_unix` and `SocketPath` (Task 1).
+- Adds to `node.rs` (00 signature): `Node::is_paired`, a lookup of an **active** component key through the store's read-only connection (`component_by_key(spki).is_some()`), kept at 07a's `// ext(08b)` line for the `StoreReader`.
 - Produces:
-  - `pub struct ApiConfig { pub socket: PathBuf, pub ping_interval: Duration /* 30 s */, pub pong_timeout: Duration /* 10 s */, pub handshake_timeout: Duration /* 2 s */, pub max_pending_handshakes: usize /* 32 */, pub max_unpaired: usize /* 8 */, pub reveal_timeout: Duration /* 10 s */ }`, `Default` with the spec values; tests shorten them. Pairing expiry and the decline delay are the core's (08b Task 7), measured on the node's `Clock`.
+  - `pub struct ApiConfig { pub socket: SocketPath, pub ping_interval: Duration /* 30 s */, pub pong_timeout: Duration /* 10 s */, pub handshake_timeout: Duration /* 2 s */, pub max_pending_handshakes: usize /* 32 */, pub max_unpaired: usize /* 8 */, pub reveal_timeout: Duration /* 10 s */ }`, `Default` with the spec values; tests shorten them. Pairing expiry and the decline delay are the core's (08b Task 7), measured on the node's `Clock`.
   - `pub struct ApiServer`: `start(node: Node, cfg: ApiConfig) -> Result<ApiServer>` (uses `OsCreds`), `shutdown(self)`. With `testing`: `start_with_creds(node, cfg, creds: Arc<dyn CredSource>)` and `stats(&self) -> ServerStats { refused_foreign_uid, refused_unavailable, tls_started, unpaired_live }`.
   - `TestClient::{connect(path, key_pkcs8, pin) -> Result<TestClient>, hello(&mut self) -> Value, call(&mut self, method, params) -> Result<Value, Value /* error object */>, next_notification(&mut self, timeout) -> Option<(String, Value)>, send_raw(&mut self, Message), is_closed(&mut self) -> bool, close_code(&mut self) -> Option<u16>}` and the fields `key_pkcs8`, `bus_spki`, `exporter`.
 
@@ -288,7 +353,11 @@ The accept loop, in order:
 4. If `!node.is_paired(spki)`, take an unpaired permit (`try_acquire` from a semaphore of `max_unpaired`); none free → close the WebSocket (1008, "too many unpaired connections"). The permit is held by the connection task until the connection closes or becomes a session.
 5. Allocate a `ConnId` from a process-wide `AtomicU64` and spawn the connection task with `ConnInfo { conn_id, component_key: spki, transport: Transport::UnixSocket, peer_pid }` and the exporter.
 
-`conn.rs` is the per-connection task: a `tokio::select!` over incoming frames, session notifications, pairing events, the ping timer and the reveal timer. States: `AwaitHello`, then `Unpaired(Option<PairingHandle>)` or `Paired(Session)`. A non-text frame, an over-size message, or an `Incoming::Notification` from the component closes the connection. In `AwaitHello`, any method but `hello` gets `InvalidRequest` and the connection closes. `hello` answers `unsupported-version` when `versions` lacks 1. For a paired key it calls `open_session` (08b Task 9 adds limits) and becomes `Paired`; for an unpaired key it answers `{version: 1, paired: false}` and becomes `Unpaired(None)`. 08b Task 8 fills in the unpaired states.
+`conn.rs` is the per-connection task: a `tokio::select!` over incoming frames, session notifications, pairing-slot events, the ping timer and the reveal timer. States: `AwaitHello`, then `Unpaired(Unpaired)` or `Paired(Session)`, where `struct Unpaired { permit: OwnedSemaphorePermit, tls_done: Instant /* real time, stamped at TLS completion */, slot: PairingSlot }`. A non-text frame, an over-size message, or an `Incoming::Notification` from the component closes the connection. In `AwaitHello`, any method but `hello` gets `InvalidRequest` and the connection closes. `hello` answers `unsupported-version` when `versions` lacks 1. For a paired key it calls `open_session`; on `Err` it replies the error and closes, on `Ok` it becomes `Paired`. For an unpaired key it answers `{version: 1, paired: false}` and becomes `Unpaired` with `PairingSlot::new(node.clone(), conn_info, exporter, tls_done)`.
+
+In `Unpaired`, a method outside the unpaired whitelist (§5.1) gets `not-paired` and the connection closes. A whitelisted pairing method is passed to `slot.request(method, params) -> SlotReply` (`SlotReply::{Reply(Value), Error(BusError) /* reply, then close */, Close}`); the select also awaits `slot.event() -> SlotEvent` (`SlotEvent::{Approved { session: Session, paired: Value }, Declined { paired: Value }, Closed}`): `Approved` → send the `paired` notification with those params, drop the unpaired permit, become `Paired(session)`; `Declined` → send `paired`, then close (1000); `Closed` → close (1000). The reveal timer fires `reveal_timeout` after `tls_done` and closes the connection unless `slot.revealed()`. On exit the task calls `slot.close().await` before dropping the permit.
+
+`pairing_slot.rs` is the opaque slot. In 08a it has no pairing behaviour: `request` returns `SlotReply::Close`, `event` never resolves (`std::future::pending`), `revealed` is `false`, `close` does nothing. 08b Task 8 replaces the body of this one file with the `PairingHandle`-based implementation; `conn.rs` does not change its use of the slot. No 08a type names an 08b type.
 
 - [ ] **Step 1: Write failing tests** (a `TestNode` from 07a, then `ApiServer` on a socket in a short temp dir)
 
@@ -304,9 +373,12 @@ The accept loop, in order:
 #[tokio::test] async fn wrong_ws_path_rejected() { assert_eq!(ws_handshake_status_path(&sock, "/x").await, 404); }
 #[tokio::test] async fn binary_frame_closes() {
     let mut c = client_unpaired().await; c.send_raw(Message::Binary(vec![1].into())).await; assert!(c.is_closed().await); }
-#[tokio::test] async fn message_over_8_mib_closes() { // §13.1; a paired client (helper from Task 8, enabled in that task)
-    let mut c = client_paired(&tn).await; c.send_raw(Message::Text("x".repeat(8 * 1024 * 1024 + 1).into())).await;
-    assert!(c.is_closed().await); }
+#[tokio::test] async fn non_whitelisted_method_when_unpaired_is_not_paired() { // §5.1
+    let mut c = client_unpaired().await; c.hello().await;
+    assert_eq!(c.call("grants", json!({})).await.unwrap_err()["code"], -32002); assert!(c.is_closed().await); }
+#[tokio::test] async fn reveal_timer_closes_unpaired() { // §13.7: 10 s from TLS completion, shortened to 200 ms
+    let mut c = client_unpaired_cfg(cfg_reveal(200.ms())).await; c.hello().await;
+    sleep(300.ms()).await; assert!(c.is_closed().await); assert_eq!(srv.stats().unpaired_live, 0); }
 #[tokio::test] async fn pong_timeout_closes() { // ping 30 s / 10 s, shortened
     let mut c = client_no_pong(cfg_ping(50.ms(), 50.ms())).await; sleep(200.ms()).await; assert!(c.is_closed().await); }
 #[tokio::test] async fn pending_handshake_limit_and_timeout() { // §13.7: 32 pending, 2 s (shortened to 200 ms)
@@ -331,27 +403,31 @@ The accept loop, in order:
     let mut again = client_unpaired().await; assert_eq!(again.hello().await["paired"], false); }   // a slot came free
 ```
 
-`client_paired_key_seeded` uses a key seeded through `TestNode::participant` (07a, which binds a key directly), so this test does not depend on Task 8. Other limits have headroom: 10 handshakes (< 32), no `pair` sent (no pairing rate limit), one paired connection (< 16 per participant).
+`client_paired_key_seeded` uses a key seeded through `TestNode::participant` (07a, which binds a key directly), so this test does not depend on 08b. Other limits have headroom: 10 handshakes (< 32), no `pair` sent (no pairing rate limit), one paired connection (< 16 per participant).
 
-- [ ] **Step 2: Run** `cargo test -p bkbus-api --features testing --test server`. Expected: FAIL. (`message_over_8_mib_closes` is `#[ignore]` until Task 8 provides `client_paired`; 08b Task 8 removes the `#[ignore]`.)
-- [ ] **Step 3: Implement** `server.rs`, `conn.rs`, `Node::is_paired`, and the `TestClient` WebSocket parts.
+The 8 MiB message limit is tested in 08b Task 9 (`message_over_8_mib_closes`), which has a client paired over the wire; 08a configures the limit here (`max_message_size`).
+
+- [ ] **Step 2: Run** `cargo test -p bkbus-api --features testing --test server`. Expected: FAIL.
+- [ ] **Step 3: Implement** `server.rs`, `conn.rs`, `pairing_slot.rs`, `Node::is_paired`, and the `TestClient` WebSocket parts.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit** `08a: accept loop with peer admission, WebSocket, connection loop, unpaired cap`.
 
 
 ## Section acceptance
 
-Runs only code that exists at the end of 08a. `message_over_8_mib_closes` stays `#[ignore]` until 08b Task 8.
+Runs only code that exists at the end of 08a. No test is `#[ignore]`d for a later unit.
 
 ```bash
+grep -q '^- \*\*Review:\*\* Sol (gpt-6.2-sol), .*: accepted' docs/amendments/*-socket-fallback-and-decline-delay.md
+cargo test -p bkbus-proto --test paths
 cargo test -p bkbus-api --features testing
-cargo clippy -p bkbus-api --all-targets --features testing -- -D warnings
+cargo clippy -p bkbus-proto -p bkbus-api --all-targets --features bkbus-api/testing -- -D warnings
 ```
 
 ## Sol review
 
-Same command shape as 08b's (below in `08b-pairing-sessions.md`), with this file as the brief and the focus: peer credentials checked after TLS or not at all; stale-socket handling that could unlink a live endpoint; TLS pinning or exporter mistakes; error objects that leak more than `BusError::masked()`; JSON-profile failures that reach authorization; handshake and unpaired-connection limit bypasses. Record findings in `docs/plans/m1-core-slice/reviews/08a-sol.md`.
+Same command shape as 08b's (below in `08b-pairing-sessions.md`), with this file as the brief and the focus: peer credentials checked after TLS or not at all; stale-socket handling that could unlink a live endpoint; a directory policy that differs from 00 "Processes" (own directories vs ancestors, symlinks, Create vs Verify) or a tier choice that differs from the vector; TLS pinning or exporter mistakes; error objects that leak more than `BusError::masked()`; JSON-profile failures that reach authorization; handshake and unpaired-connection limit bypasses. Record findings in `docs/plans/m1-core-slice/reviews/08a-sol.md`.
 
 ## Handoff
 
-Update `handoff.md` in the unit's last commit: the commit range; `bkbus_api::peer::{Admission, bind_unix, CredSource, OsCreds}` and `testing::FixedCreds` (the peer admission path 08b and 10b reuse); the `TestClient` WebSocket API; any change made to 00's signatures in this unit.
+Update `handoff.md` in the unit's last commit: the commit range; the amendment number from Task 0; `bkbus_proto::paths` (`SocketPath`, `socket_path`, `check_socket_dirs`) and the vector `socket-paths.json` (10b adds `OWNER` and owner cases, 11 reads the file); `bkbus_api::peer::{Admission, bind_unix, CredSource, OsCreds}` and `testing::FixedCreds` (the peer admission path 08b and 10b reuse); `pairing_slot.rs`, the one file 08b Task 8 replaces; the `TestClient` WebSocket API; any change made to 00's signatures in this unit.

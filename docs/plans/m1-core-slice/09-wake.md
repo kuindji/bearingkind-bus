@@ -1,12 +1,12 @@
 # 09. Wake delivery
 
-> **For agentic workers:** implement task by task. Read `handoff.md`, `00-architecture.md` (contracts "Authorization", "Contracts and versions", "Trace contexts and tokens", "Wake keys" and "Actor work boundary"), 07a's Interfaces (`RouterCtx`, `Effect`, `RouterPart`, `router/wake_port.rs`, extension points, `WindowClock`, `TestNode`), 07b's `TraceState`, `Op` and `Authorized`, 07c's `resolve_token` and `issue_token`, and this file. Steps use checkboxes (`- [ ]`).
+> **For agentic workers:** implement task by task. Read `handoff.md`, `00-architecture.md` (contracts "Authorization", "Contracts and versions", "Trace contexts and tokens", "Wake keys and the wake journal" and "Actor work boundary"; "Command outcomes", "Router parts and hooks", "Trace codec", "Wakes" and the "Time" convention), 07a's Interfaces (`RouterCtx`, `Effect`, `RouterPart`, `router/wake_port.rs`, extension points, `WindowClock`, `RollingWindow`, `RefuseExt`, `TestNode`), 07b's `TraceState`, `Op`, `Authorized`, `Resolved` and `log_token_use`, 07c's `resolve_token` and `issue_token`, and this file. Steps use checkboxes (`- [ ]`).
 
-**Goal:** wakes from participants (API `wake`) and from hosted code (`act::wake`) are accepted after `ctx.authorize`, de-duplicated, rate-limited, bound to the entry contract, delivered to a serving connection and acknowledged. They are held while the primary component is connected but not serving, and fail cleanly otherwise. Wake keys survive a crash with the right state.
+**Goal:** wakes from participants (API `wake`) and from hosted code (`act::wake`) are accepted after `ctx.authorize`, de-duplicated, rate-limited, bound to the entry contract, delivered to a serving connection and acknowledged. They are held while the primary component is connected but not serving, and fail cleanly otherwise. Every accepted wake, keyed or keyless, has a journal row, so its delivery state and final outcome survive a crash and a key replacement.
 
-**Crates:** `bkbus-core` (module `wake/`, plus the marked `// ext(09)` points of 07a and the `// hook: 09 Wakes::shutdown` line of 08b), tests in `bkbus-core/tests/` and `bkbus-api/tests/`. This unit adds no table and no store method (04 owns `wake_keys` and `window_events`).
+**Crates:** `bkbus-core` (module `wake/`, plus the marked `// ext(09)` points of 07a and the `// hook: 09 Wakes::shutdown` line of 08b), tests in `bkbus-core/tests/` and `bkbus-api/tests/`. This unit adds no table and no store method (04 owns `wake_keys`, `wake_journal` and `window_events`). It adds the workspace dependencies `sha2` and `hex` to `bkbus-core` if they are not there yet (for the delivered default key).
 
-**Spec:** §10.1, §10.2, §11.5, §11.6, §12.2, §13.7, Appendix B.2 (`wake`, `serve`, `ack`) and B.3 (`wake`, `cancel`).
+**Spec:** §10.1, §10.2, §11.5, §11.6, §12.2, §13.7, Appendix B.2 (`wake`, `serve`, `ack`) and B.3 (`wake`, `cancel`). Amendment: one, for gaps #19, #55 and #58, written in Task 0 with the next free number and Sol-reviewed with the unit.
 
 **Prerequisites:** 07c and 08b merged. Note the unit's base commit with `git rev-parse HEAD`, for the review diff.
 
@@ -19,18 +19,19 @@
 - Delivery: a serving connection gets the wake; with several, the primary component if connected, otherwise the earliest connection. Each attempt has its own `wakeDeliveryId` bound to that connection. `ack` within 5 s (`timeoutMs: 5000`). If the connection closes before `ack`, the wake is offered to the next serving connection within the 60 s hold, then fails. Primary connected but not serving: hold up to 60 s for `serve`. Up to 32 held wakes per participant; beyond that, `overloaded`. No launch target (slice: everyone, 00): `not-running` unless a serving connection exists (§10.2).
 - An accepted wake is bound to the entry version and contract hash active at acceptance. It is delivered only to a connection serving that version, and the grant and contract are re-checked just before delivery. If either changed, the wake fails and is recorded (§10.2).
 - Rate (§13.7): the entry's `maxPerHour` in total, and each waker's share per hour as recorded on its grant (`wakeLimitPerHour`, computed by 07a at approval). The participant's own wakes count only against the total. Rolling 60-minute windows. Excess is `rate-limited` with `error.data.retryAfterMs`. Windows and idempotency keys persist across restarts. Held wakes don't.
-- `ack` is accepted only from the connection the wake was sent to, for that exact pending attempt. A late `ack` for a cancelled, expired or already acknowledged ID returns `{}` and does nothing. The waker's `wakeId` is never accepted as an acknowledgement (B.2, §10.2).
+- `ack` is accepted only from the connection the wake was sent to, for that exact pending attempt, and only before its 5 s deadline. A late `ack` for a cancelled, expired or already acknowledged ID returns `{}` and does nothing. The waker's `wakeId` is never accepted as an acknowledgement (B.2, §10.2).
 - Wake notification (B.3): `wake({ wakeDeliveryId, wakeId, entry, entryVersion, payload, source: { participant, verified }, timeoutMs, traceToken, idempotencyKey? })`. For automations, `source.participant` is `owner/<id>` and `verified` is `true` (§5.2). In the slice every participant is unverified (00).
 - §11.5 step 10: for a wake, idempotency comes first, so a repeated wake neither counts against `maxPerHour` nor is accepted after its grant was revoked (steps 1–9 still run before it).
+- §12.3: the repetition limit applies where a listener is about to be invoked (07b's invocation start), never at wake acceptance. A wake is checked only against the hop limit.
 
 ## Review focus
 
-1. **Release bound to `wake_id`.** A default-key wake W1 is replaced by W2 (same key, new payload); W1's later `ack` error must not free W2's row. Test in Task 3.
-2. **Crash after the `Delivered` commit.** A disk-backed restart that bypasses `shutdown` keeps the key of a delivered (or interrupted-send) wake, releases held ones, and reports `LostInRestart` once. Tests in Task 6.
-3. **A burst followed by evenly spaced wakes in the same hour** (§13.7 conformance). The rolling window refuses exactly the wakes that would make any 60-minute span exceed the limit, and a wall-clock jump in either direction neither re-admits nor holds back a wake (07a's `WindowClock`). Tests in Tasks 1 and 3.
+1. **State follows `wake_id`, not the key row.** A default-key wake W1 is replaced by W2 (same key, new payload). W1's later delivery, `ack` and final are still recorded in W1's journal row and reach `on_wake_final`; W1's `ack` error must not free W2's key row. Tests in Tasks 1, 3 and 6.
+2. **Crash after the `Delivered` commit.** A disk-backed restart that bypasses `shutdown` keeps the key of a delivered (or interrupted-send) wake, releases held ones, and finals every outstanding wake once with `LostInRestart`, keyless and replaced wakes included. Tests in Task 6.
+3. **A burst followed by evenly spaced wakes in the same hour** (§13.7 conformance). The rolling window refuses exactly the wakes that would make any 60-minute span exceed the limit, `retryAfterMs` is when enough hits have left the window, and a wall-clock jump in either direction neither re-admits nor holds back a wake (07a's `WindowClock`). Tests in Tasks 1 and 3.
 4. **The re-offer window** (gap #19): measured from acceptance for the immediate, initially held and disconnected cases. Tests in Task 5.
 5. **Error masking through the wake path.** An ungranted caller with an invalid payload, an unknown entry or an older version gets the masked `not-granted` (no message detail, no data); step 0 errors come before it. Tests in Task 2.
-6. **An `ack` carrying the `wakeId` instead of the `wakeDeliveryId`**, or from another connection, returns `{}` and the delivery stays pending until its 5 s timeout. Tests in Task 4.
+6. **`ack` binding and deadline.** An `ack` carrying the `wakeId` instead of the `wakeDeliveryId`, or from another connection, returns `{}` and the delivery stays pending until its 5 s timeout; an `ack` after the deadline, before any `tick`, is ignored. Tests in Task 4.
 
 ---
 
@@ -38,29 +39,33 @@
 
 ### Consumed (00, 04, 07a–07c, 08b)
 
-- **07a `router/wake_port.rs`:** `WakeRequest`, `KeySpec`, `WakeAccepted` (with `trace_warning`), `WakeFinal` (incl. `NotRunning`), `TraceParent` (`Root | Stale(TokenOrigin) | Token(TokenOrigin) | Node { node_id, ctx, names }`), `TokenOrigin`, the trait `WakePort` (`accept`), and `StubWakes`, which 09 replaces in `Node::start`.
-- **07a `RouterPart`:** 09's `Wakes` implements `on_serve` (returns `Result<(), BusError>`), `on_ack`, `on_conn_closed`, `on_tick`, `on_paused`, `on_grantee_blocked`, `on_target_inactive`, `on_grants_changed`, `on_contract_change`, `reconcile_at_start`, `shutdown` and `finish_turn(committed)`. The router calls parts in the order Dispatch, Wakes, Actions; `on_ack` tries Wakes first and stops at the first `true`.
-- **07a `RouterCtx`:** `tx`, `now` (monotonic, once per turn), `now_ms` (wall), `wnow_ms` (the `WindowClock` reading, gap #18), `limits`, `state` (the snapshot: `paused`, `participant`, `entry`, `grants_of`), `sessions` (lookups: `conns_of(participant)` in connection order, `info(conn)` with the component's `primary` flag, `serves_entry(conn, entry, version)`), `effects` (`Effect::Send { conn, n }` runs only after commit, and is cleared on rollback), `on_wake_final`. 07b adds `ctx.trace` and `ctx.authorize`.
-- **07b:** `ctx.authorize(&Grantee, Op::Wake { participant, entry, entry_version, payload }) -> Result<Authorized, BusError>` (§11.5 steps 1–9, masking, the denial trace node; `Authorized { implicit, grant: Option<GrantView>, version }`); `ctx.trace.derive_child(effects, &TraceParent, Option<&ChainEntry>)` (hop limit), `chain_key`, `repetition_exceeded`, `log_node(tx, TraceRecord, now_ms)`.
-- **07c:** `ctx.trace.resolve_token(tx, token, presenter, now_ms) -> (TraceParent, Option<TraceWarning>)` and `ctx.trace.issue_token(node_id, ctx, TokenKind::Wake, now_ms)` (24 h). 07c's `on_wake_started` and `on_wake_final` (action executions) are fed by the router from 09's results.
-- **04 (`bkbus-store`):** the types `WakeScope`, `KeyName` (`Explicit(String) | Default { cause_id, listener_id, ordinal }`), `WakeKeyState` (`Accepted | Held | Delivered | Finished | Released`) and the methods `put_wake_key`, `set_wake_state` (→ `bool`), `release_wake_key(scope, key, wake_id)` (→ `bool`, no-op unless `wake_id` matches), `wake_key`, `reconcile_wake_keys_at_start() -> Vec<(wake_id, previous state)>`, `prune_wake_keys(before_ms)`, `window_add(bucket, 1, now)`, `window_sum`, `window_oldest(bucket, since)`, `window_prune`.
-- **00:** `Grantee`, `ConnId`, `TraceContext`, `ChainEntry`, `TraceWarning`, `ServerNotification::{Wake(WakeDeliveryParams), Cancel { id }}`, `WakeParams`, `WakeResult`, `ServeParams`, `AckParams`, `BusError::masked()`, `TestClient` (08a, 08b).
-- **Test harness (07a, 00):** `TestNode::{new, on_disk(dir) (restart = crash), restart, restart_graceful, participant, seeded_session, automation, approve_all, hosted_wake, fail_next_commit, tick, store, clock, fake, wakes_stub}`, `TestClock::{advance, jump_wall}`, `TestParticipant::{session, open_session, reregister}`, `Node::{revoke_grant, suspend_participant, pause}` (feature `testing`).
+- **07a `router/wake_port.rs`** (00 "Wakes"): `WakeRequest`, `KeySpec`, `WakeAccepted { wake_id, repeated, delivered_now, trace_warning }`, `WakeStarted`, `WakeFinal` (incl. `NotRunning`), `TraceParent` (`Root | Stale { origin, presenter } | Token { origin, presenter } | Node { node_id, ctx, names }`), `TokenOrigin`, the trait `WakePort` (`accept`), and `StubWakes`, which 09 replaces in `Node::start`.
+- **07a command outcomes** (00 "Command outcomes"): `TurnResult<T> = Result<T, Refusal>`, `Refusal::{Keep, Discard}`, `RefuseExt` (`.keep()?`, `.discard()?`), `From<StoreError> for Refusal` (`Discard`, `overloaded`).
+- **07a `RouterPart`:** 09's `Wakes` implements `on_serve` (validation only, `Result<(), BusError>`), `on_served` (delivery), `on_ack`, `on_conn_closed`, `on_tick`, `on_paused`, `on_grantee_blocked`, `on_target_inactive`, `on_grants_changed`, `on_contract_change`, `reconcile_at_start`, `shutdown` and `finish_turn(committed)`. The one part order is Dispatch, Pairings, Wakes, Actions; `on_ack` tries Wakes first and stops at the first `true`.
+- **07a `RouterCtx`:** `tx`, `clock`, `now` (monotonic, once per turn), `now_ms` (wall), `wnow_ms` (the `WindowClock` reading, gap #18), `limits`, `state` (the snapshot: `paused`, `participant`, `entry`, `grants_of`), `sessions` (lookups: `conns_of(participant)` in connection order, `info(conn)` with the component's `primary` flag, `serves_entry(conn, entry, version)`; inside a `serve` turn they already show the connection's new served set), `effects` (`Effect::Send { conn, n }` runs only after commit, and is cleared on rollback), `on_wake_final`. 07b adds `ctx.trace` and `ctx.authorize`.
+- **07a `RollingWindow`** (00 "Time"): `check(tx, bucket, limit, weight, wnow) -> Result<(), i64 /* retryAfterMs */>` and `record(tx, bucket, weight, wnow)`. 09 computes no retry time of its own.
+- **07b:** `ctx.authorize(&Grantee, Op::Wake { participant, entry, entry_version, payload }) -> Result<Authorized, BusError>` (§11.5 steps 1–9, masking, the denial trace node; `Authorized { implicit, grant: Option<GrantView>, version }`; the error is the `Denial`'s `public` field, already masked where §11.5 says so); `ctx.trace.derive_child(effects, &TraceParent, Option<&ChainEntry>)` (hop limit), `log_node(tx, TraceRecord, now_ms)`. 07b's `HostCall` arm builds the hosted `WakeRequest`, calls `wakes.accept`, and on success calls `on_wake_started(&WakeStarted { invocation_id, execution, req, acc })`.
+- **07b and 07c** (00 "Trace codec"): 07c's `ctx.trace.resolve_token(token: Option<&str>, presenter, now_ms) -> Resolved { parent, warning, state, presenter }` (pure) and `ctx.trace.issue_token(origin_node_id, ctx, TokenKind::Wake, now_ms)` (24 h); 07b's `ctx.trace.log_token_use(tx, &Resolved, "wake", TokenUseResult, now_ms)`, which with `Node(wake_id)` also writes the wake node's `token`, `presentedBy` and `staleParent`. 07c's `on_wake_started` inserts the action-wake intent with `delivered = acc.delivered_now`; its `on_wake_final` closes action executions.
+- **04 (`bkbus-store`, 00 "bkbus-store" and contract "Wake keys and the wake journal"):** the types `WakeScope`, `KeyName` (`Explicit(String) | Default { cause_id, listener_id, ordinal }`), `JournalState` (`Accepted | Held | Delivered | Final(kind)`), `JournalRow`, and the methods `put_wake_key(scope, key, wake_id, payload_hash, now_ms)`, `wake_key(scope, key, now_ms)` (the live row or `None`: released rows and rows with `now_ms ≥ accepted_at_ms + 24 h` are absent), `release_wake_key(scope, key, wake_id) -> bool` (no change unless the row names `wake_id`), `prune_wake_keys(before_ms)` (deletes `accepted_at_ms ≤ before_ms`), `journal_accept(wake_id, scope_key, state, now_ms)`, `journal_set(wake_id, state) -> bool`, `journal_final(wake_id, kind, ever_delivered) -> bool`, `reconcile_wakes_at_start() -> Vec<JournalRow>`, `prune_journal(before_ms)`, `mark_action_wake_delivered(wake_id) -> bool`, `window_sum` (test helpers only), and the read accessor `journal_row(wake_id)` the tests use.
+- **00:** `Grantee`, `ConnId`, `TraceContext`, `ChainEntry`, `TraceWarning`, `TokenState`, `TraceNodeInfo` (field `id`), `StaleParent`, `ServerNotification::{Wake(WakeDeliveryParams), Cancel { id }}`, `WakeParams`, `WakeResult`, `ServeParams`, `AckParams`, `BusError::masked()`, `TestClient` (08a, 08b).
+- **Test harness (07a, 07c, 00):** `TestNode::{new, on_disk(dir) (restart = crash), restart, restart_graceful, participant, seeded_session, automation, approve_all, hosted_wake, fail_next_commit, tick, hold_ticks, store, clock, fake, wakes_stub, recording_part (with `calls()` and `wake_finals()`), activate_action}`, `TestClock::{advance, jump_wall}`, `TestParticipant::{session, open_session, reregister}`, `Node::{revoke_grant, set_grant_expiry, suspend_participant, pause, dev_requests, dev_decide}`. Every acceptance command enables `testing,dev-approval`, so `approve_all` and the `dev_*` calls are available.
 
-**Window clock (gap #18).** 09 uses `ctx.wnow_ms` for every rolling window and for the 24 h key expiry. 07a's `WindowClock` never runs backwards and ignores wall-clock jumps while the process runs; the only accepted gap is a forward wall jump while the bus is stopped, which counts as elapsed time.
+**Window clock (gap #18).** 09 uses `ctx.wnow_ms` for every rolling window, for key and journal timestamps and for the 24 h key expiry. 07a's `WindowClock` never runs backwards and ignores wall-clock jumps while the process runs; the only accepted gap is a forward wall jump while the bus is stopped, which counts as elapsed time.
 
 ### Wiring at extension points (09 edits only these lines of other units' files)
 
 | Place | Change |
 |---|---|
 | `Node::start` (07a, `ext(09)`) | `wakes: Box<dyn WakePort>` becomes the real `Wakes` instead of `StubWakes` |
-| `Wake` command arm (07a `router/mod.rs`, `ext(09)`) | `let (origin, warning) = ctx.trace.resolve_token(tx, p.trace_token, participant, now_ms)`; `WakeRequest { waker: Participant(id), entry_version: Some(p.entry_version), key: p.idempotency_key.map(Explicit).unwrap_or(None), origin, listener: None, .. }`; `wakes.accept`; set `trace_warning = warning` on success |
+| `Wake` command arm (07a `router/mod.rs`, `ext(09)`) | `let r = ctx.trace.resolve_token(p.trace_token.as_deref(), participant, ctx.now_ms);` (pure); `let res = wakes.accept(ctx, WakeRequest { waker: Grantee::Participant(participant), participant: p.participant, entry: p.entry, entry_version: Some(p.entry_version), payload: p.payload, key: p.idempotency_key.map(KeySpec::Explicit).unwrap_or(KeySpec::None), origin: r.parent.clone(), listener: None });` then, when `r.state.is_some()`, exactly one `ctx.trace.log_token_use(ctx.tx, &r, "wake", result, ctx.now_ms)` with `Node(wake_id)` for a new wake, `Repeat(wake_id)` for a repeat, `Refused(code)` for a `Refusal::Keep`; on success the reply carries `trace_warning = r.warning`. The arm returns `res` (a `Discard` rolls the turn back, the token-use record with it) |
 | `testing.rs` (07a, `ext(09)`) | `TestNode::with_wakes()` and `on_disk_with_wakes(dir)`: the same harness with the real `Wakes`; `new()` keeps `StubWakes` so 07b/07c tests stay unchanged |
 | `Node::shutdown` (08b, `// hook: 09 Wakes::shutdown`) | call `Wakes::shutdown` through the router's part list |
 
-The hosted path needs no change: 07b's `HostCall` arm already builds `WakeRequest { entry_version: None, key: Explicit(k) or Default { cause_id: event ID or action execution ID, listener_id, ordinal }, origin: TraceParent::Node { .. }, listener: Some(ChainEntry) }` and calls `wakes.accept`. 07c's `stub_wake_token` stays for its own tests on `StubWakes`.
+The hosted path needs no change: 07b's `HostCall` arm already builds `WakeRequest { entry_version: None, key: Explicit(k) or Default { cause_id: event ID or action execution ID, listener_id, ordinal }, origin: TraceParent::Node { .. }, listener: Some(ChainEntry) }`, calls `wakes.accept`, and on success calls `on_wake_started`. 07c's `stub_wake_token` stays for its own tests on `StubWakes`.
 
-The waker's result (the API reply or the `HostReply`) is completed only after the command's transaction commits. 09 stages every in-memory change (held queues, in-flight deliveries, timers) during a call and applies it in `finish_turn(true)`; `finish_turn(false)` drops it, so a rolled-back acceptance leaves no wake behind and, because `Effects` are cleared on rollback, sends nothing.
+**Turn outcomes and staging (00 "Command outcomes").** `WakePort::accept` returns `TurnResult<WakeAccepted>`. Every refusal 09 produces is `Refusal::Keep`: 09 writes and stages nothing before it decides, and what the turn did write must survive (07b's denial trace node, the hop-limit owner notice, the token-use record). A storage error is `Discard` (`From<StoreError>`). The waker's result (the API reply or the `HostReply`) is completed only after the command's transaction commits. 09 stages every in-memory change (held queues, in-flight deliveries, timers) during a call and applies it in `finish_turn(true)`; `finish_turn(false)` drops it, so a rolled-back acceptance leaves no wake behind and, because `Effects` are cleared on rollback, sends nothing.
+
+**Action-wake delivery flag (ordering).** For a wake sent in its accepting turn, 09 writes the journal row as `Delivered` and returns `WakeAccepted { delivered_now: true }`. It does **not** call `mark_action_wake_delivered` in that turn: the intent row does not exist yet. 07b then calls `on_wake_started`, and 07c inserts the intent with `delivered = delivered_now`, in the same transaction. For a wake first held or re-offer-pending and delivered in a later turn, the intent row exists by then, and 09 calls `mark_action_wake_delivered(wake_id)` in the turn that moves the journal to `Delivered` (a no-op for wakes not started by an action). Test in Task 6.
 
 ### Produced (`crates/bkbus-core/src/wake/`)
 
@@ -75,94 +80,117 @@ pub(crate) fn render_key(k: &KeySpec) -> Option<String>;   // the delivered idem
 pub(crate) fn choose_conn(conns: &[(ConnId, bool /* primary */, bool /* serves bound version */)]) -> Option<ConnId>;  // built from ctx.sessions
 ```
 
-`render_key`: an explicit key is passed as given. A default key is passed as `"default:" + b64url(sha256(canonical({"causeId", "listenerId", "ordinal"})))`, stable across retries and without revealing the causing event or action ID to the recipient (§7.2). Stored keys stay typed (`KeyName::Default` in its own columns), so no explicit key is reserved or refused.
+`render_key` (00 "Wake keys and the wake journal", gap #58): an explicit key is passed as given (≤ 128 characters). A default key is passed as `"default:" + hex(SHA-512(canonical({"causeId", "listenerId", "ordinal"})))`, lowercase hex, 136 characters, so no explicit key can equal it, and it is stable across retries without revealing the causing event or action ID to the recipient (§7.2). Stored keys stay typed (`KeyName::Default` in its own columns), so no explicit key is reserved.
 
-**Key policy at finality** (one table, used by every path):
+**Key policy at finality** (one table, used by every path). Every final also writes `journal_final(wake_id, kind, ever_delivered)`, keyed or keyless.
 
 | Final | Key |
 |---|---|
-| `Acked`, `AckTimeout`, `ConnectionLost` | kept (`Finished`) |
+| `Acked`, `AckTimeout`, `ConnectionLost` | kept |
 | `AckedError`, `ContractChanged` | released |
 | `HoldExpired`, `NotRunning` | released (never delivered) |
-| `Revoked`, `LostInRestart` | released if never delivered, else kept (`Finished`) |
+| `Revoked`, `LostInRestart` | released if never delivered, else kept |
 
-Every release calls `release_wake_key(scope, key, wake_id)`, a no-op unless the row still belongs to that `wake_id`. A final also writes the outcome to the wake's trace node (`log_node`, kind `wake`, record `{ outcome }`).
+Every release calls `release_wake_key(scope, key, wake_id)`, a no-op unless the row still belongs to that `wake_id`; `journal_final` alone never touches `wake_keys`. The one exception is start: 04's `reconcile_wakes_at_start` finals and releases in one call, and 09 releases nothing itself then (Task 6). A final also writes the outcome to the wake's trace node (`log_node`, kind `wake`, record `{ outcome }`) and reports it once through `ctx.on_wake_final`. The trace `outcome` is the kebab-case form of the `WakeFinal` variant, which `dev_trace` returns as `TraceNodeInfo.outcome`: `acked`, `acked-error`, `ack-timeout`, `hold-expired`, `contract-changed`, `revoked`, `connection-lost`, `lost-in-restart`, `not-running` (the journal's `Final(kind)` uses the snake-case form, 04).
 
 ---
 
-### Task 0: Amendment for gap #19 and the primary-disconnect row
+### Task 0: Amendment for gaps #19, #55 and #58
 
 **Files:**
-- Create: `docs/amendments/NNNN-wake-reoffer-window.md` (the next free number; follow `docs/amendments/README.md`)
+- Create: `docs/amendments/NNNN-wake-delivery.md` (the next free number; follow `docs/amendments/README.md`)
 
-The amendment states, for §10.2 step 1: the 60 s re-offer window is measured from acceptance, for a wake delivered at once, for one first held and then delivered, and for one whose connection closed while no other connection served (it waits for a serving connection until the window ends, then fails `ConnectionLost`, key kept). It also states the new gap row "primary disconnects during a hold": a never-delivered held wake fails with `not-running` (key released) when the participant's primary component disconnects and no serving connection remains, since the hold of step 1 needs the primary connected and a participant without a launch target cannot be woken while not running. Gap #18's amendment (window clock) is written by 07a, which hits it first; 09 implements it.
+The amendment states three rules:
+- **#19, §10.2 step 1:** the 60 s re-offer window is measured from acceptance, for a wake delivered at once, for one first held and then delivered, and for one whose connection closed while no other connection served (it waits for a serving connection until the window ends, then fails `ConnectionLost`, key kept).
+- **#55, primary disconnects during a hold:** a never-delivered held wake fails with `not-running` (key released) when the participant's primary component disconnects and no serving connection remains, since the hold of step 1 needs the primary connected and a participant without a launch target cannot be woken while not running.
+- **#58, delivered default key:** a default key reaches the recipient as `"default:" + hex(SHA-512(canonical {causeId, listenerId, ordinal}))`, 136 characters. It is longer than any explicit key may be (128, §10.2), so a recipient de-duplicating on `(source, idempotencyKey)` never confuses a default key with an explicit one, and the causing event or action ID stays hidden.
+
+Gap #18's amendment (window clock) is written by 07a, which hits it first; 09 implements it.
 
 - [ ] **Step 1:** write the amendment from the rows of `spec-gaps.md`. Sol reviews it with the unit.
-- [ ] **Step 2: Commit** `09: amendment for the wake re-offer window`.
+- [ ] **Step 2: Commit** `09: amendment for the wake re-offer window, primary disconnect and default-key form`.
 
-### Task 1: Wake keys and rate windows over the store
+### Task 1: Keys, journal and rate windows over the store
 
 **Files:**
 - Create: `crates/bkbus-core/src/wake/store.rs`
 - Test: unit tests in `crates/bkbus-core/src/wake/store.rs` (`#[cfg(test)] mod tests`, because the helpers are `pub(crate)`), on `Store::open_in_memory(Box::new(PlainSealer))`, times passed directly
 
 **Interfaces (produced, `pub(crate)`, times are window-clock ms):**
-- `key_get(tx, scope, key: &KeyName, now_ms) -> Result<Option<WakeKeyRow>>`: 04's `wake_key`, treating a `Released` row or one accepted more than 24 h ago as absent.
-- `key_put(tx, scope, key, wake_id, payload_hash, now_ms)`: 04's `put_wake_key` (replaces any row of that scope and key, state `Accepted`), then `set_wake_state` to `Held` or `Delivered` in the same transaction.
-- `key_finish(tx, scope, key, wake_id, outcome: &WakeFinal, ever_delivered: bool)`: applies the key policy table (release or `Finished`), always naming `wake_id`.
-- `rate_record(tx, target: &str, waker: &str, own: bool, now_ms)`: `window_add` (weight 1) on `wake:<target>` and, unless `own`, on `wake:<target>|<waker>`.
-- `rate_count(tx, target, waker: Option<&str>, now_ms) -> Result<(u32, Option<i64> /* oldest */)>` over `(now_ms - 3_600_000, now_ms]`.
-- `prune(tx, now_ms)`: `window_prune` for `wake:` buckets older than 60 min (called from `on_tick` once a minute). Key rows older than 24 h are ignored by `key_get` and pruned in the same pass with 04's `prune_wake_keys(before_ms)`.
+- `key_get(tx, scope, key: &KeyName, now_ms) -> Result<Option<WakeKeyRow>>`: 04's `wake_key(scope, key, now_ms)`, which already treats a released row or one with `now_ms ≥ accepted_at_ms + 24 h` as absent. 09 adds no age rule of its own.
+- `record_accept(tx, wake_id, key: Option<(&WakeScope, &KeyName)>, payload_hash, state: Held | Delivered, now_ms)`: for a keyed wake `put_wake_key` (replaces any row of that scope and key); for every wake `journal_accept(wake_id, key, state, now_ms)`.
+- `mark_delivered(tx, wake_id) -> bool`: `journal_set(wake_id, Delivered)` and `mark_action_wake_delivered(wake_id)` (a later-turn delivery; see "Action-wake delivery flag").
+- `finish(tx, wake_id, key: Option<(&WakeScope, &KeyName)>, outcome: &WakeFinal, ever_delivered: bool) -> bool`: `journal_final(wake_id, kind, ever_delivered)`, then the key policy table (release names `wake_id`). Returns `false`, and changes nothing, if the journal row was already final.
+- `rate_check(tx, target: &str, waker: &str, own: bool, max_per_hour: u32, share: Option<u32>, now_ms) -> Result<(), i64 /* retryAfterMs */>`: 07a's `RollingWindow::check` (weight 1) on `wake:<target>` with `max_per_hour` and, unless `own`, on `wake:<target>|<waker>` with `share`, both before recording either. If one or both refuse, the result is the larger retry of the refusing windows (00 "Time"). No `oldest` computation in 09.
+- `rate_record(tx, target, waker, own, now_ms)`: `RollingWindow::record` on the same buckets.
+- `prune(tx, now_ms)`: `window_prune` for `wake:` buckets older than 60 min, `prune_wake_keys(now_ms − 24 h)` and `prune_journal(now_ms − 24 h)` (called from `on_tick` once a minute).
 
 - [ ] **Step 1: Write failing tests**
 
 ```rust
-#[test] fn key_expires_after_24h() { // §10.2
-    key_put(&mut tx, &scope("owner/a1", "p/e"), &exp("k"), "w1", h(1), T0).unwrap();
-    assert!(key_get(&tx, &scope("owner/a1", "p/e"), &exp("k"), T0 + 24 * HOUR).unwrap().is_some());
-    assert!(key_get(&tx, &scope("owner/a1", "p/e"), &exp("k"), T0 + 24 * HOUR + 1).unwrap().is_none()); }
+#[test] fn key_expires_at_exactly_24h() { // §10.2; 00: key_get and pruning agree at the boundary
+    record_accept(&mut tx, "w1", Some((&scope("owner/a1", "p/e"), &exp("k"))), h(1), Held, T0).unwrap();
+    assert!(key_get(&tx, &scope("owner/a1", "p/e"), &exp("k"), T0 + 24 * HOUR - 1).unwrap().is_some());
+    assert!(key_get(&tx, &scope("owner/a1", "p/e"), &exp("k"), T0 + 24 * HOUR).unwrap().is_none());
+    prune(&mut tx, T0 + 24 * HOUR).unwrap(); assert!(tx.wake_key(&scope("owner/a1", "p/e"), &exp("k"), T0).unwrap().is_none()); } // the row is gone
 #[test] fn key_scope_is_waker_and_target() { /* put for owner/a1; get for owner/a2 → None; get for p/other → None */ }
 #[test] fn explicit_and_default_keys_never_collide() { // typed namespace, gap #17 retired
-    key_put(&mut tx, &s, &KeyName::Default { cause_id: "e1".into(), listener_id: "a1".into(), ordinal: 0 }, "w1", h(1), T0).unwrap();
+    record_accept(&mut tx, "w1", Some((&s, &KeyName::Default { cause_id: "e1".into(), listener_id: "a1".into(), ordinal: 0 })), h(1), Held, T0).unwrap();
     assert!(key_get(&tx, &s, &exp("~e1/a1/0"), T0).unwrap().is_none());
     assert!(key_get(&tx, &s, &exp("default:e1"), T0).unwrap().is_none()); }
-#[test] fn release_names_wake_id() { // 00 "Wake keys"
-    key_put(&mut tx, &s, &k, "w1", h(1), T0).unwrap(); key_put(&mut tx, &s, &k, "w2", h(2), T0 + 1).unwrap();
-    key_finish(&mut tx, &s, &k, "w1", &WakeFinal::AckedError("x".into()), true).unwrap();
+#[test] fn release_names_wake_id() { // 00 "Wake keys and the wake journal"
+    record_accept(&mut tx, "w1", Some((&s, &k)), h(1), Delivered, T0).unwrap(); record_accept(&mut tx, "w2", Some((&s, &k)), h(2), Delivered, T0 + 1).unwrap();
+    assert!(finish(&mut tx, "w1", Some((&s, &k)), &WakeFinal::AckedError("x".into()), true).unwrap());
     assert_eq!(key_get(&tx, &s, &k, T0 + 2).unwrap().unwrap().wake_id, "w2"); }
-#[test] fn finality_policy_table() { /* each WakeFinal × ever_delivered → released or Finished, per the table above */ }
+#[test] fn journal_follows_wake_id_after_key_replacement() { // Sol round 2 #15
+    record_accept(&mut tx, "w1", Some((&s, &k)), h(1), Held, T0).unwrap(); record_accept(&mut tx, "w2", Some((&s, &k)), h(2), Held, T0 + 1).unwrap();
+    assert!(mark_delivered(&mut tx, "w1").unwrap()); assert_eq!(tx.journal_row("w1").unwrap().unwrap().state, JournalState::Delivered);
+    assert!(finish(&mut tx, "w1", Some((&s, &k)), &WakeFinal::Acked, true).unwrap());
+    assert_eq!(tx.journal_row("w1").unwrap().unwrap().state, JournalState::Final(WakeFinalKind::Acked));
+    assert!(!finish(&mut tx, "w1", Some((&s, &k)), &WakeFinal::Acked, true).unwrap());             // finals once
+    assert_eq!(tx.journal_row("w2").unwrap().unwrap().state, JournalState::Held); assert_eq!(key_get(&tx, &s, &k, T0 + 2).unwrap().unwrap().wake_id, "w2"); }
+#[test] fn keyless_wake_has_a_journal_row() { record_accept(&mut tx, "w1", None, h(1), Held, T0).unwrap(); assert!(tx.journal_row("w1").unwrap().is_some()); }
+#[test] fn finality_policy_table() { /* each WakeFinal × ever_delivered → key released or kept, per the table above; journal Final(kind) every time */ }
 #[test] fn rate_window_is_rolling_60_min() { // §13.7
     for i in 0..3 { rate_record(&mut tx, "p/e", "owner/a1", false, T0 + i * MINUTE).unwrap(); }
-    assert_eq!(rate_count(&tx, "p/e", Some("owner/a1"), T0 + 60 * MINUTE).unwrap().0, 2); }
+    assert_eq!(tx.window_sum("wake:p/e|owner/a1", T0).unwrap(), 2); }                 // since = (T0 + 60 min) − 60 min: the T0 hit has left
 #[test] fn own_wakes_count_only_in_total() {
     rate_record(&mut tx, "p/e", "p", true, T0).unwrap();
-    assert_eq!(rate_count(&tx, "p/e", None, T0).unwrap().0, 1);
-    assert_eq!(rate_count(&tx, "p/e", Some("p"), T0).unwrap().0, 0); }
-#[test] fn render_default_key_is_stable_and_opaque() {
+    assert_eq!(tx.window_sum("wake:p/e", T0 - HOUR).unwrap(), 1); assert_eq!(tx.window_sum("wake:p/e|p", T0 - HOUR).unwrap(), 0); }
+#[test] fn retry_after_waits_for_enough_hits_to_leave() { // 00 "Time": need = sum + weight − limit; Sol round 2 #17
+    for i in 0..20 { rate_record(&mut tx, "p/e", "owner/a1", false, T0 + i * MINUTE).unwrap(); }    // 20 hits under a cap narrowed to 10
+    let now = T0 + 19 * MINUTE; let r = rate_check(&tx, "p/e", "owner/a1", false, 10, Some(10), now).unwrap_err();
+    assert_eq!(r, T0 + 10 * MINUTE + HOUR - now);                                     // the 11th oldest (T0 + 10 min) must leave
+    assert!(rate_check(&tx, "p/e", "owner/a1", false, 10, Some(10), now + r - 1).is_err());
+    assert!(rate_check(&tx, "p/e", "owner/a1", false, 10, Some(10), now + r).is_ok()); }
+#[test] fn render_default_key_is_stable_opaque_and_longer_than_any_explicit_key() { // gap #58
     let a = render_key(&def("01HEVENT", "lupe-mail", 0)).unwrap();
     assert_eq!(a, render_key(&def("01HEVENT", "lupe-mail", 0)).unwrap()); assert!(!a.contains("01HEVENT"));
-    assert_ne!(a, render_key(&def("01HEVENT", "lupe-mail", 1)).unwrap()); assert!(a.len() <= 128); }
+    assert_ne!(a, render_key(&def("01HEVENT", "lupe-mail", 1)).unwrap());
+    assert!(a.starts_with("default:")); assert_eq!(a.chars().count(), 136);
+    assert!(a[8..].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    assert_eq!(render_key(&KeySpec::Explicit("default:e1".into())).as_deref(), Some("default:e1")); }
 ```
 
 - [ ] **Step 2: Run** `cargo test -p bkbus-core --features testing,dev-approval --lib wake::store`. Expected: FAIL.
 - [ ] **Step 3: Implement** the helpers. Survival across a crash is tested in Task 6.
 - [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** `09: wake key and rate helpers over the store`.
+- [ ] **Step 5: Commit** `09: wake key, journal and rate helpers over the store`.
 
 ### Task 2: Acceptance order and the trace node
 
 **Files:**
 - Create: `crates/bkbus-core/src/wake/mod.rs` (`Wakes`: `WakePort` and `RouterPart`, `finish_turn` staging), `crates/bkbus-core/src/wake/accept.rs`, `crates/bkbus-core/src/wake/deliver.rs` (first form), `crates/bkbus-core/tests/common/wake.rs` (fixtures and helpers shared by the `wake_*` tests)
-- Modify (at `ext(09)` only): `crates/bkbus-core/src/node.rs` (`Node::start` sets the real `Wakes`), `crates/bkbus-core/src/router/mod.rs` (the `Wake` arm: `resolve_token`, `WakeRequest`, `trace_warning`), `crates/bkbus-core/src/testing.rs` (`with_wakes`, `on_disk_with_wakes`)
+- Modify (at `ext(09)` only): `crates/bkbus-core/src/node.rs` (`Node::start` sets the real `Wakes`), `crates/bkbus-core/src/router/mod.rs` (the `Wake` arm: `resolve_token`, `WakeRequest`, `log_token_use`, `trace_warning`), `crates/bkbus-core/src/testing.rs` (`with_wakes`, `on_disk_with_wakes`)
 - Test: `crates/bkbus-core/tests/wake_accept.rs`; unit test of `choose_conn` in `deliver.rs`
 
-**Interfaces (produced):** `WakePort::accept` runs, in order:
+**Interfaces (produced):** `WakePort::accept(ctx, req) -> TurnResult<WakeAccepted>` runs, in order:
 - **Step 0 (caller limits, before `authorize`).** `serialized_len(payload) > 65_536` → `too-large`. An explicit key over 128 characters (Unicode scalar values) → `invalid-payload`. §13.7 has no per-waker request rate for wakes, so nothing else applies here; a hosted call has already passed 07b's invocation budget.
-- **Steps 1–9.** `ctx.authorize(&req.waker, Op::Wake { participant, entry, entry_version: req.entry_version, payload })`. It owns paused, caller and target state, existence, implicit right, `wakeableBy`, the grant with its entry contract, the version rule of §10.1 (07b) and schema validation, and masks the error. 09 checks none of these itself. The `Err` is returned as is.
-- **Step 10 (09).** (a) idempotency (Task 3); (b) `maxPerHour` total, then the waker's share (Task 3); (c) `ctx.trace.derive_child(ctx.effects, &req.origin, req.listener.as_ref())` for the wake node (hop limit), and for a hosted wake `repetition_exceeded` (§12.3); (d) delivery decision: send if a connection serves the bound version, else `not-running` (this task, with the send of Task 4 in its first form: `on_serve` recording served sets, `choose_conn`, the `Delivered` commit and the queued notification); Task 5 adds the hold branch and `overloaded`. Only when all pass: record the rate entries and the key, bind `Bound` from `ctx.state.entry(..)` (active version and contract hash), write the trace node, stage the record.
-- **Trace node.** `log_node`, kind `wake`, ID = wake ID, the derived context, target, waker; no payload (§12.4). For an API wake, `origin` is what `resolve_token` returned (`Root`, `Stale`, or `Token(origin)`, with the presenter); for a hosted wake, `TraceParent::Node` with the listener appended to the chain. 07b's `derive_child` gives hops = parent hops + 1, generation inherited, `caused_by` = the parent node's ID; `Root` and `Stale` start a new trace.
+- **Steps 1–9.** `ctx.authorize(&req.waker, Op::Wake { participant, entry, entry_version: req.entry_version, payload })`. It owns paused, caller and target state, existence, implicit right, `wakeableBy`, the grant with its entry contract, the version rule of §10.1 (including the inactive-request path that ends in `schema-version-conflict`, 00 "Authorization") and schema validation, and masks the error. 09 checks none of these itself. A denial is returned as `Refusal::Keep` with the denial's public error, unchanged.
+- **Step 10 (09).** (a) idempotency (Task 3); (b) `maxPerHour` total and the waker's share (Task 3); (c) `ctx.trace.derive_child(ctx.effects, &req.origin, req.listener.as_ref())` for the wake node: the hop limit only (`hop-limit`); there is no repetition check here (§12.3: 07b checks repetition when a listener is about to be invoked); (d) delivery decision: send if a connection serves the bound version, else `not-running` (this task, with the send of Task 4 in its first form: `choose_conn`, the `Delivered` journal commit and the queued notification); Task 5 adds the hold branch and `overloaded`. Only when all pass: `rate_record`, `record_accept` (journal row for every wake, key row for a keyed one), bind `Bound` from `ctx.state.entry(..)` (active version and contract hash), write the trace node, stage the record, and return `WakeAccepted { wake_id, repeated: false, delivered_now, trace_warning: None }` (the `Wake` arm sets the warning). Each refusal of step 10 is `Refusal::Keep`.
+- **Trace node.** `log_node`, kind `wake`, ID = wake ID, the derived context, target, waker; no payload (§12.4). For an API wake, `origin` is the `parent` that `resolve_token` returned (`Root`, `Stale { origin, presenter }` or `Token { origin, presenter }`); the `token`, `presentedBy` and `staleParent` fields on the node come from the `Wake` arm's `log_token_use` with `Node(wake_id)` (00 "Trace codec"). For a hosted wake, `TraceParent::Node` with the listener appended to the chain. 07b's `derive_child` gives hops = parent hops + 1, generation inherited, `caused_by` = the parent node's ID; `Root` and `Stale` start a new trace.
 
-Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topic `ping`; participant `com.example.target` with entry `do.it` v1 (`maxPerHour: 20`, `wakeableBy: granted`, schema `{taskId: string}` required); participant `com.example.waker` whose manifest requests `wake com.example.target/do.it`; participant `com.example.stranger` with no request; automations `a1` (dispatch listener `relay` on `ping`, a `FakeBackend` script that plays `act::wake` host calls) and `a2`, both requesting the same wake. Each test approves only the grantees it names (`TestNode::approve_all(&g)`), so `n` in the share formula is what the test says (two automations: shares of 10). Every `wake_*` test builds its node with `TestNode::with_wakes()` (Task 6: `on_disk_with_wakes(dir)`). The target is a session of `TestNode::participant(..)` serving `do.it [1]` unless a test says otherwise. Each limit test raises the other limits so it fails for the limit it names.
+Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topic `ping`; participant `com.example.target` with entries `do.it` v1 (`maxPerHour: 20`, `wakeableBy: granted`, schema `{taskId: string}` required) and `do.other` v1 (same shape); participant `com.example.waker` whose manifest requests `wake com.example.target/do.it`; participant `com.example.stranger` with no request; automations `a1` (dispatch listener `relay` on `ping`, a `FakeBackend` script that plays `act::wake` host calls; requests `wake` on `do.it` and `do.other`) and `a2` (requests `wake` on `do.it`). Each test approves only the grantees it names (`TestNode::approve_all(&g)`), so `n` in the share formula is what the test says (two automations on `do.it`: shares of 10). Every `wake_*` test builds its node with `TestNode::with_wakes()` (Task 6: `on_disk_with_wakes(dir)`). The target is a session of `TestNode::participant(..)` serving `do.it [1]` and `do.other [1]` unless a test says otherwise. Each limit test raises the other limits so it fails for the limit it names. Helpers: `journal_state(&t, &wake_id)` reads 04's `journal_row`; `key_row(&t, waker, entry, key)` reads the live key row (`wake_key`); `node_of(&t, id)` returns the `TraceNodeInfo` with that `id` from `dev_trace`; `token_records(&t, trace_id)` returns its `token` records; `trace_record_json(&t, id)` reads the stored trace record; `node_parent_with_chain` and `node_parent_with_hops` build a `TraceParent::Node` from a logged node with the given chain or hops; `rate_count_now(&t)` sums the `wake:` total bucket.
 
 - [ ] **Step 1: Write failing tests**
 
@@ -185,33 +213,59 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 #[tokio::test] async fn oversized_payload_is_too_large_before_authorize() { // §11.5 step 0
     assert_eq!(t.stranger.session().wake(wp(TARGET, "do.it", 1, payload_of_bytes(64 * 1024 + 1))).await.unwrap_err().code, ErrorCode::TooLarge); }
 #[tokio::test] async fn key_over_128_chars_refused_before_authorize() { /* stranger, 129-char key → InvalidPayload, not masked */ }
+#[tokio::test] async fn explicit_key_equal_to_rendered_default_refused_at_step_0() { // gap #58: 136 > 128
+    let k = render_key(&def("e1", "relay", 0)).unwrap();
+    let e = t.stranger.session().wake(wp_key(TARGET, "do.it", 1, ok(), &k)).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidPayload); assert_ne!(e, BusError::masked()); }        // step 0, before authorize
 #[tokio::test] async fn older_version_accepted_after_reapproval() { // §10.1; Sol #17
     // v2 raises maxPerHour 20 → 40 (a contract change: version 2, schema and doc unchanged)
     t.target.reregister(manifest_with(|e| { e.version = 2; e.max_per_hour = 40; })).await.unwrap();
-    assert_eq!(t.waker.session().wake(wp(TARGET, "do.it", 1, ok())).await.unwrap_err().code, ErrorCode::NotGranted); // suspended
-    t.approve_all(&waker_grantee()).await;                                    // re-approval against the v2 contract
+    assert_eq!(t.waker.session().wake(wp(TARGET, "do.it", 1, ok())).await.unwrap_err().code, ErrorCode::NotGranted); // suspended: step 7
+    t.approve_all(&waker_grantee()).await;                                    // re-approval: v1 shares v2's schema hash, so the request is eligible
     let w = t.waker.session().wake(wp(TARGET, "do.it", 1, ok())).await.unwrap(); // v1: same schema and doc hash
     let p = t.target_next_wake().await; assert_eq!(p["wakeId"], w.wake_id); assert_eq!(p["entryVersion"], 2); } // bound to v2; target serves [1, 2]
-#[tokio::test] async fn older_version_with_changed_schema_conflicts() { // §10.1
-    /* v2 changes the schema, re-approved; wake naming v1 → SchemaVersionConflict (granted caller, not masked) */ }
+#[tokio::test] async fn changed_schema_needs_a_revised_waker() { // §10.1, 00 "Authorization"; Sol round 2 #8
+    t.approve_all(&a1()).await; t.approve_all(&waker_grantee()).await;       // both requests name do.it v1
+    t.target.reregister(manifest_with(|e| { e.version = 2; e.schema = task_schema_v2(); })).await.unwrap();  // schema changed; target serves [2]
+    // the old request is inactive: Incompatible, not approvable, and its wakes are refused with the version error
+    let row = wake_row(&t.node().dev_requests().await, &a1(), "do.it");
+    assert_eq!(row.state, RowState::Incompatible); assert!(!row.approvable);
+    assert_eq!(t.node().dev_decide(approve_row(&row)).await.unwrap_err().code, ErrorCode::NotPermitted);
+    let e = t.hosted_wake(&a1(), req(exp("k"), ok())).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::SchemaVersionConflict); assert_eq!(e.code.rpc_code(), -32025);
+    // a revised waker (new automation version requesting v2) is approved and wakes
+    t.automation(a1_manifest_with(|r| r.entry_versions = vec![2])).await; t.approve_all(&a1()).await;
+    let w = t.hosted_wake(&a1(), req(exp("k"), ok_v2())).await.unwrap();
+    let p = t.target_next_wake().await; assert_eq!(p["wakeId"], w.wake_id); assert_eq!(p["entryVersion"], 2);
+    // separately, an API caller naming v1 gets the version error, not masked
+    let e = t.waker.session().wake(wp(TARGET, "do.it", 1, ok())).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::SchemaVersionConflict); assert_ne!(e, BusError::masked()); }
 #[tokio::test] async fn lowered_max_per_hour_keeps_grant() { // §10.1 narrowing
     t.target.reregister(manifest_with(|e| e.max_per_hour = 10)).await.unwrap();   // same version
     assert!(t.hosted_wake(&a1(), req(KeySpec::None, ok())).await.is_ok()); }
 #[tokio::test] async fn wakeable_by_tightened_is_policy_forbids_for_suspended_holder() { // §11.5 step 6, not masked: a suspended grant counts
     /* v2 sets wakeableBy: automations; participant waker (suspended grant) → PolicyForbids; stranger → masked */ }
 #[tokio::test] async fn repeat_after_revocation_is_not_granted() { // §11.5 step 10: authorize precedes idempotency
-    let w = t.hosted_wake(&a1(), req(exp("k"), ok())).await.unwrap(); t.node().revoke_grant(&wake_grant_id(&t, &a1())).await.unwrap();
+    let w = t.hosted_wake(&a1(), req(exp("k"), ok())).await.unwrap(); t.node().revoke_grant(&wake_grant_id(&t, &a1(), "do.it")).await.unwrap();
     assert_eq!(t.hosted_wake(&a1(), req(exp("k"), ok())).await.unwrap_err().code, ErrorCode::NotGranted); let _ = w; }
 #[tokio::test] async fn hosted_wake_trace_node_from_event() { // §12.1, §12.2; Sol #9
     // src publishes ping (root: hops 0, generation G); a1's dispatch listener "relay" is a FakeBackend script that calls act::wake once
     let ev = t.src.session().publish(ping()).await.unwrap().event_id; let w = t.wait_wake_accepted().await;
-    let n = t.node.dev_trace(&w).await.into_iter().find(|n| n.node_id == w).unwrap();
-    assert_eq!(n.caused_by.as_deref(), Some(ev.as_str())); assert_eq!(n.hops, 1);
-    assert_eq!(n.generation, node_of(&t, &ev).await.generation); assert_eq!(n.chain, vec![("owner/a1".into(), "relay".into())]);
-    assert!(n.payload.is_none()); }                                         // §12.4
+    let n = node_of(&t, &w).await;
+    assert_eq!(n.caused_by.as_deref(), Some(ev.as_str())); assert_eq!(n.hops, Some(1));
+    assert_eq!(n.generation, node_of(&t, &ev).await.generation);
+    assert_eq!(n.chain, vec![ChainEntry { grantee: "owner/a1".into(), listener_id: "relay".into() }]);
+    assert!(trace_record_json(&t, &w).await.get("payload").is_none()); }    // §12.4: the stored record has no payload
+#[tokio::test] async fn hosted_wake_has_no_repetition_check() { // §12.3: repetition is 07b's, at invocation start; Sol round 2 #16
+    let parent = node_parent_with_chain(&t, &[("owner/a1", "relay"); 4]).await;   // the listener already 4 times, hops below the limit
+    assert!(t.hosted_wake(&a1(), req(KeySpec::None, ok()).with_origin(parent)).await.is_ok()); }
+#[tokio::test] async fn hop_limit_refuses_wake_and_records_nothing() { // §12.3 hop limit on the new node
+    let parent = node_parent_with_hops(&t, t.limits().hop_limit).await;
+    assert_eq!(t.hosted_wake(&a1(), req(KeySpec::None, ok()).with_origin(parent)).await.unwrap_err().code, ErrorCode::HopLimit);
+    assert_eq!(rate_count_now(&t).await, 0); assert!(t.target_rx().try_recv().is_err()); }
 #[tokio::test] async fn hosted_default_keys_use_event_listener_ordinal() { // §10.2
     /* the "relay" script calls act::wake twice without keys: two wakes, delivered idempotencyKey = render_key(Default { event, "relay", 0 }) and (.., 1) */ }
-#[tokio::test] async fn commit_failure_returns_error_and_leaves_nothing() { // 00 "Wake keys": result after commit
+#[tokio::test] async fn commit_failure_returns_error_and_leaves_nothing() { // 00 "Command outcomes": result after commit
     t.fail_next_commit(); assert!(t.waker.session().wake(wp(TARGET, "do.it", 1, ok())).await.is_err());
     assert!(t.target_rx().try_recv().is_err()); assert_eq!(rate_count_now(&t).await, 0); }
 ```
@@ -228,8 +282,8 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 - Test: `crates/bkbus-core/tests/wake_limits.rs`
 
 **Interfaces (produced):**
-- `check_key(ctx, scope, key: &KeySpec, payload: &Value) -> Result<KeyCheck, BusError>`, `KeyCheck = Repeat(wake_id) | New`. A live row with an equal `canonical_hash(payload)` is a repeat: `accept` returns `WakeAccepted { wake_id, repeated: true }` without counting, delivering or staging anything. An explicit key with a different payload is `invalid-payload`. A default key with a different payload is `New` and its `key_put` replaces the row (the older wake keeps running; its release is a no-op because it names its own `wake_id`). `KeySpec::None` is always `New` and writes no row.
-- `check_rate(ctx, target, waker, own: bool, max_per_hour: u32, share: Option<u32>) -> Result<(), BusError>`: the total first, then the share (`None` when `own`). `retryAfterMs` = the largest, over the exceeded windows, of `oldest + 3_600_000 - now_ms` (at least 1).
+- `check_key(ctx, scope, key: &KeySpec, payload: &Value) -> Result<KeyCheck, BusError>`, `KeyCheck = Repeat(wake_id) | New`. A live row (`key_get`) with an equal `canonical_hash(payload)` is a repeat: `accept` returns `WakeAccepted { wake_id, repeated: true, delivered_now: false, .. }` without counting, delivering or staging anything. An explicit key with a different payload is `invalid-payload`. A default key with a different payload is `New`, and its `record_accept` replaces the key row; the older wake keeps running and keeps its own journal row, and its release is a no-op because it names its own `wake_id`. `KeySpec::None` is always `New` and writes no key row (it still gets a journal row).
+- `check_rate(ctx, target, waker, own: bool, max_per_hour: u32, share: Option<u32>) -> Result<(), BusError>`: Task 1's `rate_check` (`share` is `None` when `own`). A refusal is `rate-limited` with `data: {"retryAfterMs": n}`, `n` from 07a's `RollingWindow` rule (00 "Time").
 - `effective_share(authorized: &Authorized, current_max_per_hour: u32) -> u32` = `min(grant.wake_limit_per_hour, current_max_per_hour)`. The share at approval (`max(1, maxPerHour / n)`) and the update of the other grants' shares are 07a's.
 
 - [ ] **Step 1: Write failing tests**
@@ -248,9 +302,20 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
     assert_ne!(a.wake_id, b.wake_id); }
 #[tokio::test] async fn old_delivery_failure_does_not_release_replaced_key() { // Sol #11, review focus 1
     let w1 = hosted(&t, def("e1", "a1", 0), p1()).await.unwrap(); let d1 = t.target_next_wake().await["wakeDeliveryId"].clone();
-    let w2 = hosted(&t, def("e1", "a1", 0), p2()).await.unwrap();          // replaces the row; w1 still in flight
+    let w2 = hosted(&t, def("e1", "a1", 0), p2()).await.unwrap();          // replaces the key row; w1 still in flight
     t.target.session().ack(ack_err(&d1, "boom")).await.unwrap();            // w1 ends AckedError
-    let r = hosted(&t, def("e1", "a1", 0), p2()).await.unwrap(); assert!(r.repeated); assert_eq!(r.wake_id, w2.wake_id); let _ = w1; }
+    assert_eq!(t.final_of(&w1.wake_id).await, WakeFinal::AckedError("boom".into()));
+    let r = hosted(&t, def("e1", "a1", 0), p2()).await.unwrap(); assert!(r.repeated); assert_eq!(r.wake_id, w2.wake_id); }
+#[tokio::test] async fn replaced_wake_keeps_its_own_delivery_and_final() { // review focus 1; Sol round 2 #15
+    // target's primary connected but not serving: both wakes are held
+    let w1 = hosted(&t, def("e1", "a1", 0), p1()).await.unwrap().wake_id;
+    let w2 = hosted(&t, def("e1", "a1", 0), p2()).await.unwrap().wake_id;   // replaces the key row while w1 is held
+    serve(&c).await; let d1 = c.next_wake().await.unwrap(); assert_eq!(d1["wakeId"], w1);
+    assert_eq!(journal_state(&t, &w1).await, JournalState::Delivered);
+    c.ack(ack_ok(&d1["wakeDeliveryId"])).await.unwrap();
+    assert_eq!(journal_state(&t, &w1).await, JournalState::Final(WakeFinalKind::Acked));
+    assert!(t.recording_part().wake_finals().contains(&(w1.clone(), WakeFinal::Acked)));
+    assert_eq!(key_row(&t, &a1(), def("e1", "a1", 0)).await.unwrap().wake_id, w2); }
 #[tokio::test] async fn share_limits_each_waker() { // §13.7: two automations granted, maxPerHour 20 → 10 each
     for _ in 0..10 { wake(&t, &a1()).await.unwrap(); }
     let e = wake(&t, &a1()).await.unwrap_err(); assert_eq!(e.code, ErrorCode::RateLimited);
@@ -261,6 +326,14 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
     for _ in 0..10 { wake(&t, &a1()).await.unwrap(); }                     // burst at t0
     for i in 1..=5 { t.clock().advance(10.minutes()); assert_eq!(wake(&t, &a1()).await.unwrap_err().code, ErrorCode::RateLimited, "{i}"); }
     t.clock().advance(10.minutes() + 1.ms()); assert!(wake(&t, &a1()).await.is_ok()); }   // t0 + 60 min: the burst leaves the window
+#[tokio::test] async fn retry_after_counts_enough_hits_after_narrowing() { // 00 "Time"; Sol round 2 #17
+    // a1 is do.it's only grantee (share 20); 20 wakes one minute apart from t0
+    for i in 0..20 { if i > 0 { t.clock().advance(1.minutes()); } wake(&t, &a1()).await.unwrap(); }   // t0 .. t0 + 19 min
+    t.target.reregister(manifest_with(|e| e.max_per_hour = 10)).await.unwrap();   // narrowing: cap 10, share capped at 10
+    let e = wake(&t, &a1()).await.unwrap_err(); let n = e.data.unwrap()["retryAfterMs"].as_u64().unwrap();   // now = t0 + 19 min
+    assert_eq!(n, 51 * 60_000);                                               // the 11th oldest (t0 + 10 min) leaves at t0 + 70 min
+    t.clock().advance((n - 1).ms()); assert_eq!(wake(&t, &a1()).await.unwrap_err().code, ErrorCode::RateLimited);
+    t.clock().advance(1.ms()); assert!(wake(&t, &a1()).await.is_ok()); }
 #[tokio::test] async fn backward_wall_jump_never_readmits() { // gap #18 clock-jump rule
     for _ in 0..10 { wake(&t, &a1()).await.unwrap(); }
     t.clock().jump_wall(-(2.hours())); assert_eq!(wake(&t, &a1()).await.unwrap_err().code, ErrorCode::RateLimited);
@@ -273,7 +346,7 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 ```
 
 - [ ] **Step 2: Run** `cargo test -p bkbus-core --features testing,dev-approval --test wake_limits`. Expected: FAIL.
-- [ ] **Step 3: Implement** in the step 10 order of Task 2. `rate_record` and `key_put` happen only after the delivery decision accepts the wake, in the acceptance transaction.
+- [ ] **Step 3: Implement** in the step 10 order of Task 2. `rate_record` and `record_accept` happen only after the delivery decision accepts the wake, in the acceptance transaction.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit** `09: wake idempotency keys and rate limits`.
 
@@ -284,15 +357,16 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 - Test: `crates/bkbus-core/tests/wake_deliver.rs` (seeded sessions), `crates/bkbus-api/tests/wake_api.rs` (over the real socket: `ApiServer::start(t.node.clone(), ..)` on a temp socket, `TestClient` paired over the wire with 08b's pairing (`pair_until_code`, `Node::confirm_pairing`, `pair_confirm`), then 08b's session routing for `register`, `serve`, `wake` and `ack`)
 
 **Interfaces (produced):**
-- `on_serve(ctx, conn, participant, &ServeParams)`: validates every `wakeEntries` name against the participant's declared entries first; an undeclared one is `unknown-entry` and nothing changes (the hook returns `Result<(), BusError>`, and 07a's `serve` handler stores the served set and `notificationActions` in `Sessions` only after every part returns `Ok`). Otherwise it tries delivery of held wakes in acceptance order, reading this connection's versions from `p` and other connections' from `ctx.sessions.serves_entry`.
+- `on_serve(ctx, conn, participant, &ServeParams) -> Result<(), BusError>`: validation only. Every `wakeEntries` name must be one of the participant's declared entries; an undeclared one is `unknown-entry`, and the serve turn writes nothing (07a: `Refusal::Discard`). No delivery here.
+- `on_served(ctx, conn)`: runs after 07a staged the connection's new served set in `ctx.sessions`. For the connection's participant it sends held wakes in acceptance order, then re-offer-pending ones, each to the connection `choose_conn` picks among those serving its `bound.version` (all read from `ctx.sessions`, which shows the new flags).
 - **Send** (initial, after a hold, and each re-offer; Task 5 adds the last two), in one actor turn:
-  1. **Re-check** (00 "Wake keys"): the entry's active contract hash equals `bound.contract_hash` (else final `ContractChanged`); `ctx.authorize(waker, Op::Wake { .., entry_version: req_entry_version, payload })` succeeds (else `Revoked`: pause, inactive caller or target, revoked, suspended or expired grant); `now < accepted_at + 60 s` for a held or re-offered wake (else the hold or re-offer final).
+  1. **Re-check** (00 "Wake keys and the wake journal"): the entry's active contract hash equals `bound.contract_hash` (else final `ContractChanged`); `ctx.authorize(waker, Op::Wake { .., entry_version: req_entry_version, payload })` succeeds (else `Revoked`: pause, inactive caller or target, revoked, suspended or expired grant); `now < accepted_at + 60 s` for a held or re-offered wake (else the hold or re-offer final).
   2. Pick the connection with `choose_conn` among connections serving `bound.version`.
-  3. New `wakeDeliveryId` (ULID); `set_wake_state(.., Delivered)` in the command's transaction (for a wake with a key).
+  3. New `wakeDeliveryId` (ULID). In the accepting turn: `record_accept(.., Delivered, ..)` and `delivered_now = true`. In a later turn: `mark_delivered(wake_id)` (journal `Delivered` and `mark_action_wake_delivered`). `ack_deadline = ctx.now + 5 s`.
   4. `ctx.effects.push(Effect::Send { conn, n: ServerNotification::Wake(WakeDeliveryParams { wake_delivery_id, wake_id, entry, entry_version: bound.version, payload, source, timeout_ms: 5000, trace_token, idempotency_key: render_key(..) }) })`, run only after the commit. `trace_token = ctx.trace.issue_token(&wake_id, &wake_ctx, TokenKind::Wake, ctx.now_ms)`: its origin is the wake node itself, so work started from it gets `caused_by = wake_id` and `hops = wake hops + 1` (§12.2).
-- **Interrupted send.** Once `Delivered` is committed the key is kept, whatever happens to the hand-off. If the connection is already gone when the queued notification is handed over, the session close (`on_conn_closed`) treats it like a close before `ack`.
-- `on_ack(conn, p) -> bool`: `true` only when `p.id` is a pending wake delivery sent to `conn`. `"ok"` → `Acked`; `"error"` → `AckedError(sanitize_display(error, 1024))`, key released. Any other ID (the `wakeId`, an action attempt, a finished or foreign delivery) → `false`; the caller then tries 07c's actions, and the reply is `{}` either way.
-- Ack deadline 5 s (monotonic): final `AckTimeout`, `Cancel { id: wakeDeliveryId }` to that connection, key kept.
+- **Interrupted send.** Once `Delivered` is committed in the journal the key is kept, whatever happens to the hand-off. If the connection is already gone when the queued notification is handed over, the session close (`on_conn_closed`) treats it like a close before `ack`.
+- `on_ack(ctx, conn, p) -> bool`: `true` when `p.id` is an in-flight wake delivery sent to `conn`. The `ack` turn itself checks the monotonic deadline (00 "Action delivery", Sol round 2 #13): if `ctx.now ≥ ack_deadline`, the `ack` is ignored and the delivery is finalized as the tick would (`AckTimeout`, `Cancel { id }` to that connection, key kept). Otherwise `"ok"` → `Acked`; `"error"` → `AckedError(sanitize_display(error, 1024))`, key released. Any other ID (the `wakeId`, an action attempt, a finished or foreign delivery) → `false`; the caller then tries 07c's actions, and the reply is `{}` either way.
+- Ack deadline 5 s (monotonic), also enforced by `on_tick`: final `AckTimeout`, `Cancel { id: wakeDeliveryId }` to that connection, key kept.
 
 - [ ] **Step 1: Write failing tests**
 
@@ -300,10 +374,13 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 // wake_deliver.rs (bkbus-core, seeded sessions)
 #[tokio::test] async fn delivered_after_commit_with_bound_fields() { // §10.2, B.3
     let w = hosted(&t, def("e1", "a1", 0), p1()).await.unwrap(); let p = t.target_next_wake().await;
+    assert!(w.delivered_now);
     assert_eq!(p["wakeId"], w.wake_id); assert_ne!(p["wakeDeliveryId"], p["wakeId"]); assert_eq!(p["entryVersion"], 1);
     assert_eq!(p["source"], json!({"participant":"owner/a1","verified":true})); assert_eq!(p["timeoutMs"], 5000);
     assert_eq!(p["idempotencyKey"], render_key(&def("e1", "a1", 0)).unwrap());
-    assert_eq!(key_state(&t, &w).await, WakeKeyState::Delivered); }
+    assert_eq!(journal_state(&t, &w.wake_id).await, JournalState::Delivered); }
+#[tokio::test] async fn explicit_default_prefixed_key_delivered_as_given() { // gap #58: no explicit key is reserved
+    wake_k(&t, &a1(), "default:e1", p1()).await.unwrap(); assert_eq!(t.target_next_wake().await["idempotencyKey"], "default:e1"); }
 #[tokio::test] async fn api_waker_source_is_unverified_participant() { /* waker participant: source {participant: "com.example.waker", verified: false}, no idempotencyKey */ }
 #[tokio::test] async fn earliest_serving_connection_of_primary() { // two connections of the primary key; joined components are M2
     let c1 = t.target.open_session().await; let c2 = t.target.open_session().await; serve(&c2).await; serve(&c1).await;
@@ -312,6 +389,14 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
     assert!(t.target.session().ack(ack_ok(&wake_id)).await.is_ok());
     t.clock().advance(5.s() + 1.ms()); t.tick().await; assert_eq!(t.final_of(&wake_id).await, WakeFinal::AckTimeout); }
 #[tokio::test] async fn ack_from_other_connection_is_noop() { /* c1 got delivery d; c2 (same key) acks d: Ok({}) and d stays pending */ }
+#[tokio::test] async fn ack_before_deadline_is_accepted() { t.clock().advance(5.s() - 1.ms()); c.ack(ack_ok(&did)).await.unwrap(); assert_eq!(t.final_of(&wake_id).await, WakeFinal::Acked); }
+#[tokio::test] async fn ack_after_deadline_without_tick_is_ignored() { // Sol round 2 #13: the ack turn checks the deadline
+    t.hold_ticks();                                                          // no automatic Tick from here on
+    t.clock().advance(5.s() + 1.ms());                                       // no tick
+    assert!(c.ack(ack_ok(&did)).await.is_ok());                              // reply {} either way
+    assert_eq!(t.final_of(&wake_id).await, WakeFinal::AckTimeout);
+    assert_eq!(c.next().await.unwrap(), ServerNotification::Cancel { id: did.clone() });
+    assert_eq!(wake_k(&t, &a1(), "k", p1()).await.unwrap().wake_id, wake_id); } // key kept
 #[tokio::test] async fn ack_timeout_sends_cancel_and_keeps_key() { // §10.2 step 4
     t.clock().advance(5.s() + 1.ms()); t.tick().await; assert_eq!(c.next().await.unwrap(), ServerNotification::Cancel { id: did });
     assert_eq!(wake_k(&t, &a1(), "k", p1()).await.unwrap().wake_id, wake_id); }
@@ -321,15 +406,24 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
     let w = hosted_from_event(&t).await;                                    // hops 1, generation G (Task 2 setup)
     let tok = t.target_next_wake().await["traceToken"].as_str().unwrap().to_owned();
     let ev = t.target.session().publish(pub_with_token(&tok)).await.unwrap().event_id;
-    let n = node_of(&t, &ev).await; assert_eq!(n.caused_by.as_deref(), Some(w.as_str())); assert_eq!(n.hops, 2); assert_eq!(n.generation, gen_of(&t, &w).await);
+    let n = node_of(&t, &ev).await; assert_eq!(n.caused_by.as_deref(), Some(w.as_str())); assert_eq!(n.hops, Some(2)); assert_eq!(n.generation, node_of(&t, &w).await.generation);
     let w2 = t.target.session().wake(wp_tok(TARGET, "do.it", 1, ok(), &tok)).await.unwrap();       // own entry, with the token
-    let m = node_of(&t, &w2.wake_id).await; assert_eq!(m.caused_by.as_deref(), Some(w.as_str())); assert_eq!(m.hops, 2);
-    assert_eq!(m.presenter.as_deref(), Some(TARGET)); assert!(w2.trace_warning.is_none()); }
-#[tokio::test] async fn tampered_token_starts_root_with_warning() { // §12.2: flip one byte of a real token issued under the node key
-    let r = t.target.session().wake(wp_tok(TARGET, "do.it", 1, ok(), &flip_byte(&real_token))).await.unwrap();
+    let m = node_of(&t, &w2.wake_id).await; assert_eq!(m.caused_by.as_deref(), Some(w.as_str())); assert_eq!(m.hops, Some(2));
+    assert_eq!(m.presented_by.as_deref(), Some(TARGET)); assert_eq!(m.token, Some(TokenState::Valid)); assert!(w2.trace_warning.is_none()); }
+#[tokio::test] async fn token_use_logged_for_new_repeat_and_refused_wakes() { // §12.2 per-use log, 00 "Trace codec"
+    let a = t.target.session().wake(wp_tok_key(TARGET, "do.it", 1, ok(), &tok, "k")).await.unwrap();
+    let b = t.target.session().wake(wp_tok_key(TARGET, "do.it", 1, ok(), &tok, "k")).await.unwrap(); assert!(b.repeated);
+    let e = t.target.session().wake(wp_tok_key(TARGET, "do.it", 1, ok_other(), &tok, "k")).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidPayload);                           // refused (Refusal::Keep): the record survives
+    let uses = token_records(&t, &origin_trace_id).await;                  // kind "token", operation "wake", presentedBy TARGET
+    assert_eq!(uses.iter().map(|u| u.result.clone().unwrap()).collect::<Vec<_>>(),
+        vec![json!({"nodeId": a.wake_id}), json!({"repeatOf": a.wake_id}), json!({"refused": "invalid-payload"})]); }
+#[tokio::test] async fn tampered_token_starts_root_with_warning() { // §12.2: flip one byte of the tag of a real token issued under the node key
+    let r = t.target.session().wake(wp_tok(TARGET, "do.it", 1, ok(), &flip_tag_byte(&real_token))).await.unwrap();
     assert_eq!(r.trace_warning, Some(TraceWarning::InvalidTraceToken)); let m = node_of(&t, &r.wake_id).await;
-    assert_eq!(m.hops, 0); assert!(m.caused_by.is_none()); }
-#[tokio::test] async fn expired_token_starts_root_without_warning() { /* wall clock + 24 h + 1 ms: root, no warning, stale-parent link in the trace log */ }
+    assert_eq!(m.hops, Some(0)); assert!(m.caused_by.is_none()); assert_eq!(m.token, Some(TokenState::Forged)); }
+#[tokio::test] async fn expired_token_starts_root_without_warning() { // §12.2 stale token
+    /* wall clock + 24 h + 1 ms: root, no warning; node token Some(Stale), stale_parent == Some(StaleParent { trace_id: origin trace, node_id: origin wake }) */ }
 
 // wake_api.rs (bkbus-api, over the wire)
 #[tokio::test] async fn wire_wake_notification_shape() { // B.3: exact field set, JSON-RPC notification "wake"
@@ -363,13 +457,14 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
   - connection closes at or after `t0 + 60 s`: `ConnectionLost` at once.
   An ack timeout is final (`AckTimeout`) and never re-offered.
 - **Hold expiry:** a never-delivered held wake at `t0 + 60 s` → `HoldExpired`, key released.
-- **Primary gone (new gap row "primary disconnects during a hold"):** when the participant has no open connection left, never-delivered held wakes fail at once with `NotRunning`, key released. Re-offer-pending wakes keep waiting for their window.
-- `on_tick`: ack deadlines, hold and re-offer deadlines; window and key pruning once a minute.
+- **Primary gone (gap #55):** when the participant has no open connection left, never-delivered held wakes fail at once with `NotRunning`, key released. Re-offer-pending wakes keep waiting for their window.
+- `on_tick`: ack deadlines, hold and re-offer deadlines; window, key and journal pruning once a minute.
 - `on_paused`: every held or re-offer-pending wake is final `Revoked` (§11.6), key per the policy table.
-- `on_grantee_blocked(g)` (disabled, suspended, removed or deleted grantee): `g`'s held and re-offer-pending wakes → `Revoked` (key per the policy table). Deliveries awaiting `ack` are left alone (§11.6: what has started may finish).
-- `on_grants_changed(ch)`: for a `wake` grant that is `Revoked`, `Expired`, `Suspended` or `Deleted`, the same for that grantee's wakes to that entry; `Carried` changes nothing.
+- `on_grants_changed(ch)` (00 "Grant changes are target-specific"): for a `wake` grant whose change is `Revoked`, `Expired`, `Suspended` or `Deleted`, the held and re-offer-pending wakes of exactly that (waker, entry) → `Revoked` (key per the policy table). Other entries of the same waker are untouched. `Carried` changes nothing.
+- `on_grantee_blocked(g)`: only for a change of `g`'s own state (disabled, suspended, removed, deleted): all of `g`'s held and re-offer-pending wakes → `Revoked`. Grant revocation and expiry never arrive here.
 - `on_target_inactive(participant)`: the same for every waker's wakes to that participant.
-- `on_contract_change(participant, entry)`: held and re-offer-pending wakes whose `bound.contract_hash` is no longer the active one (or whose entry is gone) → `ContractChanged`, key released. A delivery awaiting `ack` is left to finish: it already reached a connection serving the bound version (new gap row "contract change during an unacknowledged delivery").
+- Deliveries awaiting `ack` are left alone by all four (§11.6: what has started may finish).
+- `on_contract_change(participant, entry)`: held and re-offer-pending wakes whose `bound.contract_hash` is no longer the active one (or whose entry is gone) → `ContractChanged`, key released. A delivery awaiting `ack` is left to finish: it already reached a connection serving the bound version (gap #56).
 
 - [ ] **Step 1: Write failing tests** (fixtures as Task 2; for the hold-cap test the entry has `maxPerHour: 100` and `a1` is its only grantee, so share 100 leaves headroom)
 
@@ -377,14 +472,19 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 #[tokio::test] async fn no_connection_is_not_running_and_nothing_recorded() { // §10.2 step 2, last bullet
     assert_eq!(wake_k(&t, &a1(), "k", p1()).await.unwrap_err().code, ErrorCode::NotRunning);
     assert_eq!(rate_count_now(&t).await, 0); connect_and_serve(&t).await; assert!(!wake_k(&t, &a1(), "k", p1()).await.unwrap().repeated); }
-#[tokio::test] async fn primary_not_serving_holds_then_delivers_in_order() {
-    let ids = three_held_wakes(&t).await; serve(&c).await;
-    for id in ids { assert_eq!(c.next_wake().await.unwrap()["wakeId"], id); } }
+#[tokio::test] async fn primary_not_serving_holds_then_delivers_in_order() { // delivery happens in on_served
+    let ids = three_held_wakes(&t).await; assert!(ids.iter().all(|w| !w.delivered_now)); serve(&c).await;
+    for id in ids { assert_eq!(c.next_wake().await.unwrap()["wakeId"], id.wake_id); } }
+#[tokio::test] async fn serve_with_unknown_entry_delivers_nothing() { // on_serve validates before on_served delivers
+    let id = held_wake(&t, &a1(), "k").await;
+    assert_eq!(c.serve(serve_params(&[("do.it", &[1]), ("nope", &[1])])).await.unwrap_err().code, ErrorCode::UnknownEntry);
+    assert!(c.try_next().is_none()); serve(&c).await; assert_eq!(c.next_wake().await.unwrap()["wakeId"], id); }
 #[tokio::test] async fn thirty_third_held_wake_overloaded() { // §10.2 step 5, rate headroom (100/h)
     for i in 0..32 { wake_k(&t, &a1(), &format!("k{i}"), p1()).await.unwrap(); }
     assert_eq!(wake_k(&t, &a1(), "k32", p1()).await.unwrap_err().code, ErrorCode::Overloaded); assert_eq!(rate_count_now(&t).await, 32); }
 #[tokio::test] async fn version_bound_connection_only() { // §10.2
-    /* c serves do.it [1]; entry becomes v2 (re-approved); wake bound to v2 is held; c gets nothing; c re-serves [2] → delivered */ }
+    /* c serves do.it [1]; target registers do.it v2 with the same schema and doc (maxPerHour raised); a1's request is eligible and re-approved;
+       wake bound to v2 is held; c gets nothing; c re-serves [2] → delivered with entryVersion 2 */ }
 #[tokio::test] async fn recheck_before_send_contract_changed() { /* held; entry v2 registered before serve: final ContractChanged, key released, nothing sent */ }
 #[tokio::test] async fn recheck_before_send_paused() { /* held; owner pauses; serve → nothing sent, final Revoked, key released */ }
 #[tokio::test] async fn hold_expires_after_60s_and_releases_key() {
@@ -397,13 +497,22 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 #[tokio::test] async fn reoffer_waits_for_a_serving_connection() { // gap #19: disconnected case
     /* delivered at t0, the only connection closes at t0+5s, a new connection serves at t0+30s → re-offered; final Acked after its ack */ }
 #[tokio::test] async fn close_after_window_is_connection_lost_at_once() { /* delivered at t0+59s (held), closes at t0+61s → ConnectionLost, key kept */ }
-#[tokio::test] async fn primary_disconnect_fails_held_with_not_running() { // new gap row, amendment of Task 0
+#[tokio::test] async fn primary_disconnect_fails_held_with_not_running() { // gap #55, amendment of Task 0
     /* held (primary connected, not serving); primary closes → final NotRunning, key released */ }
-#[tokio::test] async fn revoking_waker_discards_held_not_in_flight() { // §11.6
-    /* a1: one held wake to target T1, one in flight to T2; revoke → held Revoked, key released; in-flight still acks → Acked */ }
+#[tokio::test] async fn revoking_wake_grant_discards_that_entry_only() { // §11.6; 00 "Grant changes are target-specific"; Sol round 2 #10
+    // W1 (a1 → do.it) delivered to c, awaiting ack; c re-serves no entries; W2 (a1 → do.it, key k2) and W3 (a1 → do.other, key k3) held
+    t.node().revoke_grant(&wake_grant_id(&t, &a1(), "do.it")).await.unwrap();
+    assert_eq!(t.final_of(&w2).await, WakeFinal::Revoked); assert!(key_row(&t, &a1(), "do.it", exp("k2")).await.is_none()); // key released
+    c.ack(ack_ok(&d1)).await.unwrap(); assert_eq!(t.final_of(&w1).await, WakeFinal::Acked);   // in flight finishes
+    serve(&c).await; assert_eq!(c.next_wake().await.unwrap()["wakeId"], w3);                    // other entry untouched
+    assert!(t.recording_part().calls().iter().all(|h| !h.starts_with("on_grantee_blocked"))); }
+#[tokio::test] async fn wake_grant_expiry_discards_that_entry_only() { // 00: expiry is handled like revocation, through on_grants_changed
+    /* W2 (a1 → do.it) and W3 (a1 → do.other) held; set_grant_expiry on a1's do.it grant to now; tick → W2 Revoked, W3 still held, then delivered on serve */ }
+#[tokio::test] async fn suspending_waker_discards_all_its_held() { // on_grantee_blocked: the grantee's own state
+    /* W2 (a1 → do.it) and W3 (a1 → do.other) held; disable automation a1 → both Revoked, keys released */ }
 #[tokio::test] async fn disabling_target_fails_held() { t.target.session().set_enabled(false).await.unwrap(); assert_eq!(t.final_of(&id).await, WakeFinal::Revoked); }
 #[tokio::test] async fn pause_discards_held() { /* owner pause; tick → Revoked, key released */ }
-#[tokio::test] async fn contract_change_fails_held_keeps_in_flight() { // §10.2, Sol #8
+#[tokio::test] async fn contract_change_fails_held_keeps_in_flight() { // §10.2, gap #56
     /* one held (bound v1), one in flight (bound v1); re-register v2 → held ContractChanged (key released), in-flight acks → Acked */ }
 ```
 
@@ -419,8 +528,8 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 - Test: `crates/bkbus-core/tests/wake_restart.rs` (disk-backed: `TestNode::on_disk_with_wakes(dir)`, whose `restart()` drops the actor and the store **without** `shutdown` and reopens the database from the path, modelling a crash)
 
 **Interfaces (produced):**
-- `reconcile_at_start(ctx)`: calls 04's `reconcile_wake_keys_at_start()` (no dependence on a graceful `shutdown`), which releases `Accepted` and `Held` rows and moves `Delivered` rows to `Finished`, returning the affected `(wake_id, previous state)`. For each, 09 writes the trace outcome `LostInRestart` and calls `ctx.on_wake_final`. Wakes without a key have no row; after a crash their trace node keeps no outcome (new gap row "keyless wakes after a crash").
-- `shutdown(ctx)`: the same rules for the live in-memory wakes (never-delivered → released; delivered → `Finished`), `LostInRestart` for each, so the next start finds nothing to reconcile.
+- `reconcile_at_start(ctx)`: calls 04's `reconcile_wakes_at_start()` once (no dependence on a graceful `shutdown`). That one store call finals every non-final journal row, keyed or keyless, as `LostInRestart`, and releases the key of each wake never delivered (`ever_delivered` false) whose key row still names it; a wake ever delivered keeps its key. 09 calls neither `journal_final` nor `release_wake_key` at start. The call returns the rows as they were before the change. For each, 09 writes the trace outcome `lost-in-restart` and calls `ctx.on_wake_final(wake_id, &LostInRestart)`; 07a drains these into every part right after 09's `reconcile_at_start`, before 07c's runs. A second start finds nothing (gap #57 retired: keyless wakes are journalled too).
+- `shutdown(ctx)`: the same rules for the live in-memory wakes through `finish` (never delivered → key released; delivered → key kept), `LostInRestart` for each, so the next start finds nothing to reconcile.
 
 - [ ] **Step 1: Write failing tests**
 
@@ -433,15 +542,37 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
     let id = delivered_unacked(&t, &a1(), "k").await; t.restart().await; serve_target(&t).await;
     let r = wake_k(&t, &a1(), "k", p1()).await.unwrap(); assert_eq!(r.wake_id, id); assert!(r.repeated);
     assert!(t.target_next_wake_within(500.ms()).await.is_none()); }
-#[tokio::test] async fn interrupted_send_keeps_key() { // 00 "Wake keys": Delivered committed, hand-off never happened
+#[tokio::test] async fn interrupted_send_keeps_key() { // 00 "Wake keys and the wake journal": Delivered committed, hand-off never happened
     /* target session whose receiver is dropped before the wake; crash restart; same key → repeated, original wakeId */ }
+#[tokio::test] async fn replaced_key_then_crash_reconciles_both() { // review focus 2; Sol round 2 #15
+    let w1 = delivered_unacked_default(&t, def("e1", "a1", 0), p1()).await;
+    let w2 = delivered_unacked_default(&t, def("e1", "a1", 0), p2()).await;   // replaces the key row; w1 still in flight
+    t.restart().await;
+    let finals = t.recording_part().wake_finals();
+    assert_eq!(finals.iter().filter(|f| f.0 == w1).count(), 1); assert_eq!(finals.iter().filter(|f| f.0 == w2).count(), 1);
+    assert_eq!(t.final_of(&w1).await, WakeFinal::LostInRestart); assert_eq!(t.final_of(&w2).await, WakeFinal::LostInRestart);
+    serve_target(&t).await; let r = hosted(&t, def("e1", "a1", 0), p2()).await.unwrap(); assert!(r.repeated); assert_eq!(r.wake_id, w2); } // w2's key kept
+#[tokio::test] async fn keyless_wake_reconciled_after_crash() { // gap #57 retired
+    let w = t.waker.session().wake(wp(TARGET, "do.it", 1, ok())).await.unwrap().wake_id;   // no idempotencyKey; delivered, not acked
+    t.restart().await;
+    assert_eq!(t.final_of(&w).await, WakeFinal::LostInRestart); assert_eq!(node_of(&t, &w).await.outcome.as_deref(), Some("lost-in-restart"));
+    assert_eq!(journal_state(&t, &w).await, JournalState::Final(WakeFinalKind::LostInRestart)); }
+#[tokio::test] async fn action_wake_delivered_flags_survive_restart() { // 00 "Action delivery"; Sol round 2 #11
+    // fixture: a1 posted notification nid with action "run"; a1's action handler (FakeBackend script) calls act::wake on
+    // do.it (served: delivered in the accepting turn) and on do.other (not served, primary connected: held);
+    // then the target serves do.other (delivered in a later turn)
+    t.activate_action(&nid, "run").await; let exec = execution_id_of(&t, &nid, "run").await;
+    serve_entries(&c, &[("do.it", &[1]), ("do.other", &[1])]).await;
+    t.restart().await;
+    let rows = t.store().read(|r| r.action_execution(&exec)).unwrap().wakes;
+    assert!(rows.iter().all(|w| w.delivered), "{rows:?}"); }               // first from delivered_now, second from mark_action_wake_delivered
 #[tokio::test] async fn windows_and_keys_survive_crash() { // §10.2
     for _ in 0..10 { wake(&t, &a1()).await.unwrap(); } t.restart().await; serve_target(&t).await;
     assert_eq!(wake(&t, &a1()).await.unwrap_err().code, ErrorCode::RateLimited); }
 #[tokio::test] async fn forward_wall_jump_while_stopped_counts_as_elapsed() { // gap #18: the one accepted gap
     for _ in 0..10 { wake(&t, &a1()).await.unwrap(); } t.clock().jump_wall(2.hours()); t.restart().await; serve_target(&t).await; // a running node ignores the jump; the restart reads it
     assert!(wake(&t, &a1()).await.is_ok()); }
-#[tokio::test] async fn reconcile_reports_each_final_once() { /* crash, restart, restart again: one LostInRestart per wake in the trace log */ }
+#[tokio::test] async fn reconcile_reports_each_final_once() { /* crash, restart, restart again: one LostInRestart per wake in the trace log and in on_wake_final */ }
 #[tokio::test] async fn graceful_restart_matches_crash() { /* same scenarios with restart_graceful: same keys, same finals, reconcile finds nothing */ }
 ```
 
@@ -471,12 +602,16 @@ ART=$(mktemp -d "${TMPDIR:-/tmp}/sol-09.XXXXXX")
 git diff <base>..HEAD > "$ART/diff"
 cat > "$ART/prompt.md" <<EOF
 Review the diff in $ART/diff, which implements docs/plans/m1-core-slice/09-wake.md (read it, and the contracts
-"Authorization", "Wake keys" and "Trace contexts and tokens" in docs/plans/m1-core-slice/00-architecture.md) against
-docs/spec.md §10.1, §10.2, §11.5, §11.6, §12.2, §13.7 and Appendix B, plus the wake amendment the diff adds. Work
-read-only. Look for: steps 1-9 re-checked outside ctx.authorize; key release that does not name the wake_id; a
-notification sent before the Delivered state commits; restart behaviour that depends on shutdown; rolling-window
-and clock-jump errors; ack binding; re-offer window arithmetic; information leaks through error codes, messages or
-data. Report numbered findings with severity, file:line, the problem and the fix.
+"Authorization", "Wake keys and the wake journal", "Trace contexts and tokens", "Command outcomes" and "Router parts
+and hooks" in docs/plans/m1-core-slice/00-architecture.md) against docs/spec.md §10.1, §10.2, §11.5, §11.6, §12.2,
+§12.3, §13.7 and Appendix B, plus the wake amendment the diff adds. Work read-only. Look for: steps 1-9 re-checked
+outside ctx.authorize; a repetition check at wake acceptance; key release that does not name the wake_id; a state
+change keyed by the key row instead of the wake_id; a wake without a journal row; a notification sent before the
+Delivered state commits; mark_action_wake_delivered called before the intent row exists; restart behaviour that
+depends on shutdown; rolling-window, retryAfterMs and clock-jump errors; ack binding and the ack deadline checked
+in the ack turn; delivery in on_serve instead of on_served; held wakes discarded beyond the (waker, entry) of a
+grant change; refusals that roll back the token-use record; re-offer window arithmetic; information leaks through
+error codes, messages or data. Report numbered findings with severity, file:line, the problem and the fix.
 EOF
 codex exec -m gpt-6.2-sol -s read-only -C "$PWD" -o "$ART/report.md" - < "$ART/prompt.md" > "$ART/log" 2>&1
 ```
@@ -487,8 +622,9 @@ Verify each finding. Record it as fixed or declined, with a reason, in `docs/pla
 
 Update `handoff.md`:
 - the commit range;
-- `WakeFinal` and its key policy; 07c's action records consume `on_wake_final`, including `LostInRestart` from `reconcile_at_start`;
-- the delivered default-key format `default:<b64url sha256>`; explicit keys are unrestricted;
+- `WakeFinal` and its key policy; every wake has a journal row, and every final reaches `on_wake_final` once, including `LostInRestart` from `reconcile_at_start` for keyed, keyless and replaced wakes; 07c's action records consume it;
+- `WakeAccepted.delivered_now` feeds 07c's intent insert; 09 calls `mark_action_wake_delivered` only for wakes delivered in a later turn;
+- the delivered default-key format `"default:" + hex(SHA-512(..))` (136 characters); explicit keys are unrestricted up to 128;
 - launch targets plug in at the `not-running` branch of the acceptance decision in `hold.rs` (launch plan);
 - connection choice prefers the primary only through `choose_conn`; the integration test of a joined component comes with joins (M2);
 - `TestNode::with_wakes` and `on_disk_with_wakes` build the harness with the real `Wakes`; 07c's `stub_wake_token` stays for its `StubWakes` tests;
@@ -496,10 +632,10 @@ Update `handoff.md`:
 
 ## Spec gaps (tracked in `spec-gaps.md`)
 
-1. **#18 persisted windows vs the monotonic clock** (amendment by 07a): 09 uses 07a's `WindowClock` (`ctx.wnow_ms`).
+1. **#18 persisted windows vs the monotonic clock** (amendment by 07a): 09 uses 07a's `WindowClock` (`ctx.wnow_ms`) and `RollingWindow`.
 2. **#19 re-offer window** (amendment in Task 0): from acceptance, three cases as in Task 5.
-3. **New row: primary disconnects during a hold** (amendment in Task 0): never-delivered held wakes fail `not-running`.
-4. **New row: contract change during an unacknowledged delivery** (implementation choice): the delivery finishes; only held and re-offer-pending wakes fail.
-5. **New row: keyless wakes after a crash** (implementation choice): no row, so no `LostInRestart` outcome in the trace log.
-6. **New row: delivered default-key format** (implementation choice): `default:` + b64url(sha256(canonical { causeId, listenerId, ordinal })).
-6. **#17 retired:** default and explicit keys live in a typed namespace; no prefix is reserved.
+3. **#55 primary disconnects during a hold** (amendment in Task 0): never-delivered held wakes fail `not-running`.
+4. **#56 contract change during an unacknowledged delivery** (implementation choice): the delivery finishes; only held and re-offer-pending wakes fail.
+5. **#57 retired:** every wake, keyless included, has a journal row and is reconciled after a crash.
+6. **#58 delivered default-key format** (amendment in Task 0): `"default:" + hex(SHA-512(canonical { causeId, listenerId, ordinal }))`, 136 characters, longer than any explicit key.
+7. **#17 retired:** default and explicit keys live in a typed namespace; no prefix is reserved.

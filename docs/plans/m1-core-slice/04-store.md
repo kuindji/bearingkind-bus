@@ -4,7 +4,7 @@
 
 **Crate:** `crates/bkbus-store` (depends on `bkbus-json`, `bkbus-proto`, `bkbus-manifest`; `rusqlite` 0.43 with `bundled`, `postcard`, `serde`, `thiserror`, `time`; dev: `tempfile`).
 
-**Spec passages:** §5.3–5.4 (participants, components, bindings, renames, removal memory), §6.5 (versions remembered permanently), §9.4 (KV), §9.5–9.6 (bundles, automations), §10.1 (entry contracts, launch targets), §10.2 (idempotency keys and hourly windows persist; delivered vs never-delivered wakes), §10.4 (inbox, action records, pending actions, executions, failed actions), §11.2–11.3 (grants with expiry, requests, declines), §12.2 (token use records), §12.4 (trace log caps, audit log), §13.7 (rolling windows, audit refusal aggregates). Contracts in 00: "Contracts and versions", "Identity and consent lifecycle", "Actor work boundary", "Trace contexts and tokens", "Wake keys", "Action delivery".
+**Spec passages:** §5.3–5.4 (participants, components, bindings, renames, removal memory), §6.5 (versions remembered permanently), §9.4 (KV), §9.5–9.6 (bundles, automations), §10.1 (entry contracts, launch targets), §10.2 (idempotency keys and hourly windows persist; delivered vs never-delivered wakes), §10.4 (inbox, action records, pending actions, executions, failed actions), §11.2–11.3 (grants with expiry, requests, declines), §12.2 (token use records), §12.4 (trace log caps, audit log), §13.7 (rolling windows, audit refusal aggregates). Contracts in 00: "Contracts and versions", "Identity and consent lifecycle", "Actor work boundary", "Trace contexts and tokens", "Wake keys and the wake journal", "Action delivery"; 00 "Conventions", **Time** (the `RollingWindow` retry rule).
 
 **Prerequisites:** 03 is merged (and therefore 01, 02 and 05a Task 1). Note the base commit with `git rev-parse HEAD`.
 
@@ -129,18 +129,27 @@ CREATE TABLE kv (namespace TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL
   size INTEGER NOT NULL, PRIMARY KEY (namespace, key));
 CREATE TABLE kv_usage (namespace TEXT PRIMARY KEY, bytes INTEGER NOT NULL);
 
--- §10.2: wake idempotency keys (00, contract "Wake keys")
-CREATE TABLE wake_keys (
+-- §10.2: wake keys and the wake journal (00, contract "Wake keys and the wake journal")
+CREATE TABLE wake_keys (                                                  -- the wake that currently holds each key
   waker TEXT NOT NULL, target TEXT NOT NULL,                              -- scope: (waker, "<participant>/<entry>")
   key_kind TEXT NOT NULL,                                                 -- 'explicit' | 'default'
   explicit_key TEXT NOT NULL DEFAULT '',                                  -- explicit keys only
   cause_id TEXT NOT NULL DEFAULT '', listener_id TEXT NOT NULL DEFAULT '', ordinal INTEGER NOT NULL DEFAULT -1,   -- default keys only
   wake_id TEXT NOT NULL, payload_hash TEXT NOT NULL,
-  state TEXT NOT NULL,                                                    -- accepted | held | delivered | finished | released
-  accepted_at_ms INTEGER NOT NULL,
+  accepted_at_ms INTEGER NOT NULL,                                        -- live while now_ms < accepted_at_ms + 24 h
+  released INTEGER NOT NULL DEFAULT 0,                                    -- 1: released; the key no longer holds a wake
   PRIMARY KEY (waker, target, key_kind, explicit_key, cause_id, listener_id, ordinal));
-CREATE INDEX wake_keys_wake ON wake_keys(wake_id);
 CREATE INDEX wake_keys_age ON wake_keys(accepted_at_ms);
+CREATE TABLE wake_journal (                                               -- one row per accepted wake, keyed or keyless
+  wake_id TEXT PRIMARY KEY,
+  waker TEXT, target TEXT,                                                -- the key's scope; NULL for a keyless wake
+  key_kind TEXT, explicit_key TEXT, cause_id TEXT, listener_id TEXT, ordinal INTEGER,   -- the key as in wake_keys; NULL when keyless
+  state TEXT NOT NULL,                                                    -- accepted | held | delivered | final
+  final_kind TEXT,                                                        -- WakeFinal kind (snake case) once state is final; NULL before
+  ever_delivered INTEGER NOT NULL DEFAULT 0,                              -- set by the first move to delivered; never cleared
+  accepted_at_ms INTEGER NOT NULL);
+CREATE INDEX wake_journal_open ON wake_journal(state) WHERE state <> 'final';
+CREATE INDEX wake_journal_age ON wake_journal(accepted_at_ms);
 
 -- §13.7: rolling hour windows, weighted (count windows use weight 1, byte budgets the byte count)
 CREATE TABLE window_events (bucket TEXT NOT NULL, at_ms INTEGER NOT NULL, weight INTEGER NOT NULL);
@@ -153,7 +162,8 @@ CREATE TABLE inbox (
   content BLOB NOT NULL,                                                  -- sealed: title, body, actions, data
   trace_json TEXT NOT NULL,                                               -- the notification node's TraceContext (metadata only)
   posted_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL,
-  state TEXT NOT NULL,                                                    -- shown | acted | dismissed | failed-action | outcome-unknown
+  state TEXT NOT NULL,                                                    -- shown | acted | dismissed | stale | failed-action | outcome-unknown
+                                                                          -- (stale: a delivery check failed at activation, 07c)
   failure BLOB);                                                          -- sealed: the recipient's error text (≤ 1 KiB) for failed-action
 CREATE INDEX inbox_posted ON inbox(posted_at_ms);
 CREATE TABLE action_records (
@@ -182,10 +192,12 @@ CREATE INDEX pending_actions_notifier ON pending_actions(notifier);
 CREATE TABLE action_executions (                                          -- stable execution ID per activation (§10.4); reruns reuse it
   execution_id TEXT PRIMARY KEY, notification_id TEXT NOT NULL, action_id TEXT NOT NULL,
   grantee TEXT NOT NULL, listener_id TEXT NOT NULL, code_hash TEXT NOT NULL,   -- with execution_id, the identity of default keys
-  runs INTEGER NOT NULL,                                                  -- 1 for the first run
-  state TEXT NOT NULL,                                                    -- running | succeeded | failed | unknown
-  handler_outcome TEXT, code TEXT,                                        -- outcome kind and error code of the last run; never error text
-  started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER);
+  runs INTEGER NOT NULL,                                                  -- 0 while pending; 1 for the first run
+  state TEXT NOT NULL,                                                    -- pending | running | succeeded | failed | unknown
+  handler_outcome TEXT, code TEXT,                                        -- OutcomeKind (Appendix E string) and the classified error code
+                                                                          -- of the last run (07c, from on_action_ended); never error text
+  handler_ended_at_ms INTEGER,                                            -- the last run's handler ended (record_action_handler_end); NULL while it runs
+  started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER);                   -- started_at_ms: activation, then the start of the last run
 CREATE INDEX action_executions_notification ON action_executions(notification_id);
 CREATE TABLE action_wakes (                                               -- per-wake intent, recorded before the wakeId reaches the handler
   execution_id TEXT NOT NULL,
@@ -194,7 +206,8 @@ CREATE TABLE action_wakes (                                               -- per
   target TEXT NOT NULL,                                                   -- "<participant>/<entry>"
   payload BLOB NOT NULL,                                                  -- sealed: kept for an exact retry of this wake
   wake_id TEXT NOT NULL, run INTEGER NOT NULL,                            -- the run that last recorded it
-  delivered INTEGER NOT NULL DEFAULT 0,                                   -- handed to a connection at least once
+  delivered INTEGER NOT NULL,                                             -- handed to a connection at least once; set at insert from the
+                                                                          -- acceptance's delivered_now, later by mark_action_wake_delivered
   final TEXT,                                                             -- WakeFinal kind (snake case) once final; NULL while open
   error_text BLOB,                                                        -- sealed: the recipient's ack error (≤ 1 KiB, sanitized)
   PRIMARY KEY (execution_id, ordinal));
@@ -214,10 +227,10 @@ CREATE INDEX outcomes_by ON outcomes(grantee, listener_id, at_ms);
 CREATE TABLE outcome_counters (                                           -- never capped
   grantee TEXT NOT NULL, listener_id TEXT NOT NULL, outcome TEXT NOT NULL,
   total INTEGER NOT NULL, since_approval INTEGER NOT NULL, PRIMARY KEY (grantee, listener_id, outcome));
-CREATE TABLE outcome_hours (                                              -- hourly buckets for last24h
+CREATE TABLE outcome_minutes (                                            -- per-minute buckets for last24h (gap #38); pruned after 24 h
   grantee TEXT NOT NULL, listener_id TEXT NOT NULL, outcome TEXT NOT NULL,
-  hour INTEGER NOT NULL,                                                  -- at_ms / 3_600_000
-  count INTEGER NOT NULL, PRIMARY KEY (grantee, listener_id, outcome, hour));
+  minute INTEGER NOT NULL,                                                -- at_ms / 60_000; the bucket starts at minute * 60_000
+  count INTEGER NOT NULL, PRIMARY KEY (grantee, listener_id, outcome, minute));
 
 -- §12.2, §12.4, §13.7: trace log and audit log
 CREATE TABLE trace_log (
@@ -242,11 +255,12 @@ CREATE TABLE audit_refusals (                                             -- §1
 
 ## Review focus
 
-1. **An older delivery's release after its key was replaced.** `release_wake_key` and `set_wake_state` act only when the row's `wake_id` matches; otherwise they change nothing and return `false`. Test: `old_release_after_replacement_leaves_new_row` (Task 7).
-2. **Restart without shutdown.** `reconcile_wake_keys_at_start` and `reconcile_actions_at_start` work on a disk-backed store that was dropped and reopened with no other call in between. Tests: `reconcile_wake_keys_after_reopen_without_shutdown`, `reconcile_actions_after_reopen_without_shutdown`.
-3. **A same-version change that keeps the schema hash** (a widened view, a policy or `doc` change) is a `Conflict` for topics; an entry may append a narrowing but nothing else. Tests in Task 3.
-4. **A bundle shared by two retained versions** survives the upgrade of one of them. Test: `shared_bundle_kept_until_last_reference`.
-5. **Counts that outlive the capped recent list.** `refusedDownstream.last24h` and `sinceApproval` come from counters, never from the 50-row list. Test: `outcome_counts_outlive_recent_cap`.
+1. **A wake whose key row was replaced.** `release_wake_key` acts only when the key row still names the `wake_id`; otherwise it changes nothing and returns `false`. The old wake's own delivery and final outcome still go to its `wake_journal` row. Tests: `old_release_after_replacement_leaves_new_row`, `replaced_key_old_wake_delivered_and_finaled`, `replaced_key_then_crash_reconciles_both_wakes` (Task 7).
+2. **Restart without shutdown.** `reconcile_wakes_at_start` and `reconcile_actions_at_start` work on a disk-backed store that was dropped and reopened with no other call in between, and the first finals every open journal row once, keyless ones included. Tests: `reconcile_wakes_after_reopen_without_shutdown`, `keyless_wake_reconciled`, `reconcile_actions_after_reopen_without_shutdown`.
+3. **The 24 h key boundary.** `wake_key` and `prune_wake_keys` agree that a key accepted exactly 24 h ago is expired. Test: `key_expiry_boundary_agrees_with_prune`.
+4. **A same-version change that keeps the schema hash** (a widened view, a policy or `doc` change) is a `Conflict` for topics; an entry may append a narrowing but nothing else. Tests in Task 3.
+5. **A bundle shared by two retained versions** survives the upgrade of one of them. Test: `shared_bundle_kept_until_last_reference`.
+6. **Counts that outlive the capped recent list.** `refusedDownstream.last24h` and `sinceApproval` come from counters and per-minute buckets, never from the 50-row list; `last24h` is off by less than one minute. Tests: `outcome_counts_outlive_recent_cap`, `last24h_trailing_boundary`.
 
 ---
 
@@ -495,43 +509,68 @@ Values arrive already canonicalized by the router, so CAS compares canonical tex
 - [ ] **Step 1: tests:** `quota_counts_key_plus_value_bytes` (quota 20: key `"ab"`, value `"\"0123456789abcdef\""` (18 bytes) → Written, total 20; another 1-byte key with value `1` → QuotaExceeded), `overwrite_recounts_size` (replacing a value with a shorter one frees bytes), `cas_absent_creates_only_if_missing`, `cas_mismatch_returns_none`, `list_byte_order_with_prefix_and_cursor` (keys `"a"`, `"B"`, `"é"`, `"aa"` → `["B", "a", "aa", "é"]`; `after = "a"` gives `["aa", "é"]`), `values_are_sealed`.
 - [ ] **Steps 2–5**, commit `04: KV`.
 
-### Task 7: wake keys
+### Task 7: wake keys and the wake journal
 
-00's contract "Wake keys" is normative; this task is its storage half. 09 calls these methods from inside the actor (`RouterCtx.tx`).
+00's contract "Wake keys and the wake journal" is normative; this task is its storage half. 09 calls these methods from inside the actor (`RouterCtx.tx`). Two tables, kept apart: `wake_keys` says which wake holds a key now; `wake_journal` has one row per accepted wake, keyed or keyless, and every state change names the `wake_id` and goes there. So a wake whose key row was replaced (a default key with a new payload) still records its own delivery and final outcome.
 
 **Files:** `src/wake_keys.rs`, `tests/wake_keys.rs`.
 
 **Interfaces (produces):**
 ```rust
+pub const DAY_MS: i64 = 86_400_000;                                          // the key lifetime (§10.2)
+pub enum WakeFinalKind { Acked, AckedError, AckTimeout, HoldExpired, ContractChanged, Revoked, ConnectionLost, LostInRestart, NotRunning }
+    // 00's WakeFinal without its data; as_str(): snake case ("acked", "acked_error", …, "lost_in_restart"), the stored form
 pub struct WakeScope { pub waker: String, pub target: String }              // (waker grantee string, "<participant>/<entry>")
 pub enum KeyName { Explicit(String), Default { cause_id: String, listener_id: String, ordinal: u32 } }   // separate columns: no explicit key is reserved
-pub enum WakeKeyState { Accepted, Held, Delivered, Finished, Released }
-    // Finished: the wake's final outcome is recorded and the key is kept (acked, ack timeout, or delivered before a restart)
-pub struct WakeKeyRow { pub scope: WakeScope, pub key: KeyName, pub wake_id: String, pub payload_hash: Hash, pub state: WakeKeyState, pub accepted_at_ms: i64 }
-// WriteTx
+pub struct WakeKeyRow { pub scope: WakeScope, pub key: KeyName, pub wake_id: String, pub payload_hash: Hash, pub accepted_at_ms: i64 }
+pub enum JournalState { Accepted, Held, Delivered, Final(WakeFinalKind) }
+pub struct JournalRow { pub wake_id: String, pub scope_key: Option<(WakeScope, KeyName)> /* None: keyless */, pub state: JournalState,
+    pub ever_delivered: bool, pub accepted_at_ms: i64 }
+// WriteTx: keys
 fn put_wake_key(&mut self, scope: &WakeScope, key: &KeyName, wake_id: &str, payload_hash: &Hash, now_ms: i64) -> Result<(), StoreError>;
-    // inserts with state Accepted, replacing any row of the same (scope, key): the router has already decided it may (09's check_key)
-fn set_wake_state(&mut self, scope: &WakeScope, key: &KeyName, wake_id: &str, state: WakeKeyState) -> Result<bool, StoreError>;
-    // false and no change unless the row's wake_id matches
+    // inserts (released 0, accepted_at_ms = now_ms), replacing any row of the same (scope, key), released or not:
+    // the router has already decided it may (09)
 fn release_wake_key(&mut self, scope: &WakeScope, key: &KeyName, wake_id: &str) -> Result<bool, StoreError>;
-    // state Released; false and no change unless the row's wake_id matches
-fn reconcile_wake_keys_at_start(&mut self) -> Result<Vec<(String /* wake_id */, WakeKeyState /* previous */)>, StoreError>;
-    // Accepted and Held rows become Released (never delivered: 09 finals them as LostInRestart); Delivered rows become Finished,
-    // key kept (the wake may have arrived, §10.2: outcome unknown). Returns every row it changed with its state before the change.
-    // Finished and Released rows are untouched. Needs no earlier shutdown call.
-fn prune_wake_keys(&mut self, before_ms: i64) -> Result<u32, StoreError>;   // accepted_at_ms <= before_ms (24 h, 07a's Tick)
+    // sets released; false and no change unless the row exists, is unreleased and still names wake_id
+fn prune_wake_keys(&mut self, before_ms: i64) -> Result<u32, StoreError>;
+    // deletes rows with accepted_at_ms <= before_ms, released or not. 09 calls it with now_ms - DAY_MS, so a row exactly
+    // 24 h old is deleted, the same rule wake_key applies
+// WriteTx: journal
+fn journal_accept(&mut self, wake_id: &str, scope_key: Option<(&WakeScope, &KeyName)>, state: JournalState, now_ms: i64) -> Result<(), StoreError>;
+    // inserts the wake's row; state Accepted, Held or Delivered (Delivered sets ever_delivered). Final, or a wake_id already
+    // in the journal: Conflict
+fn journal_set(&mut self, wake_id: &str, state: JournalState) -> Result<bool, StoreError>;
+    // moves an open row to Accepted, Held or Delivered (Delivered sets ever_delivered; nothing clears it). false and no change
+    // if the row is absent or final. Final: Conflict (finals go through journal_final)
+fn journal_final(&mut self, wake_id: &str, kind: WakeFinalKind, ever_delivered: bool) -> Result<bool, StoreError>;
+    // state Final(kind); ever_delivered becomes the stored flag OR the argument. false and no change if the row is absent or
+    // already final, so each wake is finaled once. Never touches wake_keys: 09 releases the key itself when its policy says so
+fn reconcile_wakes_at_start(&mut self) -> Result<Vec<JournalRow /* before the change */>, StoreError>;
+    // every open row (Accepted, Held, Delivered), keyless ones included, becomes Final(LostInRestart). For a row that was
+    // never delivered (ever_delivered false), its key is released if the key row still names this wake_id; a delivered one keeps
+    // its key (the wake may have arrived, §10.2). Returns the changed rows as they were. Final rows are untouched.
+    // Needs no earlier shutdown call. 09 reports each returned row once through on_wake_final
+fn prune_journal(&mut self, before_ms: i64) -> Result<u32, StoreError>;
+    // deletes final rows with accepted_at_ms <= before_ms; open rows stay until they are finaled
 // ReadTx
-fn wake_key(&self, scope: &WakeScope, key: &KeyName) -> Result<Option<WakeKeyRow>, StoreError>;   // any state and age; 09 applies the 24 h rule
+fn wake_key(&self, scope: &WakeScope, key: &KeyName, now_ms: i64) -> Result<Option<WakeKeyRow>, StoreError>;
+    // the live row: unreleased and now_ms < accepted_at_ms + DAY_MS; otherwise None
+fn journal_row(&self, wake_id: &str) -> Result<Option<JournalRow>, StoreError>;
 ```
-- [ ] **Step 1: tests** (each on `open_in_memory` unless named otherwise):
+`WakeFinalKind` lives in `bkbus-store` (00 names it in `journal_final`), so the store needs no `bkbus-core` type; 09 maps `WakeFinal` to it. It is stored as its snake-case `as_str()`, the same strings `finish_action_wake` writes to `action_wakes.final`; the error text of `AckedError` is not journaled (07c keeps it in `action_wakes`).
+
+- [ ] **Step 1: tests** (each on `open_in_memory` unless named otherwise; `t` is any fixed time):
   - `explicit_and_default_keys_never_collide` (in one scope, `Explicit("~e1/l/0")` and `Default { "e1", "l", 0 }` are two rows with their own wake IDs; an explicit key starting with `~` is ordinary);
   - `scope_is_waker_and_target` (the same key under another waker or another target is absent);
-  - `old_release_after_replacement_leaves_new_row` (put `k` → w1; put `k` again → w2, as a default key with a new payload does; `release_wake_key(k, "w1")` → `false`, the row is w2 and `Accepted`; `set_wake_state(k, "w1", Delivered)` → `false`; `release_wake_key(k, "w2")` → `true`, state `Released`);
-  - `finished_keeps_key` (Accepted → Delivered → `Finished`: `wake_key` still returns the row with w1, so a repeat with the same key finds it);
-  - `states_persist_in_order` (Accepted → Held → Delivered, each read back);
-  - `reconcile_wake_keys_after_reopen_without_shutdown` (on `disk_store(tempdir)`: five keys in `Accepted` (w1), `Held` (w2), `Delivered` (w3), `Finished` (w4) and `Released` (w5); drop the `Store` with no other call; `Store::open` the same path; `reconcile_wake_keys_at_start()` returns exactly `[(w1, Accepted), (w2, Held), (w3, Delivered)]` in any order; w1 and w2 are now `Released`, w3 is `Finished`, w4 and w5 unchanged; a second call returns nothing);
-  - `prune_after_24h` (keys accepted at t (`Finished`) and at t + 1 h (`Delivered`): `prune_wake_keys(t)` returns 1 and removes only the first, whatever its state).
-- [ ] **Steps 2–5**, commit `04: wake keys`.
+  - `old_release_after_replacement_leaves_new_row` (put `k` → w1; put `k` again → w2, as a default key with a new payload does; `release_wake_key(k, "w1")` → `false`, `wake_key` returns w2; `release_wake_key(k, "w2")` → `true`, `wake_key` → `None`; a second `release_wake_key(k, "w2")` → `false`; `put_wake_key(k, "w3")` over the released row → `wake_key` returns w3);
+  - `replaced_key_old_wake_delivered_and_finaled` (put `k` → w1 and `journal_accept(w1, Some(k), Held)`; put `k` → w2 and `journal_accept(w2, Some(k), Accepted)`; `journal_set(w1, Delivered)` → `true`; `journal_final(w1, Acked, false)` → `true`; `journal_row(w1)` is `Final(Acked)` with `ever_delivered` true; `wake_key(k)` still returns w2 and `journal_row(w2)` is still `Accepted`; a second `journal_final(w1, AckTimeout, true)` → `false`, `journal_set(w1, Held)` → `false`, both leave the row unchanged);
+  - `journal_refuses_duplicates_and_final_states` (`journal_accept` of an existing wake ID → Conflict; `journal_accept(.., Final(Acked), ..)` → Conflict; `journal_set(w, Final(Acked))` → Conflict; `journal_set` and `journal_final` on an unknown ID → `false`);
+  - `reconcile_wakes_after_reopen_without_shutdown` (on `disk_store(tempdir)`: keyed wakes w1 `Accepted`, w2 `Held`, w3 `Delivered`, w4 finaled `acked`, w6 moved `Delivered` then `Held` (re-offer pending), each with its own key; keyless w5 `Held`; drop the `Store` with no other call; `Store::open` the same path; `reconcile_wakes_at_start()` returns exactly w1 (`Accepted`), w2 (`Held`), w3 (`Delivered`), w5 (`Held`, `scope_key` `None`) and w6 (`Held`, `ever_delivered` true), in any order; all five are now `Final(LostInRestart)`; the keys of w1 and w2 are released (`wake_key` → `None`), those of w3 and w6 are kept; w4 and its key are unchanged; a second call returns nothing);
+  - `replaced_key_then_crash_reconciles_both_wakes` (on `disk_store(tempdir)`: put `k` → w1, journal `Held`; put `k` → w2, journal `Accepted`, then `journal_set(w2, Delivered)`; drop and reopen; `reconcile_wakes_at_start()` returns w1 (`Held`) and w2 (`Delivered`); both are `Final(LostInRestart)`; `wake_key(k)` still returns w2, unreleased: w1's release named w1, and w2 was delivered);
+  - `keyless_wake_reconciled` (on `disk_store(tempdir)`: `journal_accept(w, None, Accepted)`; drop and reopen; `reconcile_wakes_at_start()` returns one row with `scope_key` `None` and state `Accepted`; `journal_row(w)` is `Final(LostInRestart)`, `ever_delivered` false; no `wake_keys` row exists or is created);
+  - `key_expiry_boundary_agrees_with_prune` (put `k` at `t`; `wake_key(k, t + DAY_MS - 1)` is `Some`, `wake_key(k, t + DAY_MS)` is `None`; at that same `now = t + DAY_MS`, `prune_wake_keys(now - DAY_MS)` returns 1 and the row is gone; a second key put at `t + 1` survives that prune and is still live at `now`);
+  - `prune_journal_keeps_open_rows` (w1 finaled and w2 `Held`, both accepted at `t`; `prune_journal(t)` returns 1: w1 is gone, w2 stays; `prune_journal(t - 1)` deletes nothing).
+- [ ] **Steps 2–5**, commit `04: wake keys and the wake journal`.
 
 ### Task 8: inbox, action records, pending actions, executions
 
@@ -542,7 +581,7 @@ fn wake_key(&self, scope: &WakeScope, key: &KeyName) -> Result<Option<WakeKeyRow
 **Interfaces (produces):**
 ```rust
 pub enum Poster { Hosted { listener_id: String, code_hash: Hash }, Component { component_key: Vec<u8> } }   // the notifier is its own field
-pub enum InboxState { Shown, Acted, Dismissed, FailedAction, OutcomeUnknown }
+pub enum InboxState { Shown, Acted, Dismissed, Stale, FailedAction, OutcomeUnknown }   // Stale: a delivery check failed at activation (07c)
 pub struct InboxRow { pub notification_id: String, pub notifier: String, pub content: Value /* {title, body?, actions, data?} */,
     pub trace: Value, pub posted_at_ms: i64, pub expires_at_ms: i64, pub state: InboxState, pub failure: Option<String> }
 pub struct ActionRecordRow { pub notification_id: String, pub notifier: String, pub poster: Poster,
@@ -551,11 +590,12 @@ pub enum PendingState { Waiting, Delivered, Running, Done, Failed, Unknown }
     // component: Waiting (no current attempt) or Delivered (attempt_id and conn_id set); hosted: Waiting, Running, then Done, Failed or Unknown
 pub struct PendingActionRow { pub notification_id: String, pub action_id: String, pub notifier: String, pub trace_node_id: String, pub trace: Value,
     pub poster: Poster, pub data: Option<Value>, pub state: PendingState, pub attempt_id: Option<String>, pub conn_id: Option<u64>, pub attempts: u32,
-    pub execution_id: Option<String>, pub created_at_ms: i64, pub expires_at_ms: i64 }
-pub enum ExecutionState { Running, Succeeded, Failed, Unknown }
+    pub execution_id: Option<String>, pub created_at_ms: i64, pub expires_at_ms: i64, pub updated_at_ms: i64 }
+pub enum ExecutionState { Pending, Running, Succeeded, Failed, Unknown }
+    // Pending: created at activation, not yet running (runs 0); Running: a run started; the other three end a run
 pub struct ActionExecutionRow { pub execution_id: String, pub notification_id: String, pub action_id: String, pub grantee: String,
     pub listener_id: String, pub code_hash: Hash, pub runs: u32, pub state: ExecutionState, pub handler_outcome: Option<OutcomeKind>,
-    pub code: Option<String>, pub started_at_ms: i64, pub ended_at_ms: Option<i64> }
+    pub code: Option<String>, pub handler_ended_at_ms: Option<i64>, pub started_at_ms: i64, pub ended_at_ms: Option<i64> }
 pub struct ActionWakeRow { pub execution_id: String, pub ordinal: u32, pub key: KeyName, pub target: String, pub payload: Value,
     pub wake_id: String, pub run: u32, pub delivered: bool, pub final_kind: Option<String>, pub error_text: Option<String> }
 pub struct ActionReconcile { pub resume: Vec<PendingActionRow>, pub unknown: Vec<PendingActionRow> }
@@ -567,20 +607,34 @@ fn consume_action_record(&mut self, id: &str, action_id: &str, now_ms: i64) -> R
 // WriteTx: pending actions (one per notification)
 fn put_pending_action(&mut self, p: &PendingActionRow, at_ms: i64) -> Result<(), StoreError>;    // same transaction as consume_action_record (§10.4)
 fn mark_action_delivered(&mut self, id: &str, attempt_id: &str, conn_id: u64, at_ms: i64) -> Result<(), StoreError>;
-    // component, from Waiting: state Delivered with attempt_id and conn_id, attempts + 1; Conflict from any other state
+    // component, from Waiting: state Delivered with attempt_id and conn_id, attempts + 1, updated_at_ms = at_ms; Conflict from any other state
 fn ack_pending_action(&mut self, id: &str, attempt_id: &str, conn_id: u64, at_ms: i64) -> Result<bool, StoreError>;
-    // true only when both attempt_id and conn_id match the current delivery: state Done; otherwise false and no change
+    // true only when the row is Delivered and both attempt_id and conn_id match the current delivery: state Done, updated_at_ms = at_ms;
+    // otherwise false and no change. The 5 s deadline and record expiry are checked by 07c in the ack turn, before this call
 fn withdraw_action_delivery(&mut self, id: &str, attempt_id: &str, at_ms: i64) -> Result<bool, StoreError>;
     // 5 s timeout or lost connection: back to Waiting (attempt and conn cleared) if attempt_id matches; false otherwise
 fn set_pending_action_state(&mut self, id: &str, state: PendingState, execution_id: Option<&str>, at_ms: i64) -> Result<(), StoreError>;
 fn delete_pending_action(&mut self, id: &str) -> Result<(), StoreError>;
 // WriteTx: executions (hosted actions)
-fn start_action_execution(&mut self, e: &ActionExecutionRow) -> Result<u32, StoreError>;
-    // first run: inserts with runs 1; an owner rerun with the same execution_id increments runs and sets Running; returns runs
-fn record_action_wake(&mut self, w: &ActionWakeRow) -> Result<(), StoreError>;     // before the wakeId reaches the handler; replaces (execution_id, ordinal)
-fn mark_action_wake_delivered(&mut self, wake_id: &str) -> Result<bool, StoreError>;
-fn finish_action_wake(&mut self, wake_id: &str, final_kind: &str, error_text: Option<&str>) -> Result<bool, StoreError>;
+fn start_action_execution(&mut self, e: &ActionExecutionRow) -> Result<(), StoreError>;
+    // at activation, in the turn that consumes the record: inserts the row with state Pending, runs 0, no outcome; Conflict if the ID exists
+fn run_action_execution(&mut self, execution_id: &str, at_ms: i64) -> Result<u32, StoreError>;
+    // a run starts: from Pending (the first run) or from Succeeded, Failed or Unknown (an owner rerun, same execution_id) → Running,
+    // runs + 1, started_at_ms = at_ms, outcome, code, handler_ended_at_ms and ended_at_ms cleared; returns runs. Conflict from Running;
+    // NotFound if absent
+fn record_action_handler_end(&mut self, execution_id: &str, outcome: Option<OutcomeKind>, code: Option<&str>, at_ms: i64) -> Result<(), StoreError>;
+    // the run's handler ended while the execution stays Running (its wakes are not all final yet): sets handler_outcome, code and
+    // handler_ended_at_ms = at_ms. outcome is None for an end that stores no OutcomeKind (00: Expired; code names the class).
+    // Conflict unless Running or if the handler end is already recorded for this run; NotFound if absent
+fn record_action_wake(&mut self, w: &ActionWakeRow) -> Result<(), StoreError>;
+    // before the wakeId reaches the handler; inserts with w.delivered as given (07c passes the acceptance's delivered_now, so a wake
+    // delivered in its acceptance turn is never stored as undelivered); replaces (execution_id, ordinal)
+fn mark_action_wake_delivered(&mut self, wake_id: &str) -> Result<bool, StoreError>;      // false if no row has that wake_id
+fn finish_action_wake(&mut self, wake_id: &str, final_kind: &str, error_text: Option<&str>) -> Result<bool, StoreError>;   // false if absent or final
 fn end_action_execution(&mut self, execution_id: &str, state: ExecutionState, outcome: Option<OutcomeKind>, code: Option<&str>, at_ms: i64) -> Result<(), StoreError>;
+    // state Succeeded, Failed or Unknown (others: Conflict). outcome and code are what on_action_ended carried: 07c maps 00's
+    // EndClass to the stored OutcomeKind and passes the classified error code; never error text. Works whether or not
+    // record_action_handler_end was called for the run
 // WriteTx: discards, expiry, restart
 fn discard_actions_of_notifier(&mut self, notifier: &str) -> Result<Vec<String>, StoreError>;      // revoked notify: records and pending actions
 fn discard_actions_of_component_key(&mut self, key_spki: &[u8]) -> Result<Vec<String>, StoreError>; // retired key (§10.4)
@@ -591,7 +645,8 @@ fn expire_notifications(&mut self, now_ms: i64) -> Result<Vec<String>, StoreErro
     // inbox rows and records past expiry, and the pending actions whose record expired (their action ends, §10.4); returns the notification ids
 fn reconcile_actions_at_start(&mut self) -> Result<ActionReconcile, StoreError>;
     // Delivered → Waiting with attempt_id and conn_id cleared (connections died with the process) and returned in `resume`, with every
-    // other Waiting row; Running → Unknown, its execution Unknown, its inbox row OutcomeUnknown, returned in `unknown`. No shutdown call needed.
+    // other Waiting row (a hosted one keeps its Pending execution); Running → Unknown, its execution Unknown, its inbox row OutcomeUnknown,
+    // returned in `unknown`. No shutdown call needed.
 // ReadTx
 fn inbox(&self, limit: u32) -> Result<Vec<InboxRow>, StoreError>;
 fn inbox_entry(&self, id: &str) -> Result<Option<InboxRow>, StoreError>;
@@ -602,7 +657,7 @@ fn pending_actions_for_key(&self, key_spki: &[u8]) -> Result<Vec<PendingActionRo
 fn action_execution(&self, execution_id: &str) -> Result<Option<(ActionExecutionRow, Vec<ActionWakeRow>)>, StoreError>;
 fn action_wake_by_wake_id(&self, wake_id: &str) -> Result<Option<ActionWakeRow>, StoreError>;
 ```
-This task creates `src/outcomes.rs` holding only `OutcomeKind` (Task 9), because `ActionExecutionRow` uses it; Task 9 adds the rest of that file.
+This task creates `src/outcomes.rs` holding only `OutcomeKind` (Task 9), because `ActionExecutionRow` uses it; Task 9 adds the rest of that file. `OutcomeKind` is the stored Appendix E outcome; the router's classification of an invocation end is `EndClass` in `bkbus-core` (00), which never reaches the store.
 
 - [ ] **Step 1: tests:**
   - `action_record_consumed_once` (two `consume_action_record` calls: first Some, second None);
@@ -611,14 +666,18 @@ This task creates `src/outcomes.rs` holding only `OutcomeKind` (Task 9), because
   - `per_notifier_cap_evicts_oldest` (51 records for one notifier → the first is gone and returned);
   - `inbox_cap_evicts_oldest`;
   - `inbox_content_and_failure_sealed` (`XorSealer` sees `inbox`; raw bytes differ);
-  - `record_keeps_poster_and_context` (a hosted record and a component record read back with their `Poster` and `context` equal; the pending action created from each copies the poster);
-  - `component_delivery_bound_to_attempt_and_connection` (a `Component` pending action, `Waiting`; `mark_action_delivered(id, "a1", 7)` → `Delivered`, attempts 1; a second `mark_action_delivered` → Conflict; `ack_pending_action(id, "a0", 7)` → `false`; `ack_pending_action(id, "a1", 8)` (right attempt, other connection) → `false`, still `Delivered`; `withdraw_action_delivery(id, "a1")` → `Waiting`, attempt and conn cleared; `mark_action_delivered(id, "a2", 8)`, `ack_pending_action(id, "a2", 8)` → `true`, `Done`);
-  - `execution_records_wake_intent` (start an execution; `record_action_wake` ordinal 0 with a default key and a payload, ordinal 1 with an explicit key; mark the first delivered and finish it `acked_error` with text "conflict"; `action_execution` returns both rows with their keys, targets and payloads; `action_wake_by_wake_id` finds each; the payload and error text are sealed);
-  - `rerun_reuses_execution_id` (a second `start_action_execution` with the same ID returns 2; the wakes of run 1 are still there);
+  - `inbox_states_roundtrip` (`set_inbox_state` to each of `Shown`, `Acted`, `Dismissed`, `Stale`, `FailedAction` with a failure text, and `OutcomeUnknown`; `inbox_entry` reads each back, the failure only with `FailedAction`);
+  - `record_keeps_poster_and_context` (a `Poster::Hosted { listener_id, code_hash }` record and a `Poster::Component { component_key }` record read back with their `Poster` and `context` equal; the pending action created from each copies the poster);
+  - `component_delivery_bound_to_attempt_and_connection` (a `Component` pending action, `Waiting`, created at t0; `mark_action_delivered(id, "a1", 7, t1)` → `Delivered`, attempts 1, `updated_at_ms == t1`; a second `mark_action_delivered` → Conflict; `ack_pending_action(id, "a0", 7, t2)` → `false`; `ack_pending_action(id, "a1", 8, t2)` (right attempt, other connection) → `false`, still `Delivered` with `updated_at_ms == t1`; `withdraw_action_delivery(id, "a1", t3)` → `Waiting`, attempt and conn cleared; `ack_pending_action(id, "a1", 7, t3)` on the `Waiting` row → `false`; `mark_action_delivered(id, "a2", 8, t4)`, `ack_pending_action(id, "a2", 8, t5)` → `true`, `Done`, `updated_at_ms == t5`);
+  - `execution_pending_until_run` (`start_action_execution` → `Pending`, runs 0, no outcome; a second `start_action_execution` with the same ID → Conflict; `run_action_execution(id, t1)` → 1, `Running`; again while `Running` → Conflict; `end_action_execution(id, Failed, Some(Error), Some("not-running"), t2)` stores the outcome and code; `end_action_execution(id, Pending, ..)` → Conflict; `run_action_execution` on an unknown ID → NotFound);
+  - `handler_end_recorded_while_running` (start and run an execution; `record_action_handler_end(id, Some(Ok), None, t2)` → state still `Running`, `handler_outcome == Some(Ok)`, `handler_ended_at_ms == Some(t2)`; a second call → Conflict; `end_action_execution(id, Succeeded, Some(Ok), None, t3)` ends it; on a `Pending` execution → Conflict; `run_action_execution` again (a rerun) clears `handler_ended_at_ms`; `record_action_handler_end(id, None, Some("expired"), t4)` stores no outcome and the code);
+  - `execution_records_wake_intent` (start and run an execution; `record_action_wake` ordinal 0 with a default key, a payload and `delivered: false`, ordinal 1 with an explicit key and `delivered: true`; `mark_action_wake_delivered` on the first and `finish_action_wake` with `acked_error` and text "conflict"; a second `finish_action_wake` → `false`; `action_execution` returns both rows with their keys, targets, payloads and `delivered` true; `action_wake_by_wake_id` finds each; the payload and error text are sealed);
+  - `action_wake_delivered_flag_persists` (on `disk_store(tempdir)`: `record_action_wake` w1 with `delivered: true` (delivered in its acceptance turn) and w2 with `delivered: false`, no `mark_action_wake_delivered` call; drop and reopen; `action_wake_by_wake_id` gives w1 `delivered` true and w2 false);
+  - `rerun_reuses_execution_id` (after run 1 ends `Succeeded` with one recorded wake, `run_action_execution` with the same ID returns 2, state `Running`, outcome and code cleared; the wake of run 1 is still there);
   - `retired_key_discards_its_actions` (records and pending actions of key K go, those of key L stay);
   - `old_version_records_discarded_at_activation` (automation `a` has records posted by code hash h1 and h2: `discard_action_records_of_version("a", &h1)` returns and removes only h1's; another automation's records with h1 stay);
   - `revoked_notify_discards_records_and_pending`;
-  - `reconcile_actions_after_reopen_without_shutdown` (on `disk_store(tempdir)`: one `Delivered` component action, one `Waiting` hosted action, one `Running` hosted action with its execution; drop and reopen; `reconcile_actions_at_start` puts the first two in `resume` (the first now `Waiting` with `attempt_id` and `conn_id` `None`), the third in `unknown`, with its execution `Unknown` and its inbox row `OutcomeUnknown`).
+  - `reconcile_actions_after_reopen_without_shutdown` (on `disk_store(tempdir)`: one `Delivered` component action, one `Waiting` hosted action with a `Pending` execution, one `Running` hosted action with its `Running` execution; drop and reopen; `reconcile_actions_at_start` puts the first two in `resume` (the first now `Waiting` with `attempt_id` and `conn_id` `None`; the second's execution still `Pending`), the third in `unknown`, with its execution `Unknown` and its inbox row `OutcomeUnknown`).
 - [ ] **Steps 2–5**, commit `04: inbox, action records, pending actions, executions`.
 
 ### Task 9: rolling windows, breaker, outcomes
@@ -638,27 +697,34 @@ fn window_clock_ms(&self) -> Result<Option<i64>, StoreError>;                   
 fn window_sum(&self, bucket: &str, since_ms: i64) -> Result<u64, StoreError>;                // sum of weights with at_ms > since_ms, future-dated rows included
 fn window_oldest(&self, bucket: &str, since_ms: i64) -> Result<Option<i64>, StoreError>;     // oldest at_ms > since_ms
 fn window_free_at(&self, bucket: &str, since_ms: i64, need: u64) -> Result<Option<i64>, StoreError>;
-    // the at_ms of the event (oldest first, at_ms > since_ms) at which the cumulative weight reaches `need`: once it leaves
-    // the window, `need` units are free. need = 1 gives window_oldest. retryAfterMs = free_at + 3_600_000 - now_ms.
+    // the at_ms of the event (oldest first, at_ms > since_ms, ties in insertion order) at which the cumulative weight reaches
+    // `need`: once that event has left the window, at least `need` units have left it. need = 1 gives window_oldest; None when the
+    // window holds less than `need`. The caller is 07a's RollingWindow (00 "Time"): for each refusing window
+    // need = sum + weight - limit, and retryAfterMs is the latest free_at + 3_600_000 - now_ms over those windows.
 
-pub enum OutcomeKind { Ok, Error, Trap, Timeout, RefusedDownstream }   // Appendix E outcome strings
+pub enum OutcomeKind { Ok, Error, Trap, Timeout, RefusedDownstream }
+    // the stored Appendix E outcome strings. The router classifies an invocation end as bkbus-core's EndClass (00);
+    // 07b and 07c map an EndClass to an OutcomeKind (or record nothing, e.g. Expired) before calling the store
 pub struct OutcomeCounts { pub total: u64, pub last24h: u64, pub since_approval: u64 }
 pub struct BreakerRow { pub grantee: String, pub listener_id: String, pub streak: u32, pub trips: u32, pub cooldown_until_ms: Option<i64>, pub owner_hold: bool }
 // WriteTx
 pub struct OutcomeRow { pub at_ms: i64, pub kind: OutcomeKind, pub code: Option<String>, pub delivery_id: Option<String> }
 fn add_outcome(&mut self, grantee: &str, listener_id: &str, at_ms: i64, kind: OutcomeKind, code: Option<&str>, delivery_id: Option<&str>, keep_last: u32) -> Result<(), StoreError>;
-    // one call updates the recent list (trimmed to keep_last = 50 per listener), outcome_counters (total, since_approval) and outcome_hours.
+    // one call updates the recent list (trimmed to keep_last = 50 per listener), outcome_counters (total, since_approval) and
+    // outcome_minutes (+1 on minute at_ms / 60_000).
     // delivery_id: the dispatch delivery ID (07b) or the action execution ID (07c). The refused_downstream counts are the
     // RefusedDownstream kind's counters: outcome_counts(.., RefusedDownstream, ..)
 fn reset_outcomes_since_approval(&mut self, grantee: &str) -> Result<(), StoreError>;          // 07a calls it when a new automation version is approved
-fn prune_outcome_hours(&mut self, before_ms: i64) -> Result<u32, StoreError>;
+fn prune_outcome_minutes(&mut self, before_ms: i64) -> Result<u32, StoreError>;
+    // deletes buckets whose minute start (minute * 60_000) <= before_ms; called with now_ms - 86_400_000, the same rule last24h uses
 fn put_breaker(&mut self, b: &BreakerRow) -> Result<(), StoreError>;
 fn delete_breaker(&mut self, grantee: &str, listener_id: &str) -> Result<(), StoreError>;
 // ReadTx
 fn recent_outcomes(&self, grantee: &str, listener_id: Option<&str>, limit: u32) -> Result<Vec<OutcomeRow>, StoreError>; // newest first
 fn outcome_counts(&self, grantee: &str, listener_id: Option<&str>, kind: OutcomeKind, now_ms: i64) -> Result<OutcomeCounts, StoreError>;
-    // listener_id None sums the grantee's listeners (Appendix E is per automation). last24h = the buckets with
-    // hour > now_ms / 3_600_000 - 24: the current partial hour and the 23 before it (hour granularity, new gap row)
+    // listener_id None sums the grantee's listeners (Appendix E is per automation). last24h = the sum of the minute buckets whose
+    // start (minute * 60_000) is > now_ms - 86_400_000: the outcomes of the trailing 24 h, minus at most the first minute's
+    // (error under one minute, gap #38)
 fn breaker(&self, grantee: &str, listener_id: &str) -> Result<Option<BreakerRow>, StoreError>;
 fn breakers(&self) -> Result<Vec<BreakerRow>, StoreError>;                                     // loaded at start
 ```
@@ -669,9 +735,11 @@ The breaker row has no "last act" field. Whether a failed invocation is refused 
   - `window_sum_is_rolling` (weight-1 events at 0, 10 min and 59 min; at now = 60 min + 1 ms, `window_sum(b, now - 3_600_000)` → 2);
   - `window_weights_are_summed` (register-bytes bucket: 40 MiB at t0 and 20 MiB at t0 + 1 min → sum 60 MiB; `window_free_at(b, since, 16 MiB)` is t0, so a 20 MiB charge must wait until t0 + 60 min);
   - `window_free_at_counts_cumulatively` (weights 5, 5, 5 at t1 < t2 < t3: need 6 → t2, need 15 → t3, need 16 → `None`);
+  - `window_free_at_after_narrowed_cap` (20 weight-1 events at t0 + i min, i = 0..19; now = t0 + 20 min; the cap was narrowed to 10, so one more needs `need = 20 + 1 - 10 = 11`: `window_free_at(b, now - 3_600_000, 11) == Some(t0 + 10 min)`, the 11th oldest, while `window_oldest` is t0; at now' = t0 + 70 min, `window_sum(b, now' - 3_600_000)` is 9, so 9 + 1 ≤ 10 admits; at now' - 1 ms the sum is still 10);
   - `window_charge_survives_failed_later_write` (`write` 1 adds 1 000 and commits; `write` 2 adds 5 000 then returns `Err`; the sum is 1 000: a charge made before decoding stays even when a later step fails, 00 "Actor work boundary");
   - `backward_clock_jump_keeps_events_counted` (events at t0 + 30 min; query with now = t0, so since = t0 − 60 min: the future-dated events are counted and `window_prune(t0 - 3_600_000)` keeps them);
-  - `outcome_counts_outlive_recent_cap` (60 `RefusedDownstream` outcomes for one listener, one every 30 min from t0, plus 5 `Ok`; at now = t0 + 30 h: `recent_outcomes(.., 100)` has 50 rows; `total == 60`; `last24h` equals the number of those 60 whose hour bucket is within the last 24 buckets, computed in the test from the same formula; `since_approval == 60`; after `reset_outcomes_since_approval`, `since_approval == 0` and `total == 60`; `Ok` counts are separate);
+  - `outcome_counts_outlive_recent_cap` (t0 a multiple of 60 000; 60 `RefusedDownstream` outcomes for one listener at t0 + i × 30 min, i = 0..59, plus 5 `Ok`; at now = t0 + 30 h: `recent_outcomes(.., 100)` has 50 rows; `total == 60`; `last24h == 47` (i = 13..59: minute start > t0 + 6 h); `since_approval == 60`; after `reset_outcomes_since_approval`, `since_approval == 0` and `total == 60`; `Ok` counts are separate);
+  - `last24h_trailing_boundary` (t a multiple of 60 000; `RefusedDownstream` outcomes at t, t + 30 s and t + 23 h 59 min, one listener: at now = t + 24 h − 1 ms, `last24h == 3`; at now = t + 24 h, `last24h == 1` (the minute starting at t has left, taking t + 30 s with it: the under-a-minute error); at now = t + 24 h + 1 min, `last24h == 1`; at now = t + 48 h, `last24h == 0`; `prune_outcome_minutes(t)` deletes the bucket of minute t only (returns 1) and `last24h` at t + 24 h is still 1; `total == 3` throughout);
   - `outcome_row_keeps_delivery_id` (an outcome with `delivery_id: Some("d1")` comes back in `recent_outcomes` with it);
   - `outcome_counts_per_automation_sum_listeners` (two listeners of one grantee: `listener_id: None` sums them);
   - `outcomes_keep_no_text` (the `code` column holds only an error code string; the API takes no message);
@@ -693,6 +761,9 @@ pub struct TraceRow { pub at_ms: i64, pub trace_id: String, pub node_id: String,
     pub linked_trace_id: Option<String>, pub record: Value }
 // WriteTx
 fn trace_append(&mut self, row: &TraceRow, caps: &TraceCaps) -> Result<(), StoreError>;
+fn trace_set_token(&mut self, node_id: &str, presenter: &str, status: TokenStatus, stale_parent: Option<(&str /* trace ID */, &str /* node ID */)>)
+    -> Result<bool, StoreError>;   // 07b's log_token_use with Node(id): sets presenter and token_status on that node's row and, for a stale
+                                   // parent, linked_trace_id and record.staleParent {traceId, nodeId}; false if no row has node_id (evicted)
 fn audit_append(&mut self, at_ms: i64, kind: &str, record: &Value) -> Result<(), StoreError>;
 fn audit_count_refusal(&mut self, at_ms: i64, grantee: &str, limit_name: &str) -> Result<(), StoreError>;   // +1 on (grantee, limit, at_ms / 60_000)
 // ReadTx
@@ -707,7 +778,7 @@ Audit kinds are plain strings chosen by their writers; the ones fixed so far: `p
 
 Cap enforcement order on append: first the per-topic cap (delete that topic's oldest entries beyond it), then the per-publisher cap, then the total cap, then age. That way one busy topic or publisher evicts only its own entries first (§12.4). The caller guarantees that `record` holds no payload-like content. The store also rejects (`Corrupt`) any record with a top-level `payload`, `message`, `error`, `title`, `body` or `data` key, as a guard.
 
-- [ ] **Step 1: tests:** `busy_topic_evicts_only_itself` (caps total 10, per-topic 4: 8 entries on topic A and 2 on B → A has 4, B has 2), `per_publisher_cap`, `age_cap`, `trace_rejects_payload_like_keys`, `trace_row_keeps_chain_names_and_presenter` (a row with two `ChainNode`s, `presenter: "com.bearingkind.tasktray"` and `token_status: Forged` reads back equal), `stale_token_links_old_trace` (`token_status: Stale` with `linked_trace_id`; `trace(new)` returns it), `trace_of_node_returns_whole_trace` (three nodes of trace T and one of trace U: `trace_of_node(<T's second node>)` returns T's three in order), `refusals_aggregate_per_minute` (three refusals in one minute and one in the next → two rows with counts 3 and 1), `audit_by_kind_filters` (two `pairing-conflict` entries and one `pairing-approved`: `audit_by_kind("pairing-conflict", 0)` returns the two, oldest first), and in `tests/open.rs` `sealed_columns_only_through_sealer` (Section acceptance).
+- [ ] **Step 1: tests:** `busy_topic_evicts_only_itself` (caps total 10, per-topic 4: 8 entries on topic A and 2 on B → A has 4, B has 2), `per_publisher_cap`, `age_cap`, `trace_rejects_payload_like_keys`, `trace_row_keeps_chain_names_and_presenter` (a row with two `ChainNode`s, `presenter: "com.bearingkind.tasktray"` and `token_status: Forged` reads back equal), `stale_token_links_old_trace` (`token_status: Stale` with `linked_trace_id`; `trace(new)` returns it), `trace_set_token_marks_node` (append a node without token fields; `trace_set_token(node, "com.a", Stale, Some(("T0", "W1")))` → `true`, the row reads back with `presenter`, `token_status: Stale`, `linked_trace_id: "T0"` and `record.staleParent == {traceId: "T0", nodeId: "W1"}`; an unknown node ID → `false`), `trace_of_node_returns_whole_trace` (three nodes of trace T and one of trace U: `trace_of_node(<T's second node>)` returns T's three in order), `refusals_aggregate_per_minute` (three refusals in one minute and one in the next → two rows with counts 3 and 1), `audit_by_kind_filters` (two `pairing-conflict` entries and one `pairing-approved`: `audit_by_kind("pairing-conflict", 0)` returns the two, oldest first), and in `tests/open.rs` `sealed_columns_only_through_sealer` (Section acceptance).
 - [ ] **Steps 2–5**, commit `04: trace and audit logs`.
 
 ---
@@ -730,9 +801,11 @@ cat > "$ART/prompt.md" <<EOF
 Review the diff in $ART/diff, which implements docs/plans/m1-core-slice/04-store.md (read it, and the store
 parts and the "Cross-section contracts" of docs/plans/m1-core-slice/00-architecture.md) against docs/spec.md
 §5.3-5.4, §6.5, §9.4-9.6, §10.1, §10.2, §10.4, §11.2-11.3, §12.2, §12.4 and §13.7. Work read-only. Look for:
-a wake-key or action-delivery update that can change a row belonging to another wake_id or attempt; restart
-reconciliation that depends on a graceful shutdown; a same-version topic or entry change the store accepts;
-a bundle deleted while a retained version still names it; counters derived from the capped recent list;
+a wake-key or action-delivery update that can change a row belonging to another wake_id or attempt; a wake
+whose journal row is lost or finaled twice; wake_key and prune_wake_keys disagreeing at exactly 24 h; restart
+reconciliation that depends on a graceful shutdown or misses a keyless wake; a same-version topic or entry
+change the store accepts; a bundle deleted while a retained version still names it; counters derived from the
+capped recent list; a last24h off by more than one minute; window_free_at wrong for need > 1;
 payload-like content written outside the sealer or into the trace log; SQL that is wrong under NULLs or
 concurrent readers. Report numbered findings with severity, file:line, the problem and the fix.
 EOF

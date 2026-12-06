@@ -1,72 +1,77 @@
 # 07c. Router: notifications, actions and trace tokens
 
-**Goal:** trace tokens (the codec and the one resolve path used by publish, wake and notify), the owner-interruption budget, `notify` with its inbox and action records, action activation with persisted executions, action delivery (hosted actions through 07b's scheduler, API-posted actions to a serving connection of the posting component key), dry-run judging, and the router-level §17.1 integration test.
+**Goal:** the amendment for dry-run judging, trace tokens (the codec, the one resolve path used by publish, wake and notify, and the per-use log), the owner-interruption budget, `notify` with its inbox and action records, action activation with persisted executions, action delivery (hosted actions through 07b's scheduler, API-posted actions to a serving connection of the posting component key), dry-run judging, and the router-level §17.1 integration test.
 
-**Crate:** `crates/bkbus-core` (adds `chacha20poly1305`, `unicode-segmentation`).
+**Crates:** `crates/bkbus-core` (adds `chacha20poly1305`, `unicode-segmentation`); `crates/bkbus-proto` (adds `InboxEntry`, `TraceNodeInfo`, `StaleParent` to `bkbus_proto::owner`; `TokenState` is 07b's, already ungated in `bkbus_proto`).
 
-**Spec passages (read before starting):** §5.3 (display strings, identifier grammar), §10.4 (all of it), §11.5 (step order for notify), §11.6, §12.1–12.4, §13.6 (dry runs), §13.7 (notification and action-record limits), Appendix B.2 (`notify`, `ack`), B.3 (`action`, `cancel`), Appendix E (`DryRunResult`, the paragraph on `would-accept`).
+**Spec passages (read before starting):** §5.3 (display strings, identifier grammar), §10.4 (all of it), §11.5 (step order for notify), §11.6, §12.1–12.4, §13.6 (dry runs), §13.7 (notification and action-record limits), Appendix B.2 (`notify`, `ack`), B.3 (`action`, `cancel`), Appendix E (`DryRunResult`, the paragraph on `would-accept`). Amendment: one, for gap #30, written in Task 0 with the next free number and Sol-reviewed with the unit.
 
-**Prerequisites:** 07b merged. Read `handoff.md`, `00-architecture.md` ("Trace contexts and tokens", "Action delivery" and "Authorization" are normative here), 07a's Interfaces (`RouterCtx`, `RouterPart`, `Effects`, `Sessions`, `StubWakes`, `TestNode`) and 07b's (`TraceState`, `TraceParent`, `TokenOrigin`, `Op::Notify`, `Op::ActionDelivery`, `Dispatch::enqueue_action`, `ActionWork`, `InvocationRecord`). Note the base commit.
+**Prerequisites:** 07b merged. Read `handoff.md`, `00-architecture.md` ("Trace codec", "Router parts and hooks", "Command outcomes", "Owner wire types", and the contracts "Trace contexts and tokens", "Action delivery", "Worker authority" and "Authorization" are normative here), 07a's Interfaces (`RouterCtx`, `RouterPart`, `TurnResult`, `Refusal`, `RefuseExt`, `Effects`, `Sessions`, `StubWakes`, `TestNode`, `FakeStep`) and 07b's (`TraceState`, `Resolved`, `TokenUseResult`, `log_token_use`, `derive_child`, `log_node`, `Op::Notify`, `Op::ActionDelivery`, `Dispatch::enqueue_action`, `ActionWork`, `InvocationRecord`). Note the base commit.
 
 ## Global constraints
 
-- `resolve_token` is the only place a presented token becomes a trace parent. A token never fails an operation; only a forged one adds `traceWarning: "invalid-trace-token"` to the result (§12.2).
+- `resolve_token` is the only place a presented token becomes a trace parent. It is pure: it writes nothing. Every operation that presented a token calls `log_token_use` exactly once in its turn, whether it created a node, was an idempotent repeat or was refused. A token never fails an operation; only a forged one adds `traceWarning: "invalid-trace-token"` to the result (§12.2).
+- Handlers return `TurnResult<T>`. A refusal whose bookkeeping must survive is `Refusal::Keep` (`.keep()?`): token-use records, an authorization denial's trace node, the hop-limit owner notice, a stale action's discard and its owner notice, rate refusals that record nothing. A refusal after the turn changed state it must not keep is `Refusal::Discard`. Storage errors are `Discard` through `From<StoreError>`.
+- `Actions` keeps in-memory state (attempt deadlines, excluded connections, primary holds, queued offers) and changes it only through a per-turn stage: `finish_turn(true)` applies it, `finish_turn(false)` drops it. Nothing done in a rolled-back turn is visible afterwards, and its `Effect::Send`s are dropped with the effects queue.
 - 07c owns delivery of notification actions, hosted and API-posted alike (00 "Action delivery"). 09 has no action path.
-- An action is delivered only after re-checking, at that attempt: record not expired, notifier active and holding `notify` (`ctx.authorize(Op::ActionDelivery)`), and for hosted code the same code hash, for API-posted actions the posting key still paired (§10.4).
-- Every activation persists a stable execution ID, each wake intent and the outcome, so the later rerun command can retry selectively (gap #35).
+- An action is delivered only after re-checking, at that attempt: record not expired, notifier active and holding `notify` (`ctx.authorize(Op::ActionDelivery)`), and for hosted code the same code hash (07b's admission, then `on_action_admit`), for API-posted actions the posting key still paired (§10.4).
+- Every **hosted** activation persists a stable execution ID, each wake intent (with its `delivered` flag from the acceptance) and the outcome with its classified error code, so the later rerun command can retry selectively (gap #35). An API-posted action has no execution: its pending action is its record (00 "Action delivery").
 - Tests reach wakes only through `StubWakes`; live wake delivery and token propagation over the wire are asserted in 09 (wake tokens) and 11 (end to end) (#17).
 
 ## Review focus
 
-1. **Token provenance.** Exact `caused_by`, hops and generation from a real token; forged, stale and unverifiable each recorded with the presenter. Tests in Task 1.
-2. **Action recipient.** Only a connection of the posting key that serves actions receives it; `ack` only from that connection for that attempt. Tests in Task 4.
-3. **Action durability.** Consumption, execution IDs and pending state survive restarts; revocation stops delivery. Tests in Tasks 3 and 4.
-4. **Dry-run honesty.** `judge` applies exactly the listed static checks and the result is a prediction. Tests in Task 5.
+1. **Token provenance.** Exact `caused_by`, hops and generation from a real token; forged (authentication failure under a held key only), stale and unverifiable kept apart; one use record per presenting operation, refused ones included, each with the presenter. Tests in Task 1.
+2. **Action recipient.** Only a connection of the posting key that serves actions receives it; `ack` only from that connection, for that attempt, before its 5 s deadline. Re-offer goes to the next serving connection, never straight back to the failed one. Tests in Task 4.
+3. **Action durability.** Consumption, execution IDs, wake intents and pending state survive restarts; revocation and key retirement stop delivery; an execution ends only when the handler and every wake are done. Tests in Tasks 3 and 4.
+4. **Dry-run honesty.** `judge` applies exactly the listed static checks and the result is a prediction (amendment of Task 0). Tests in Task 5.
 
 ## Module layout (07c's files)
 
 ```
 crates/bkbus-core/src/router/
-  tokens.rs     TokenCodec, TokenDecode, TraceState::issue_token, TraceState::resolve_token, Node::dev_trace
+  tokens.rs     TokenKind, the codec, TraceState::{issue_token, resolve_token (the real body)}, Node::dev_trace
   interrupt.rs  owner-interruption budget (replaces 07a's plain OwnerNotice handler)
-  notify.rs     Session::notify, hosted notify (replaces 07b's notify_hosted stub), inbox, action records, Node::dev_inbox
-  actions.rs    Actions (the RouterPart): activation, executions, hosted and API delivery, ack, re-offer, restart
-  dryrun.rs     judge, RequestSet, Node::compile_draft, Node::dry_run
+  notify.rs     the Notify arm, notify_internal, hosted notify (replaces 07b's notify_hosted stub), inbox, action records, Node::dev_inbox
+  actions.rs    Actions (the RouterPart): activation, executions, hosted and API delivery, ack, re-offer, primary hold, restart
+  dryrun.rs     judge, RequestSet, Node::charge_dry_run, Node::compile_draft, Node::dry_run
+crates/bkbus-proto/src/
+  owner.rs      InboxEntry, TraceNodeInfo, StaleParent (in 07a's dev-approval-gated module)
 ```
 
 ## Interfaces
 
-**Consumed:** 07a's `RouterCtx`, `RouterPart` (07c adds `actions: Actions` to `Router` at `ext(07c)` and routes the `Notify`, `DevActivateAction`, `DevInbox`, `DevTrace` arms), `Sessions` (`conns_of`, `info(conn).component_key`, `serves_actions`), `Effect::{Send, OwnerNotice}`, `StubWakes`, `TestNode`; 07a's `TraceParent` and `TokenOrigin` (data); 07b's `TraceState` (its key and key ID), `derive_child`, `action_context`, `ctx.authorize`, `Dispatch::enqueue_action`, `ActionWork`, `InvocationRecord`, `on_action_ended`, `on_wake_started`.
+**Consumed:** 07a's `RouterCtx`, `TurnResult`, `Refusal`, `RefuseExt`, `RouterPart` (07c adds `actions: Actions` to `Router` at `ext(07c)` and routes the `Notify`, `DevActivateAction`, `DevInbox`, `DevTrace` arms; it implements `on_served`, `on_ack`, `on_conn_closed`, `on_tick`, `on_grants_changed`, `on_key_retired`, `on_automation_activated`, `on_action_admit`, `on_wake_started`, `on_wake_final`, `on_action_ended`, `reconcile_at_start`, `finish_turn`), `Sessions` (`conns_of`, `info(conn).component_key`, `serves_actions`, with the turn's staged serve flags), `Effect::{Send, OwnerNotice}`, `StubWakes`, `TestNode`, `FakeStep`, `Limits`, `RollingWindow`, `TokenBucket`; 07a's `TraceParent` (`Token { origin, presenter }`, `Stale { origin, presenter }`), `TokenOrigin`, `WakeStarted`, `WakeAccepted`, `WakeFinal`, `EndClass`; 07b's `TraceState` (its key and key ID), `Resolved` (with `presenter`), `TokenUseResult`, `log_token_use` (it already writes the token record and the created node's token fields), the `resolve_token` call sites, `derive_child`, `log_node`, `action_context`, `ctx.authorize`, `Dispatch::enqueue_action`, `ActionWork`, `InvocationRecord`. From 04, used as is: `Poster { Hosted { listener_id, code_hash }, Component { component_key } }`, `InboxState` (with `Stale`), `PendingState`, `ExecutionState` (with `Pending`), `OutcomeKind`, and the inbox, action-record, pending-action and execution methods (`ack_pending_action(id, attempt, conn, at_ms)`). From 06: `DryRunRecorder`, `DryRunRequest`, `DryRunReport`.
 
 **Produced:**
 
 ```rust
-// tokens.rs
-pub(crate) enum TokenKind { Wake, Action }                            // 24 h and 1 h TTL (§12.2)
-pub(crate) enum TokenDecode { Valid(TokenOrigin), Expired(TokenOrigin), Forged, Unverifiable }
-pub(crate) struct TokenCodec;                                         // XChaCha20-Poly1305 under TraceState's key
-impl TokenCodec {
-    pub fn issue(&self, origin_node_id: &str, ctx: &TraceContext, ttl_ms: i64, now_ms: i64) -> String;
-    pub fn decode(&self, token: &str, now_ms: i64) -> TokenDecode;
-}
+// bkbus_proto::owner (feature dev-approval), shapes exactly as 00 "Owner wire types": TraceNodeInfo and StaleParent (Task 1), InboxEntry (Task 2).
+// TokenState, Resolved, TokenUseResult and log_token_use are 07b's (Task 1 there); 07c does not redefine them.
+
+// tokens.rs: the rest of 00 "Trace codec"
+pub(crate) enum TokenKind { Wake /* Limits::token_ttl_ms, 24 h */, Action /* Limits::action_token_ttl_ms, 1 h */ }
 impl TraceState {
-    pub fn issue_token(&self, node_id: &str, ctx: &TraceContext, kind: TokenKind, now_ms: i64) -> String;  // 09 for wakes, 07c for actions
-    pub fn resolve_token(&mut self, tx: &mut WriteTx, token: Option<&str>, presenter: &str, now_ms: i64) -> (TraceParent, Option<TraceWarning>);
+    pub fn issue_token(&self, origin_node_id: &str, ctx: &TraceContext, kind: TokenKind, now_ms: i64) -> String;  // 09 for wakes, 07c for actions
+    pub fn resolve_token(&self, token: Option<&str>, presenter: &str, now_ms: i64) -> Resolved;                   // pure; replaces 07b's stub body
 }
+impl Node { #[cfg(feature = "dev-approval")] pub async fn dev_trace(&self, id: &str) -> Vec<TraceNodeInfo>; }
+// private to tokens.rs: the XChaCha20-Poly1305 codec and its decode result; nothing else decodes a token
 
 // interrupt.rs
 pub(crate) fn interrupt_owner(tx: &mut WriteTx, budget: &mut InterruptBudget, cause: &str, text: &str, now_ms: i64);
 
 // notify.rs
-pub(crate) fn notify_internal(ctx: &mut RouterCtx, actions: &mut Actions, notifier: &Grantee, poster: Poster, n: Value, parent: TraceParent)
-    -> Result<NotifyResult, BusError>;
-pub(crate) enum Poster { Hosted { listener_id: String, code_hash: Hash, has_action_handler: bool }, Api { component_key: Vec<u8> } }
+pub(crate) fn notification_content(n: &Value) -> Value;   // step 7 below: title and body cut at a grapheme boundary with "…", then sanitized;
+                                                          // labels sanitized. The one content step: 10a's dry-run recorder calls it too
+pub(crate) fn notify_internal(ctx: &mut RouterCtx, actions: &mut Actions, notifier: &Grantee, poster: Poster,
+    has_action_handler: bool, n: Value, parent: TraceParent) -> TurnResult<NotifyResult>;
+impl Node { #[cfg(feature = "dev-approval")] pub async fn dev_inbox(&self) -> Vec<InboxEntry>; }
 
 // actions.rs
-pub(crate) struct Actions;                                            // implements RouterPart
+pub(crate) struct Actions;                                            // implements RouterPart; staged in-memory state
 impl Node { #[cfg(feature = "dev-approval")] pub async fn dev_activate_action(&self, notification_id: &str, action_id: &str) -> Result<(), BusError>; }
 
-// dryrun.rs (00 names it authz::judge; authz.rs is 07b's file, so it lives here; see the report's requests for 00)
+// dryrun.rs (00 names it router::dryrun::judge)
 pub struct RequestSet { /* request keys the draft is assumed to hold */ }
 impl RequestSet { pub fn from_draft(grantee: &Grantee, draft: &ValidatedAutomation) -> RequestSet; }  // explicit + derived subscription requests
 pub fn judge(snapshot: &NodeSnapshot, caller: &Grantee, op: &ActCall, assume_requested: &RequestSet, draft: &ValidatedAutomation, handlers: &HandlerSet)
@@ -78,69 +83,94 @@ impl Node {
 }
 ```
 
-Token format: `base64url(key_id(8) ‖ nonce(24) ‖ XChaCha20-Poly1305(postcard{ origin_node_id, trace_id, generation, hops, chain: Vec<[u8; 8]>, expires_at_ms }, aad = key_id))`. The bus never issues a token longer than 4 KiB: the hop limit keeps the chain at 16 × 8 bytes.
+Token wire form (00 "Trace contexts and tokens"): unpadded base64url of `key_id(8) ‖ nonce(24) ‖ ciphertext ‖ tag(16)`, the AEAD over `postcard{ origin_node_id, trace_id, generation, hops, chain: Vec<[u8; 8]>, expires_at_ms }` with `aad = key_id`. Flipping a byte of the tag is a forgery. The bus never issues a token longer than 4 KiB: the hop limit keeps the chain at 16 × 8 bytes.
 
 ---
 
-### Task 1: trace tokens, resolve path, owner interruptions, dev_trace
+### Task 0: amendment for dry-run judging (gap #30)
 
-**Files:** `router/tokens.rs`, `router/interrupt.rs`, `router/publish.rs` (replace `resolve_token_stub` with `resolve_token`), `router/mod.rs` (route `OwnerNotice` to `interrupt_owner`; the `DevTrace` arm), test `tests/tokens.rs`.
+**Files:**
+- Create: `docs/amendments/NNNN-dry-run-would-accept.md` (the next free number; follow `docs/amendments/README.md`)
 
-`resolve_token(token, presenter, now)`:
-- `None` → `(Root, None)`.
-- longer than 4 KiB → `Unverifiable` ("ignored", §12.2).
-- not base64url, or shorter than 8 + 24 + 16 bytes, or failing authentication under the key whose ID it names → `Forged`.
-- a key ID the bus does not hold → `Unverifiable` (with no rotation in the slice, any other key ID).
-- authentic and `expires_at_ms ≤ now_ms` → `Expired(origin)` → `TraceParent::Stale(origin)`.
-- authentic and live → `TraceParent::Token(origin)` with `origin.presenter = presenter`.
-- Forged → `(Root, Some(InvalidTraceToken))`; Unverifiable → `(Root, None)`. Each non-valid case writes a trace-log `token` node `{result: "forged" | "unverifiable" | "stale", presenter}` (stale under the old trace ID). A valid one is recorded on the derived node (07b's `log_node` writes the presenter).
+Appendix E says a dry run judges each call "as the real run would … within limits", but `judge` (Task 5) checks no rate windows. The amendment states, for Appendix E's `would-accept` paragraph: `would-accept` means the call passes the static checks of 07c Task 5's table, that is the size limits and §11.5 steps 3–6, 8 and 9, with step 7 replaced by "the draft requests this grant". Rate windows, idempotency and budgets (per-topic rates, `maxPerHour` and shares, node budgets) are not judged, because the draft holds no grant or share yet. The result is a prediction, not a promise. "Within limits" in Appendix E means the size limits only.
 
-Owner interruptions (§12.3): one budget for every bus notice (hop limit, repetition, breaker, refused downstream, load failure, stale action): at most 1 per cause per 10 minutes and 10 per hour; the rest are coalesced into one summary inbox entry whose count is updated. `Effect::OwnerNotice` now runs `interrupt_owner` in its own post-commit transaction.
+- [ ] **Step 1:** write the amendment from gap #30 of `spec-gaps.md` and the paragraph above. Sol reviews it with the unit.
+- [ ] **Step 2: Commit** `07c: amendment for dry-run judging`.
 
-`dev_trace(id)`: a trace ID, or any node ID in it, returns the trace's nodes in order as `TraceNodeInfo { node_id, kind, caused_by, generation, hops, chain names, presenter?, codes }` (gap #32).
+### Task 1: trace tokens, the per-use log, owner interruptions, dev_trace
+
+**Files:** `router/tokens.rs`, `router/trace.rs` (07b's `resolve_token` stub body moves to `tokens.rs`; its call sites in `publish.rs` and the `Wake` arm do not change), `router/interrupt.rs`, `router/mod.rs` (route `OwnerNotice` to `interrupt_owner`; the `DevTrace` arm), `crates/bkbus-proto/src/owner.rs` (`TraceNodeInfo`, `StaleParent`), tests `tests/tokens.rs` (feature `dev-approval`) and `crates/bkbus-proto/tests/owner_trace.rs` (feature `dev-approval`).
+
+`resolve_token(token, presenter, now_ms)` classifies, exactly as 00 "Trace codec":
+- `None` → `Resolved { parent: Root, warning: None, state: None, presenter }`.
+- longer than `Limits::token_max_len` (4 KiB), not unpadded base64url, shorter than 8 + 24 + 16 bytes, or naming a key ID the bus does not hold (with no rotation in the slice, any other key ID) → `Unverifiable`: `Root`, no warning.
+- authentication fails under the key it names, which the bus holds → `Forged`: `Root`, `Some(InvalidTraceToken)`.
+- authentic and `expires_at_ms ≤ now_ms` → `Stale`: `TraceParent::Stale { origin, presenter }`, no warning.
+- authentic and live → `Valid`: `TraceParent::Token { origin, presenter }`.
+
+The presenter is the caller's participant ID, attached here, never decoded. `resolve_token` writes nothing.
+
+**Per-use log (§12.2): 07b's, unchanged.** 07b's `log_token_use` already writes one `token` record per presenting operation (presenter, state, operation, and `result` `{ nodeId }`, `{ repeatOf }` or `{ refused: <code string> }`; under the origin's trace for `Valid` and `Stale`, else the created node's, else its own record ID) and, with `Node(id)`, writes `token`, `presentedBy` and, for `Stale`, `staleParent` onto the created node, whatever the state (00 "Trace codec"). 07b's API `Publish` arm already calls `resolve_token` first and `log_token_use` once on every exit; 09's `Wake` arm does the same. With this task's real `resolve_token`, those records now carry the real states. 07c adds the same calls to the API `Notify` arm (Task 2).
+
+Owner interruptions (§12.3): one budget for every bus notice (hop limit, repetition, breaker, refused downstream, load failure, stale action): at most 1 per cause per 10 minutes (`interruptions_per_cause_ms`) and 10 per hour; the rest are coalesced into one summary inbox entry whose count is updated. `Effect::OwnerNotice` now runs `interrupt_owner` in its own post-commit transaction.
+
+`dev_trace(id)`: a trace ID, or any node or token-record ID in it, returns the trace's nodes and token records in order as `TraceNodeInfo` (00 "Owner wire types": field `id` for every entry; `kind` `token` for use records, with `operation` and `result` (`{ nodeId }`, `{ repeatOf }` or `{ refused: <code> }`) set only on those; `outcome` as the node's record holds it, for a wake node 09's kebab-case `WakeFinal` string, `acked`, `acked-error`, … `not-running`) (gap #32).
 
 - [ ] **Step 1: tests:**
-  - `token_roundtrip` (issue for node `W1` with hops 1 and a chain of one key; decode → the same origin);
-  - `publish_with_token_links_to_origin` (a token issued for a synthetic wake node `W1` (hops 1, generation `g1`); `Session::publish` with it: the event's `caused_by == "W1"`, hops 2, generation `g1`, same `traceId`; its trace-log record names the presenting participant);
+  - `token_roundtrip` (issue for node `W1` with hops 1 and a chain of one key; resolve → `Token { origin, presenter }` with the same origin);
+  - `resolve_is_pure_and_attaches_presenter` (one token resolved for presenters `a` and `b`: each `Resolved` names its own presenter; the store's trace log is unchanged after both calls);
+  - `publish_with_token_links_to_origin` (a token issued for a synthetic wake node `W1` (hops 1, generation `g1`); `Session::publish` with it: the event's `caused_by == "W1"`, hops 2, generation `g1`, same `traceId`; the event node has `presentedBy` = the participant and `token: "valid"`; one token record `{ operation: "publish", token: "valid", presentedBy, result: { nodeId: <event ID> } }` under `W1`'s trace);
   - `action_token_child_has_hops_one` (token for an action node: hops 0, new generation; a publish with it has hops 1 in that generation);
-  - `tampered_token_is_forged` (issue a real token under the test key, flip one ciphertext byte, re-encode: `publish` succeeds, starts a new trace, returns `traceWarning: "invalid-trace-token"`; the trace log has a `token` node `forged` with the presenter);
-  - `truncated_token_is_forged`;
-  - `expired_token_is_stale_parent` (issue with the 24 h TTL; `clock().advance(24 h + 1 ms)`; `publish`: new trace, no warning, the new node links `staleParent` to the old trace and node);
+  - `tampered_ciphertext_is_forged` (issue a real token under the test key, flip one ciphertext byte, re-encode: `publish` succeeds, starts a new trace, returns `traceWarning: "invalid-trace-token"`; the event node has `token: "forged"` and `presentedBy` (written by `log_token_use`); a token record `forged` with `result.nodeId` = the event);
+  - `tag_flip_is_forged` (flip one byte of the 16-byte tag: the same result as above);
+  - `truncated_token_is_unverifiable` (40 bytes after decoding, shorter than 8 + 24 + 16: no warning, new trace, a token record `unverifiable`);
+  - `non_base64url_token_is_unverifiable` (a `+` in the text: no warning, `unverifiable`);
+  - `expired_token_is_stale_parent` (issue with the 24 h TTL; `clock().advance(24 h + 1 ms)`; `publish`: new trace, no warning; the event node has `token: "stale"`, `presentedBy` and `staleParent { traceId, nodeId }` naming the old trace and node; the token record is under the old trace);
   - `action_token_expires_after_1h`;
-  - `unknown_key_id_is_unverifiable` (replace the clear key ID: no warning, new trace, `unverifiable` node);
-  - `oversize_token_ignored` (4 097 bytes → unverifiable, no warning);
-  - `hop_limit_from_token` (a valid token with hops 16 → `publish` refused `HopLimit`, distinct from any token warning);
+  - `unknown_key_id_is_unverifiable` (replace the clear key ID: no warning, new trace, `unverifiable` record);
+  - `oversize_token_is_unverifiable` (4 097 bytes → `unverifiable`, no warning);
+  - `hop_limit_from_token` (a valid token with hops 16 → `publish` refused `HopLimit`, distinct from any token warning; the token record `{ result: { refused: "hop-limit" } }` and the owner notice are both committed);
+  - `refused_publish_keeps_token_record` (a valid token on a publish with the wrong `schemaVersion` → `schema-version-conflict`; the token record with `result: { refused: "schema-version-conflict" }` and the presenter is in the origin's trace);
+  - `refused_forged_use_listed_by_its_own_id` (a forged token on a refused publish: `dev_trace(record ID)` returns exactly that record, `token: "forged"`, with the presenter);
   - `interruptions_coalesce_after_10_per_hour` (12 causes in an hour → 10 entries plus one summary with count 2);
   - `same_cause_once_per_10_min`;
-  - `dev_trace_by_node_id`.
-- [ ] **Steps 2–5:** run (fail), implement, run (pass), commit `07c: trace tokens and owner interruptions`.
+  - `dev_trace_by_node_id` (by a node ID and by a token-record ID: the whole trace, each entry with `id`);
+  - in `bkbus-proto`: `trace_node_info_roundtrip` (`TraceNodeInfo` with `token`, `presentedBy`, `staleParent`, `operation`, `result` serializes camelCase, `TokenState` kebab-case; an unknown field is refused).
+- [ ] **Steps 2–5:** run (fail), implement, run (pass), commit `07c: trace tokens, per-use log and owner interruptions`.
 
 ### Task 2: notify, inbox, action records
 
-**Files:** `router/notify.rs`, `router/invoke.rs` (replace `notify_hosted` with a call to `notify_internal`), `router/mod.rs` (the `Notify` and `DevInbox` arms), test `tests/notify.rs`.
+**Files:** `router/notify.rs`, `router/invoke.rs` (replace `notify_hosted` with a call to `notify_internal`), `router/mod.rs` (the `Notify` and `DevInbox` arms), `crates/bkbus-proto/src/owner.rs` (`InboxEntry`), test `tests/notify.rs` (feature `dev-approval`).
 
-Order (00 "Authorization"):
+Order (00 "Authorization"); every refusal below is `Keep`, since nothing the turn must undo has been written before the inbox row:
 1. Decode: API params are profile-checked (08); the hosted notification text is parsed strictly (`InvalidPayload`).
-2. Step 0 (notifier): the serialized notification at most 64 KiB (`TooLarge`); a burst bucket of 5 refilling at 30/h and the rolling 30/h window `notify:<grantee>` (`RateLimited` with `retryAfterMs`).
-3. Steps 1, 2, 7, 9: `ctx.authorize(notifier, Op::Notify { notification })`. Every notifier needs a `notify` grant, automations included; the structural refusals (actions, labels, IDs, `data`) are step 9 in 07b.
-4. A hosted notifier whose module has no action handler posting actions → `NotPermitted` (§10.4).
-5. Trace parent: API → `resolve_token(traceToken, presenter)`; hosted → the invocation's `TraceParent::Node`. Step 10: `derive_child` (`HopLimit`).
-6. Content: `title` cut to 80 characters and `body` to 300, at a grapheme boundary (`unicode-segmentation`), ended with "…"; then both sanitized as display strings (§5.3); labels sanitized (never cut).
-7. Inbox row with `put_inbox` (sealed content, cap 1 000, oldest evicted). The slice has no OS notifications, so the node-wide 120/h limit (inbox only beyond it) changes nothing and is not implemented.
-8. With actions: `put_action_record` with the notifier, the permitted action IDs, the notification's `TraceContext`, expiry 24 h, and the poster (`Poster::Hosted { listener_id, code_hash }` or `Poster::Api { component_key }`); caps 50 per notifier and 1 000 in total, oldest evicted.
-9. Trace-log `notification` node; `notificationId` = the node ID (ULID). Result `NotifyResult { notificationId, traceWarning? }`.
+2. Trace parent: API → `r = resolve_token(traceToken, participant)`, parent `r.parent`; hosted → the invocation's `TraceParent::Node` and no token. Resolving first lets every exit below log the use.
+3. Step 0 (notifier): the serialized notification at most 64 KiB (`TooLarge`); the burst bucket (5, refilling at 30/h) and the rolling 30/h window `notify:<grantee>` are **checked** here (`RateLimited` with `retryAfterMs`) and charged at step 10 with the accepted notification, so a refused notify uses no budget. The bucket take is staged.
+4. Steps 1, 2, 7, 9: `ctx.authorize(notifier, Op::Notify { notification })`. Every notifier needs a `notify` grant, automations included; the structural refusals (actions, labels, IDs, `data`) are step 9 in 07b.
+5. Actions posted while `has_action_handler` is false → `NotPermitted` (§10.4). Hosted: the active version's `HandlerSet.action` (as 07b's `slot_ceiling` reads it). API: always true; serving is checked at delivery.
+6. Step 10: `derive_child` (`HopLimit`, with its owner notice); charge the bucket and window.
+7. Content (`notification_content`): `title` cut to 80 characters and `body` to 300, at a grapheme boundary (`unicode-segmentation`), ended with "…"; then both sanitized as display strings (§5.3); labels sanitized (never cut).
+8. Inbox row with `put_inbox` (sealed content, cap 1 000, oldest evicted), state `Shown`. The slice has no OS notifications, so the node-wide 120/h limit (inbox only beyond it) changes nothing and is not implemented.
+9. With actions: `put_action_record` with the notifier, the permitted action IDs, the notification's trace node ID and `TraceContext`, expiry 24 h, and the poster: `Poster::Hosted { listener_id, code_hash }` or `Poster::Component { component_key }` (the session's key); caps 50 per notifier and 1 000 in total, oldest evicted.
+10. Trace-log `notification` node; `notificationId` = the node ID (ULID). Result `NotifyResult { notificationId, traceWarning: r.warning }`.
+11. API, a token presented: `log_token_use(&r, "notify", Node(notification ID) | Refused(code))` on every exit after step 2.
+
+`dev_inbox()` returns the inbox as `InboxEntry` (00 "Owner wire types"), newest first, `state` in kebab-case (`stale` included).
 
 - [ ] **Step 1: tests:**
   - `notify_needs_grant_for_automations` (hosted, no grant → `not-granted` in the `HostReply`);
   - `title_500_chars_cut_to_80_with_ellipsis` (§10.4 M1 fixture);
   - `cut_respects_grapheme_clusters` (an emoji ZWJ sequence at the boundary is not split);
   - `label_33_chars_refused`, `four_actions_refused`, `duplicate_action_ids_refused` (through `Session::notify`, the codes from step 9);
-  - `actions_without_handler_not_permitted`;
+  - `actions_without_handler_not_permitted` (hosted, `HandlerSet.action == false`);
   - `notify_burst_5_then_rate_limited` (granted notifier, other limits with headroom);
+  - `refused_notify_charges_nothing` (5 notifies refused at step 9, then 5 valid ones pass before the burst is empty);
   - `notify_child_of_event` (hosted notify from an invocation of event `E3` with hops 4: notification `caused_by == "E3"`, hops 5);
-  - `notify_forged_token_warns` (API notify with a tampered token: accepted, `traceWarning` set);
-  - `action_record_stores_poster_key` (API notify with actions from component key K: the record holds K; hosted: listener ID and code hash);
-  - `action_record_caps_evict_oldest`.
+  - `notify_forged_token_warns` (API notify with a tampered token: accepted, `traceWarning` set; the token record names the notification);
+  - `refused_notify_keeps_token_record` (a valid token on a notify refused `RateLimited`: the token record `{ operation: "notify", result: { refused: "rate-limited" } }` is committed);
+  - `action_record_stores_poster` (API notify with actions from component key K: `Poster::Component { K }`; hosted: `Poster::Hosted { listener_id, code_hash }`);
+  - `action_record_caps_evict_oldest`;
+  - `dev_inbox_lists_entries` (`InboxEntry` with the cut title and the actions).
 - [ ] **Steps 2–5**, commit `07c: notify, inbox, action records`.
 
 ### Task 3: action activation, executions, hosted actions
@@ -148,22 +178,28 @@ Order (00 "Authorization"):
 **Files:** `router/actions.rs`, `router/mod.rs` (`ext(07c)`: the `actions` field; the `DevActivateAction` arm), test `tests/actions.rs` (feature `dev-approval`).
 
 `dev_activate_action(notification_id, action_id)`:
-1. Paused → `BusPaused`; notifier inactive → `ParticipantDisabled`; both refused **without consuming** the record (§10.4).
-2. In one transaction: `consume_action_record` (consumed, expired or unknown action → `NotPermitted`); then the delivery checks: `ctx.authorize(notifier, Op::ActionDelivery)`; hosted: code hash equal to the active hash; API: the posting key still paired. A failed check makes the action **stale**: record discarded, inbox entry marked `stale` (`set_inbox_state`), `OwnerNotice`.
-3. Allocate the action node: ID = ULID, context = `action_context(notification ctx, notification_id)` (same trace, new generation, hops 0, empty chain); trace-log `action` node.
-4. `put_pending_action` (recipient, action node, state `waiting`) and `start_action_execution`: `execution_id` (ULID), notification and action IDs, recipient, state `pending`, no wakes, outcome null.
-5. Hosted: `dispatch.enqueue_action(ActionWork { execution_id, grantee, listener_id, version: code_hash, action: NotificationAction { notification_id, action_id, data, trace: {traceId, hops: 0} }, parent: TraceParent::Node { node_id: action node, ctx: action ctx, names: [] } })`. It takes a slot under the grantee's ceiling and goes through admission and authority like dispatch (07b); `act` from it is allowed (`HandlerMode::Action`); default wake keys use `cause_id = execution_id`. The execution state becomes `running` when admission succeeds (recorded before the handler runs, §10.4).
+1. Paused → `BusPaused`; notifier inactive → `ParticipantDisabled`; both refused **without consuming** the record (§10.4), `Discard` (nothing written).
+2. In one transaction: `consume_action_record` (consumed, expired or unknown action → `NotPermitted`, `Discard`); then the delivery checks: `ctx.authorize(notifier, Op::ActionDelivery)`; hosted: code hash equal to the active hash; API: the posting key still paired (an active component row for it). A failed check makes the action **stale**: record discarded, inbox entry `InboxState::Stale` (`set_inbox_state`), `OwnerNotice` (cause `stale-action`); the reply is `NotPermitted` with `Refusal::Keep`, so the discard, the inbox state and the notice commit.
+3. Allocate the action node: ID = ULID, context = `action_context(notification ctx, notification_id)` (same trace, new generation, hops 0, empty chain); trace-log `action` node. Inbox state `Acted`.
+4. `put_pending_action` (poster copied from the record, action node, state `Waiting`). Hosted only: `start_action_execution` with `execution_id` (ULID), notification and action IDs, the grantee, listener and code hash, state `ExecutionState::Pending`, no wakes, no outcome, and the pending action's `execution_id` set to it. An API-posted action gets no execution row: its pending action is its record (00 "Action delivery"), so `action_executions` never holds a row without a grantee, listener and code hash.
+5. Hosted: `dispatch.enqueue_action(ActionWork { execution_id, grantee, listener_id, version: code_hash, action: NotificationAction { notification_id, action_id, data, trace: {traceId, hops: 0} }, parent: TraceParent::Node { node_id: action node, ctx: action ctx, names: [] } })`. It takes a slot under the grantee's ceiling and goes through admission and authority like dispatch (07b); `act` from it is allowed (`HandlerMode::Action`); default wake keys use `cause_id = execution_id`.
 6. API: Task 4.
 
-**Executions** (`Actions` as `RouterPart`):
-- `on_wake_started(invocation_id, req, acc)`: if the invocation has an `action_execution`, `record_action_wake(execution_id, { wake_id, participant, entry, key, payload (sealed) })` in the same transaction, before the reply returns the `wakeId` to the handler (§10.4).
-- Delivery of such a wake is marked by 09 with `mark_action_wake_delivered(wake_id)` in the transaction that moves its key to `Delivered` (a no-op for other wakes). 07c assumes nothing about the other wake-key states (04 has `Accepted`, `Held`, `Delivered`, `Finished`, `Released`).
-- `on_wake_final(wake_id, f)`: `action_wake_by_wake_id`, then `finish_action_wake` with the final (`Acked`, `AckedError` with its text cut to 1 KiB and sanitized, `AckTimeout`, `HoldExpired`, `Revoked`, `ConnectionLost`, `LostInRestart`, `NotRunning`, `ContractChanged`).
-- `on_action_ended(execution_id, outcome)`: record the handler outcome; when every recorded wake is final too, `end_action_execution`.
-- The pending action ends when the handler has finished and every recorded wake is final, or when the record's expiry passes. Handler failure (including refused downstream) or any final other than `Acked` → inbox `failed-action` (gap #35); the execution keeps the per-wake intents and outcomes for the later rerun command.
-- `on_grants_changed` for a revoked or expired `notify` grant, and unregister or key retirement: `discard_actions_of_notifier(notifier)` (records and pending actions not yet running, §11.6); a retired key uses `discard_actions_of_component_key(key)`.
-- `on_automation_activated(id, old, _)`: discard the action records of the old version (§9.6).
-- `reconcile_at_start` (`reconcile_actions_at_start`): a hosted execution in state `running` → outcome `unknown`, inbox shows it; not rerun (§10.4). A hosted pending action that never started → re-checked (step 2's checks) and enqueued again.
+**Admission** (00 "Worker authority", action branch). 07b's admit turn checks the record's expiry, `authorize(Op::ActionDelivery)` and the code hash, then calls `on_action_admit(ctx, execution_id, version)`. 07c checks that the pending action still exists in `Waiting` (not discarded by revocation, key retirement, version activation or expiry since it was queued) and that the execution is `Pending`; otherwise `Err(AdmitRefusal::Ineligible("action discarded"))`. On success it moves the pending action to `Running` (`set_pending_action_state`) and the execution with 04's `run_action_execution(execution_id, now_ms)` (`Pending` → `Running`, runs + 1) in this turn, so `Running` is committed before `Invoke` is sent (§10.4).
+
+**Executions** (hosted actions only; `Actions` as `RouterPart`):
+- `on_wake_started(ctx, &WakeStarted)`: when `execution` is `Some((execution_id, ordinal))`, `record_action_wake` with the execution ID, the ordinal, `req`'s key, target and payload (sealed), `acc.wake_id`, the current run, and `delivered = acc.delivered_now`, in the same transaction, before the reply returns the `wakeId` to the handler (§10.4). No lookup into 07b's records is needed.
+- A wake delivered in its accepting turn is recorded delivered by the insert above (`acc.delivered_now`); 09 does not call `mark_action_wake_delivered` in that turn, since the intent row does not exist yet. Only a wake first held (or re-offer-pending) and delivered in a later turn is marked by 09 with `mark_action_wake_delivered(wake_id)`, in the transaction that moves its journal row to `Delivered` (a no-op for wakes no action started). 07c assumes nothing else about 09's wake states.
+- `on_wake_final(ctx, wake_id, f)`: `action_wake_by_wake_id`, then `finish_action_wake` with the final (`Acked`, `AckedError` with its text cut to 1 KiB and sanitized, `AckTimeout`, `HoldExpired`, `Revoked`, `ConnectionLost`, `LostInRestart`, `NotRunning`, `ContractChanged`); then try to finish the execution.
+- `on_action_ended(ctx, execution_id, &EndClass, code)` (07b calls it for every end of an action invocation):
+  - the execution is `Pending` (admission refused it, so `on_action_admit` never ran): no handler ran and no wake exists, so it ends at once (`NotAdmitted` below).
+  - the execution is `Running`: `record_action_handler_end(execution_id, outcome, code, now_ms)` persists the handler's end while the execution stays `Running`, with `outcome` the stored `OutcomeKind` 00 maps the class to (`Ok`, `Error`, `Trap`, `Timeout`, `RefusedDownstream` as themselves, `Crashed` as `Error`; `None` for `Expired`, with code `expired`). `NotAdmitted` after a successful `on_action_admit` (the supervisor found the ticket expired before sending, 00 "bkbus-worker-proto"), `StartFailed` and `LoadFailed` mean the handler never ran: no wake exists, so the execution ends at once like `NotAdmitted` below, with code `not-admitted`, `start-failed` or `load-failed`. Otherwise, try to finish the execution.
+- **Finishing** runs from whichever of the two hooks completes the execution: the handler has ended (`handler_ended_at_ms` set) **and** every recorded wake is final. Then `end_action_execution` with `Succeeded` (handler `Ok` and every wake `Acked`) or `Failed` with the classified error code (the handler's code, else the first failed wake's final kind); the pending action becomes `Done` or `Failed`; a failure sets the inbox to `failed-action` with the text (the recipient's error text for `AckedError`, else the code) (gap #35). The execution keeps the per-wake intents and outcomes for the later rerun command.
+- An action invocation that ends `NotAdmitted` ends the execution `Failed` with code `not-admitted` and no outcome (`end_action_execution(id, Failed, None, Some("not-admitted"), now_ms)`), from `Pending` or from `Running`; the pending action becomes `Failed`. If the record is still live the action is stale (inbox `stale`, `OwnerNotice`); if it expired, it ends with its record and no notice.
+- `on_grants_changed(ctx, ch)` for a `notify` grant that is `Revoked`, `Expired` or `Deleted`: `discard_actions_of_notifier(notifier)` (records and pending actions not yet running, §11.6), and drop their in-memory state. `on_grantee_blocked` discards nothing: a disabled or suspended notifier's pending actions stay, and the next attempt finds them stale.
+- `on_key_retired(ctx, participant, key_spki)`: `discard_actions_of_component_key(key)` and drop their in-memory state, cancelling an open attempt. This is the only hook through which unregister discards a key's actions.
+- `on_automation_activated(ctx, id, old, _)`: discard the action records of the old version (§9.6), with their `Waiting` pending actions; an old-version action already queued in 07b is refused at admission.
+- `reconcile_at_start` (`reconcile_actions_at_start`): a hosted execution in state `Running` → outcome `unknown`, inbox `outcome-unknown`; not rerun (§10.4). A hosted pending action whose execution is still `Pending` → re-checked (step 2's checks; a failure makes it stale) and enqueued again with the same execution ID. Part order puts `Wakes` before `Actions`, and the router drains `wake_finals` after each part call, so wakes 09 finals as `LostInRestart` reach `on_wake_final` first: an execution whose handler had already ended is then finished as `Failed`, not shown as unknown.
 
 - [ ] **Step 1: tests:**
   - `action_consumed_once` (a second activation → `NotPermitted`);
@@ -172,50 +208,74 @@ Order (00 "Authorization"):
   - `action_starts_new_generation` (StubWakes: the handler's wake request has `origin == Node { node_id: action node }` with hops 0 in a new generation, same `traceId`; `caused_by` of the action node is the notification);
   - `action_wake_keys_from_execution_id` (`KeySpec::Default { cause_id: execution_id, .. }`);
   - `action_uses_grantee_slots` (an automation whose dispatch invocation is running: the action runs alongside it, ceiling 2; a second action waits);
+  - `execution_pending_until_admitted` (the grantee's slots are full with dispatch invocations the FakeBackend holds until the test ends them: after activation the execution is `Pending`; one ends, the action is admitted: `Running`);
+  - `pending_action_expires_before_readiness` (FakeBackend script `[AdvanceClock(24 h + 1 ms), Admit { after: 0 }, ..]`: admission refused `Expired`, so the handler is never invoked and makes no host call; the execution never reaches `Running` and ends `Failed` with `not-admitted`; no wake request; the pending action is gone);
+  - `expired_after_admit_finishes_running_execution` (script `[Admit { after: 0 }, End(NotAdmitted(Expired))]`, the supervisor's end when the ticket expired before `Invoke`: after the admit turn the execution is `Running` (runs 1); after the end it is `Failed` with code `not-admitted` and no outcome, the pending action `Failed`, no wake request, and the record, still live, makes the inbox `stale` with one `OwnerNotice`);
+  - `discarded_action_refused_at_admission` (slots full as above; activate; revoke `notify`; free a slot: admission is refused, the handler is never invoked, no wake request, the execution ends `Failed` with `not-admitted`);
   - `wake_intent_recorded_before_reply` (the execution row holds the wake's target, key and payload in the same turn as the `wakeId` reply);
-  - `action_ends_after_all_wakes_final` (`StubWakes::finish(w, Acked)` → execution closed `ok`);
+  - `wake_intent_delivered_now_persists` (`TestNode::on_disk`; StubWakes scripted with two acceptances, `delivered_now: true` then `false`; the handler wakes twice; `restart`; `action_execution` reads ordinal 0 with `delivered == true` and ordinal 1 with `delivered == false`);
+  - `action_ends_after_all_wakes_final` (`StubWakes::finish(w, Acked)` → execution `Succeeded`, pending action `Done`);
+  - `handler_ok_then_last_wake_fails_marks_failed_action` (script `[Admit, Call(wake), End(Ok)]`: after the handler ends the execution is still `Running`, with `handler_outcome == Some(Ok)` and `handler_ended_at_ms` set; `StubWakes::finish(w, AckTimeout)` and a `tick` → execution `Failed` with code `ack-timeout`, inbox `failed-action`);
   - `acked_error_marks_failed_action` (`AckedError("revision conflict")` → inbox `failed-action` with the text);
-  - `superseded_code_makes_action_stale`;
+  - `handler_error_marks_failed_action` (`End(Outcome(Error(..)))`, no wakes → execution `Failed` with the classified code, inbox `failed-action`);
+  - `superseded_code_makes_action_stale` (activation after a new version: `NotPermitted`, and the discard, inbox `stale` and the owner notice are committed);
   - `revoke_notify_discards_records`;
-  - `restart_during_handler_is_unknown` (`TestNode::on_disk`; the action invocation admitted; `restart` without shutdown → execution `unknown`, not rerun, inbox shows it);
-  - `restart_before_start_reenqueues` (activation committed, `restart` before the invocation started → the action is enqueued again with the same execution ID);
+  - `disabled_notifier_keeps_pending_action` (`on_grantee_blocked` leaves the pending action; re-enabled before admission, it runs);
+  - `restart_during_handler_is_unknown` (`TestNode::on_disk`; the action invocation admitted; `restart` without shutdown → execution `unknown`, not rerun, inbox `outcome-unknown`; this also shows `Running` was committed by the admission turn);
+  - `restart_before_start_reenqueues` (activation committed, `restart` before the invocation was admitted → the action is enqueued again with the same execution ID, still `Pending`);
   - `review_ready_approve_wakes_task_update` (FakeBackend plays the §17.1 `review-ready` action handler: notify, activate `approve` → one wake request for `com.bearingkind.tasktray/task.update` with the scripted payload).
 - [ ] **Steps 2–5**, commit `07c: action activation and executions`.
 
 ### Task 4: API action delivery
 
-**Files:** `router/actions.rs`, test `tests/action_delivery.rs` (feature `dev-approval`; sessions are 07a seeded sessions with explicit component keys).
+**Files:** `router/actions.rs`, test `tests/action_delivery.rs` (feature `dev-approval`; sessions are 07a seeded sessions with explicit component keys, `seeded_session(participant, primary, key)`).
 
-Rules (00 "Action delivery", §10.4):
-- **Recipients:** connections whose component key equals the record's poster key and that called `serve({ notificationActions: true })`, in connection order. Another key of the same participant never receives it.
-- **Attempt:** every attempt re-checks the record (not expired), `ctx.authorize(notifier, Op::ActionDelivery)` and that the key is still paired; a failure discards the pending action as stale (`OwnerNotice`). Otherwise: a fresh `actionDeliveryId` (ULID); `mark_action_delivered(id, attempt, conn, now_ms)` is **committed before** the notification is sent; `Effect::Send(conn, ServerNotification::Action(ActionDeliveryParams { actionDeliveryId, action, timeoutMs: 5000, traceToken: issue_token(action node, action ctx, TokenKind::Action) }))`.
-- **ack:** accepted only from the attempt's connection with the attempt's ID: `ack_pending_action(id, attempt, conn)` (04: matches only the current attempt on its connection) ends the pending action (execution outcome `ok`, or `error` with the text cut to 1 KiB and sanitized → inbox `failed-action`). An `ack` from another connection, or for an old attempt, returns `{}` and changes nothing (B.2); `on_ack` returns `true` for any ID it issued, `false` otherwise.
-- **Re-offer:** no `ack` within 5 s (Tick), or the connection closes first: `withdraw_action_delivery(id, attempt, now_ms)`, send `cancel({id})` where the connection is still open, and offer the action to the next serving connection of the key with a new `actionDeliveryId`.
-- **No serving connection:** the action stays pending until the record expires and is offered when a connection of the key next calls `serve({ notificationActions: true })`: `Actions::on_serve` returns `Ok(())` and queues the offer, which 07a's `serve` records only once every part returned `Ok` (`finish_turn(false)` drops a queued offer of a rolled-back turn). The slice has no launch targets, so a primary's action waits like a CLI's (spec-gaps #37).
-- **Restart:** pending API actions are persisted; at start, `reconcile_actions_at_start` voids every offer (its connection is gone) and the action waits for the next serving connection.
+Rules (00 "Action delivery", §10.4). An API-posted action has no execution row (Task 3); its pending action carries its whole state.
+- **Recipients:** connections whose component key equals the record's `Poster::Component` key and that serve notification actions, in connection order. Another key of the same participant never receives it.
+- **Attempt:** every attempt re-checks the record (not expired), `ctx.authorize(notifier, Op::ActionDelivery)` and that the key is still paired; a failure discards the pending action as stale (inbox `stale`, `OwnerNotice`). Otherwise: a fresh `actionDeliveryId` (ULID); `mark_action_delivered(id, attempt, conn, now_ms)` is **committed before** the notification is sent; the staged attempt records the connection and the monotonic deadline `now + action_ack_ms` (5 s); `Effect::Send(conn, ServerNotification::Action(ActionDeliveryParams { actionDeliveryId, action, timeoutMs: 5000, traceToken: issue_token(action node, action ctx, TokenKind::Action, now_ms) }))`.
+- **ack:** `on_ack` returns `true` for any attempt ID it issued, `false` otherwise. The `ack` turn itself accepts it only when it comes from the attempt's connection, names the current attempt, `ctx.now < attempt deadline` and `ctx.now_ms <` the record's expiry. Then `ack_pending_action(id, attempt, conn, now_ms)` ends the pending action: `ok` → pending `Done`; `error` → pending `Failed` (`set_pending_action_state`), the text cut to 1 KiB and sanitized → inbox `failed-action`. Any other `ack` returns `{}` and changes nothing (B.2), whatever the next `Tick` would do.
+- **Re-offer:** at a `Tick` past the attempt's deadline, or when its connection closes first: `withdraw_action_delivery(id, attempt, now_ms)`, `cancel({id})` where the connection is still open, and the failed connection is excluded. The next attempt goes to the next serving connection of the key **in connection order after the failed one**, skipping excluded ones, with a new `actionDeliveryId`. An excluded connection becomes eligible again only when it calls `serve` again. With no eligible connection the action waits.
+- **Delivery on serve:** `Actions` does nothing in `on_serve`. In `on_served(ctx, conn)`, which sees the connection's new flags through `ctx.sessions`, a connection that now serves actions is removed from every exclusion set, and every waiting action of its key without a current attempt is offered to it. A rolled-back serve turn sends nothing and leaves no attempt (the stage is dropped).
+- **Initial hold (§10.4, gap #45):** at activation, if no connection of the key serves actions:
+  - the key is the participant's **primary** component and one of its connections is open → the action is held for `action_hold_ms` (60 s) from activation, monotonic and staged; a `serve` in that time delivers it; at a `Tick` past the hold with nothing delivered it fails `not-running`: pending action `Failed`, inbox `failed-action` with `not-running`;
+  - primary with no open connection → fails `not-running` at once in the activation turn (no launch targets in the slice, as for a wake);
+  - any other component (a CLI) → waits until the record expires.
+  Once an attempt was delivered, re-offers continue until an `ack` or the record's expiry; the hold no longer applies.
+- **Expiry:** `on_tick` runs `expire_notifications(now_ms)`; the pending actions whose record expired end, their attempts and holds are dropped, and an open attempt gets `cancel`.
+- **Restart:** pending API actions are persisted. `reconcile_actions_at_start` voids every offer (its connection is gone). A primary's action that was never delivered gets a new hold of 60 s from start time (none of its connections can exist yet, so the not-connected rule does not apply at start); any other waiting action waits for the next serving connection until the record expires.
 
 - [ ] **Step 1: tests:**
   - `delivered_only_to_serving_connection_of_posting_key` (key K has two connections, only the second serves actions: the first receives nothing, the second receives `action`);
   - `other_component_of_same_participant_never_receives` (key K2 of the same participant serving actions gets nothing);
   - `wrong_connection_ack_ignored` (an `ack` with the right ID from K's other connection → `Ok`, the attempt stays pending, and times out after 5 s);
   - `stale_attempt_ack_ignored` (after a re-offer, an `ack` with the first ID does nothing; the new ID completes it);
-  - `ack_timeout_reoffers_with_new_id` (two serving connections: after 5 s the first gets `cancel`, the second gets the action with a new `actionDeliveryId`);
+  - `ack_just_before_deadline_accepted` (`advance(4 999 ms)`, then `ack` → `Done`);
+  - `ack_after_deadline_ignored_then_reoffered` (`hold_ticks()` first; two serving connections; `advance(5 s + 1 ms)` with **no** `tick`; the right `ack` from the right connection → `{}`, the pending action is still `Delivered`; then `tick` → the first connection gets `cancel`, the second gets `action` with a new `actionDeliveryId`);
+  - `reoffer_skips_failed_connection_until_it_serves_again` (one serving connection: after the timeout it gets `cancel` and nothing else; it calls `serve({ notificationActions: true })` again → it receives the action with a new ID);
   - `connection_close_reoffers`;
-  - `waits_for_serve` (no serving connection: nothing sent; when a connection of K serves actions, it receives the action);
+  - `waits_for_serve` (CLI key, no serving connection: nothing sent; when a connection of K serves actions, it receives the action);
+  - `rolled_back_serve_sends_nothing` (`fail_next_commit` on the serve turn that would offer: no `action` is sent, the pending action is `Waiting` with no attempt; the next `serve` offers it with a fresh ID);
+  - `primary_hold_served_within_60s_delivered` (primary connected, not serving; activate; `advance(59 s)`, `tick`; `serve` → `action` received);
+  - `primary_hold_expires_not_running` (primary connected, not serving; activate; `advance(60 s)`, `tick` → inbox `failed-action` with `not-running`, pending action `Failed`; a later `serve` receives nothing);
+  - `primary_not_connected_not_running_at_once` (no connection of the primary key: activation returns `Ok`, and in the same turn the action fails `not-running`, inbox `failed-action`);
+  - `cli_key_waits_until_record_expiry` (non-primary seeded key, no connection: `advance(23 h)`, connect and serve → delivered; a second action: `advance(24 h)`, `tick` → ended with its record, nothing sent);
   - `revocation_before_delivery_discards` (revoke `notify` while the action waits: no `action` is ever sent, the record is gone);
-  - `retired_key_discards` (unregister before delivery);
+  - `notify_grant_expiry_discards` (`set_grant_expiry` on the notifier's `notify` grant, then `tick`: the pending action is gone through `on_grants_changed(Expired)`);
+  - `retired_key_discards` (unregister before delivery: `on_key_retired` discards; an open attempt gets `cancel`);
+  - `disabled_notifier_makes_attempt_stale` (`set_enabled(false)` on the notifier: the pending action stays; when a connection of K serves, the attempt finds the notifier inactive → inbox `stale`, nothing sent);
   - `record_expiry_ends_pending` (`advance(24 h)`);
-  - `restart_after_consumption_reoffers` (`on_disk`; activate, `restart` before any serving connection; a new session of K serving actions receives it; the execution ID is unchanged);
+  - `restart_after_consumption_reoffers` (`on_disk`; a CLI key; activate, `restart` before any serving connection; a new session of K serving actions receives it with a new `actionDeliveryId`; no `action_executions` row exists for it);
+  - `restart_restarts_primary_hold` (`on_disk`; primary connected, not serving; activate; `advance(50 s)`; `restart`; `advance(59 s)`, connect and `serve` → delivered; a second run of the same steps with `advance(60 s)` and `tick` after the restart → `failed-action` `not-running`);
   - `error_ack_marks_failed_action`.
 - [ ] **Steps 2–5**, commit `07c: API action delivery`.
 
 ### Task 5: dry-run judging, the dry-run window, compile_draft, dry_run
 
-**Files:** `router/dryrun.rs`, `node.rs` (`compile_draft`, `dry_run`), test `tests/dryrun.rs`.
+**Files:** `router/dryrun.rs`, `node.rs` (`charge_dry_run`, `compile_draft`, `dry_run`), test `tests/dryrun.rs`.
 
-The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recorder` is 10a's `DryRunRecorder` (it judges each `act` with `judge` and records it), and calls `Node::dry_run`, which forwards it to `backend.dry_run` unchanged. 06 runs it under a fresh `GranteeId::DryRun(<ulid>)`. The actor records nothing: it never sees a dry run's host calls. `compile_draft` compiles with `GranteeId::DryRun(<ulid>)` and calls `backend.forget` on it after; both go to the backend from the `Node` handle, without an actor turn. `charge_dry_run` is one actor turn: `RollingWindow::admit` on bucket `dry-run` (limit 60 per hour, weight 1, `wnow_ms`), committed; over the limit → `RateLimited` with `retryAfterMs`. 10a calls it before every `automation.test` (§13.7 "dry runs").
+The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recorder` is 10a's implementation of 06's `DryRunRecorder` (00 "Worker pool"), and calls `Node::dry_run`, which forwards it to `backend.dry_run` unchanged. 06 runs it under a fresh `GranteeId::DryRun(<ulid>)` and calls `recorder.compiled(&HandlerSet)` in the dry-run lane before `admit`, so the recorder holds the draft's `HandlerSet` when it judges each `act` with `judge` and records it. The actor records nothing: it never sees a dry run's host calls. `compile_draft` compiles with `GranteeId::DryRun(<ulid>)` and calls `backend.forget` on it after; both go to the backend from the `Node` handle, without an actor turn. `charge_dry_run` is one actor turn: `RollingWindow::admit` on bucket `dry-run` (limit 60 per hour, weight 1, `wnow_ms`); over the limit → `RateLimited` with `retryAfterMs` (`Refusal::Keep`, it records nothing). 10a calls it before every `automation.test` (§13.7 "dry runs").
 
-`judge(snapshot, caller = owner/<draft id>, op, assume_requested, draft, handlers)` is a **prediction** (gap #30, Appendix E): `Ok` means "valid now, and accepted at run time once the requested grants are approved, subject to rate limits and the state then". It uses 07b's `authz::steps` functions on `&NodeSnapshot`, with the draft's own topics added (so implicit rights apply first).
+`judge(snapshot, caller = owner/<draft id>, op, assume_requested, draft, handlers)` is a **prediction** (gap #30, Task 0's amendment, Appendix E): `Ok` means "valid now, and accepted at run time once the requested grants are approved, subject to rate limits and the state then". It uses 07b's `authz::steps` functions on `&NodeSnapshot`, with the draft's own topics added (so implicit rights apply first).
 
 | Check | Applied |
 |---|---|
@@ -229,7 +289,7 @@ The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recor
 | Step 7 grants | replaced: the call's request key must be in `assume_requested`, else `not-granted` (never masked: the owner channel hides nothing) |
 | Step 8 versions (topic `schemaVersion`; hosted wake against the draft's `entryVersions`) | yes |
 | Step 9 payload schema; notification structure | yes |
-| Hosted notify with actions and no action handler | yes → `not-permitted` |
+| Hosted notify with actions and `handlers.action == false` | yes → `not-permitted` |
 | Hop and repetition limits, act authority, admission | no (a dry run is a root and is not a real invocation) |
 
 - [ ] **Step 1: tests:**
@@ -239,7 +299,7 @@ The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recor
   - `judge_invalid_payload` (a wake payload missing a required field → `invalid-payload`);
   - `judge_ignores_rate_limits` (a notifier at its hourly limit is still judged `Ok`);
   - `judge_uses_authorize_steps` (for each 07b Task 2 pure case that has a `judge` counterpart, both return the same real code);
-  - `judge_actions_without_handler_not_permitted`;
+  - `judge_actions_without_handler_not_permitted` (`HandlerSet { action: false, .. }`);
   - `dry_run_forwards_unchanged` (FakeBackend receives the `DryRunRequest` with the same recorder; the actor's state and the store are unchanged);
   - `dry_run_window_60_per_hour` (60 `charge_dry_run` calls pass, the 61st → `RateLimited` with `retryAfterMs`; after `restart` the count is kept; after `advance(60 min)` one passes);
   - `compile_draft_forgets_grantee` (FakeBackend sees `compile`, then `forget`, for the same `DryRun` grantee).
@@ -247,15 +307,15 @@ The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recor
 
 ### Task 6: router integration (§17.1 inside the core)
 
-**Files:** test `crates/bkbus-core/tests/flow_17_1.rs` (FakeBackend scripted per module: on invoke it plays the host calls the fixture's JS would make; `StubWakes` records wake requests). `TestNode::stub_wake_token(wake_id)` and `TestNode::activate_action(nid, aid)` (feature `testing`, without `dev-approval`; 07c adds both to `testing.rs` through `ext(07c)`) derives the wake's context from the recorded request with `derive_child(origin, listener)` and issues a wake token, as 09 will on delivery (stub: replaced by 09, which issues the token on the real `wake` notification; 11 checks it end to end).
+**Files:** test `crates/bkbus-core/tests/flow_17_1.rs` (feature `dev-approval`; FakeBackend scripted per module: on invoke it plays the host calls the fixture's JS would make; `StubWakes` records wake requests). `TestNode::stub_wake_token(wake_id)` and `TestNode::activate_action(nid, aid)` (feature `testing`, without `dev-approval`; 07c adds both to `testing.rs` through `ext(07c)`): `stub_wake_token` derives the wake's context from the recorded request with `derive_child(origin, listener)` and calls `issue_token(wake_id, ctx, TokenKind::Wake, now_ms)`, as 09 will on delivery (stub: replaced by 09, which issues the token on the real `wake` notification; 11 checks it end to end).
 
 - [ ] **Step 1: test** `mail_to_review_path` (§17.1 table):
   - GmailTray, TaskTray (C.1 verbatim, `launch` stored inertly) and Taskflow register (`conformance/fixtures/participants/{gmailtray,tasktray,taskflow}/`). Three automations (`conformance/fixtures/automations/{lupe-mail-js,agent-tasks,review-ready}/`) are proposed as one group and approved with `approve_all`.
   - GmailTray publishes `mail.received` (event `E1`, hops 0) → `lupe-mail`'s request to wake `dev.taskflow/agent.run` has `origin == Node { node_id: E1 }`; the derived wake context `W1` has `caused_by == E1`, hops 1.
-  - TaskTray publishes `task.created` with `stub_wake_token(W1)` → event `E2` with `caused_by == W1`, hops 2, same generation; `agent-tasks` wakes again (`W2`, hops 3).
+  - TaskTray publishes `task.created` with `stub_wake_token(W1)` → event `E2` with `caused_by == W1`, hops 2, same generation, `presentedBy` TaskTray; `agent-tasks` wakes again (`W2`, hops 3).
   - TaskTray publishes `task.status-changed` to `review` with the token of `W2` → `E3`, hops 4 → `review-ready` notifies: notification `N1`, `caused_by == E3`, hops 5.
   - `dev_activate_action(N1, "approve")` → action node `A1` (`caused_by == N1`, hops 0, a new generation) → a wake request for `task.update` with `origin == Node { node_id: A1 }`; its derived context has hops 1 in `A1`'s generation; the execution row records the intent.
-  - `dev_trace(E1)` lists every node above under one `traceId`, with the exact parent IDs and hops asserted.
+  - `dev_trace(E1)` lists every node above under one `traceId`, with the exact parent IDs and hops asserted, and the two `valid` token records naming TaskTray as presenter.
 - [ ] **Step 2: test** `foreign_trigger_carries_true_source` (a grantee holding `trigger` on a `triggerableBy: granted` topic publishes: the listener's `DeliveredEnvelope.source.participant` is that grantee, never GmailTray; whether `lupe-mail` then declines to wake is the fixture's own logic and is asserted in 11 with the real JS).
 - [ ] **Steps 3–5:** run, fix what fails (in 07a–07c code only), run, commit `07c: §17.1 flow inside the router`.
 
@@ -266,10 +326,11 @@ The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recor
 ```bash
 cargo test -p bkbus-core --features testing,dev-approval      # all of 07a–07c, including tokens, notify, actions, action_delivery, dryrun, flow_17_1
 cargo test -p bkbus-core --lib
+cargo test -p bkbus-proto --features dev-approval             # owner_trace round trip
 cargo clippy -p bkbus-core --features testing,dev-approval --all-targets -- -D warnings
 cargo build -p bkbus-core     # no dev_* method without dev-approval
 ```
-Grep check: `resolve_token` is the only caller of `TokenCodec::decode` (`rg "decode\(" crates/bkbus-core/src/router` lists only `tokens.rs`), and no file outside `actions.rs` sends `ServerNotification::Action`.
+Grep checks: only `tokens.rs` decodes a token (`rg "decode\(" crates/bkbus-core/src/router` lists only `tokens.rs`); no file outside `actions.rs` sends `ServerNotification::Action`; `Actions` has no `on_serve` delivery (`rg "fn on_serve\b" crates/bkbus-core/src/router/actions.rs` finds nothing).
 
 ## Sol review
 
@@ -278,12 +339,18 @@ ART=$(mktemp -d "${TMPDIR:-/tmp}/sol-07c.XXXXXX")
 git diff <base>..HEAD > "$ART/diff"
 cat > "$ART/prompt.md" <<EOF
 Review the diff in $ART/diff, which implements docs/plans/m1-core-slice/07c-router-notify.md (read it) under
-docs/plans/m1-core-slice/00-architecture.md ("Trace contexts and tokens", "Action delivery", "Authorization") and
-docs/spec.md §10.4, §11.6, §12.1-12.4, §13.6 and Appendix E. Work read-only. Look for: a token path other than
-resolve_token; wrong caused_by, hops or generation from a token or an action; forged, stale and unverifiable tokens
-confused or not recorded with the presenter; an action delivered to a connection of another key or one not serving
-actions; an ack accepted from the wrong connection or for an old attempt; pending actions or executions lost or
-rerun across a restart; delivery after revocation; judge applying a check it claims not to, or omitting one it lists.
+docs/plans/m1-core-slice/00-architecture.md ("Trace codec", "Router parts and hooks", "Command outcomes", and the contracts
+"Trace contexts and tokens", "Action delivery", "Worker authority", "Authorization") and docs/spec.md §10.4, §11.6,
+§12.1-12.4, §13.6 and Appendix E. The diff includes the dry-run amendment of Task 0 under docs/amendments/: check it
+against Appendix E and gap #30. Work read-only. Look for: a token path other than resolve_token; resolve_token writing
+anything; a presenting operation without exactly one token-use record, refused ones and idempotent repeats included;
+wrong caused_by, hops or generation from a token or an action; forged, stale and unverifiable tokens confused (forged
+only for an authentication failure under a held key); an action delivered to a connection of another key or one not
+serving actions; an ack accepted from the wrong connection, for an old attempt, after its 5 s deadline or after record
+expiry; a re-offer sent straight back to the failed connection; the primary hold wrong; pending actions, executions or
+wake intents lost or rerun across a restart; an execution ended before the handler and every wake were done; delivery
+after revocation or key retirement; in-memory action state surviving a rolled-back turn; judge applying a check it
+claims not to, or omitting one it lists.
 Report numbered findings with severity, file:line, the problem and the fix.
 EOF
 codex exec -m gpt-6.2-sol -s read-only -C "$PWD" -o "$ART/report.md" - < "$ART/prompt.md" > "$ART/log" 2>&1
@@ -293,8 +360,8 @@ Verify each finding. Record it as fixed or declined, with a reason, in `docs/pla
 ## Handoff
 
 Update `handoff.md` in the unit's last commit with:
-- the commit range;
-- for 08: `ServerNotification::Action` carries `ActionDeliveryParams`; `Session::ack` reaches `Actions` through 07a's `on_ack` chain; `NotifyResult` and `PublishResult` carry `traceWarning`;
-- for 09: `TraceState::issue_token(wake_id, ctx, TokenKind::Wake, now)` for wake deliveries, `resolve_token` for `Session::wake`'s `traceToken`, `on_wake_started`/`on_wake_final` feed executions, `stub_wake_token` to delete when the real delivery lands;
-- for 10a: `judge`, `RequestSet`, `charge_dry_run`, `compile_draft`, `dry_run`, `dev_activate_action`, `dev_inbox`, `dev_trace`; `judge`'s result is a prediction (`would-accept`);
+- the commit range, and the amendment number written in Task 0;
+- for 08: `ServerNotification::Action` carries `ActionDeliveryParams`; `Session::ack` reaches `Actions` through 07a's `on_ack` chain; actions are offered in `on_served`; `NotifyResult` and `PublishResult` carry `traceWarning`;
+- for 09: `TraceState::issue_token(wake_id, ctx, TokenKind::Wake, now_ms)` for wake deliveries; in the `Wake` arm, `resolve_token` (pure) and then exactly one `log_token_use(.., "wake", Node | Repeat | Refused, ..)`, with refusals `Keep`, tested by 09's `token_use_logged_for_new_repeat_and_refused_wakes`; `mark_action_wake_delivered(wake_id)` when a held wake is delivered in a later turn; `on_wake_started` takes `WakeStarted` with `delivered_now`; `on_wake_final` feeds executions, including `LostInRestart` at start (a 09 restart test should cover an action whose handler ended before the crash); `stub_wake_token` to delete when the real delivery lands;
+- for 10a: `judge`, `RequestSet`, `charge_dry_run`, `compile_draft`, `dry_run`, `router::notify::notification_content` (the content step its dry-run recorder reuses), `dev_activate_action`, `dev_inbox`, `dev_trace`; `judge`'s result is a prediction (`would-accept`, Task 0's amendment);
 - the stubs remaining in the router after 07c (only `StubWakes`, replaced by 09).

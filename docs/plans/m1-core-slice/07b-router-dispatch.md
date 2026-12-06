@@ -1,68 +1,84 @@
 # 07b. Router: dispatch, invocation and authority
 
-**Goal:** the router decides every operation with one §11.5 procedure, accepts `publish`, queues and schedules dispatch invocations on the worker pool, admits them at the worker-ready boundary, and handles their host calls (KV, publish, wake through 07a's `WakePort`, notify through 07c), outcomes and the circuit breaker. It also owns trace contexts inside the node: `TraceParent`, `derive_child`, the hop and repetition limits, and trace-log nodes. Tokens are 07c's.
+**Goal:** the router decides every operation with one §11.5 procedure, accepts `publish`, queues and schedules dispatch invocations on the worker pool, admits them (and hosted action invocations) at the worker-ready boundary, and handles their host calls (KV, publish, wake through 07a's `WakePort`, notify through 07c), outcomes and the circuit breaker. It also owns trace contexts inside the node: `TraceParent`, `derive_child`, the hop and repetition limits, trace-log nodes and the per-use token log. The token codec is 07c's.
 
 **Crate:** `crates/bkbus-core` (adds `hmac`, `sha2`).
 
-**Spec passages (read before starting):** §5.4 (inactive, pause), §6.5 (view-hash exception), §7.1–7.2, §8.1–8.2, §8.5–8.6, §9.2 ("the bus does not trust the worker", worker memory and the slot derivation), §9.3, §9.4, §9.6 (act authority of superseded versions), §11.4–11.6, §12.1, §12.3, §13.7, Appendix B.2 (`publish`, `kv.*`), Appendix B.4.
+**Spec passages (read before starting):** §5.4 (inactive, pause), §6.5 (view-hash exception), §7.1–7.2, §8.1–8.2, §8.5–8.6, §9.2 ("the bus does not trust the worker", worker memory and the slot derivation, load failures), §9.3, §9.4, §9.6 (act authority of superseded versions), §10.1 (incompatible requests), §10.4 (action records, execution IDs), §11.4–11.6, §12.1–12.3, §13.7, Appendix B.2 (`publish`, `kv.*`), Appendix B.4.
 
-**Prerequisites:** 07a merged. Read `handoff.md`, `00-architecture.md` ("Authorization", "Worker authority", "Trace contexts and tokens" are normative here) and 07a's Interfaces (`RouterCtx`, `RouterPart`, `Effects`, `WakePort`, `StubWakes`, `FakeBackend`, `TestNode`). Note the base commit.
+**Prerequisites:** 07a merged. Read `handoff.md`, `00-architecture.md` ("Authorization", "Worker authority", "Trace contexts and tokens", "Trace codec", "Command outcomes" and "Router parts and hooks" are normative here) and 07a's Interfaces (`RouterCtx`, `RouterPart`, `Effects`, `TurnResult`, `Refusal`, `RefuseExt`, `WakePort`, `StubWakes`, `FakeBackend`, `TestNode`). Note the base commit.
 
 ## Global constraints
 
 - Every limit refusal (`rate-limited`, `overloaded`, `hop-limit`, `too-large`) is also counted with `audit_count_refusal(grantee, limit, minute)` (§13.7 audit aggregation).
 - `authorize` is the only implementation of §11.5 steps 1–9. Callers apply step 0 before it and step 10 after it (00 "Authorization"). Masking replaces the whole public error with `BusError::masked()`; the real reason goes to the trace log.
+- **Command outcomes (00).** Every handler of this unit returns `TurnResult<T>` and states each refusal's kind with `.keep()?` or `.discard()?`. `Keep` is used where bookkeeping must survive the refusal: an authorization denial's trace node, the hop-limit owner notice, audit counts of limit refusals, token-use records, and the invocation record's `last_act` and wake ordinal after a refused `act`. `Discard` is for a refusal found after the turn changed state it must not keep, and for storage failures (`From<StoreError>`).
+- **Staging (00 "Router parts and hooks").** `Dispatch` changes its in-memory state (queues and their byte accounting, slots, the round-robin cursor, invocation records, breaker mirrors, repetition notices) only through a per-turn stage: `finish_turn(true)` applies it, `finish_turn(false)` drops it. Every hook below writes to the stage too. `Effect::Spawn` and `Effect::OwnerNotice` go through `ctx.effects`, so a rolled-back turn starts nothing and notifies nobody.
 - JSON-profile failures are intrinsic: values arriving as JSON text in host calls are parsed with `bkbus_json::parse` and refused `invalid-payload` before step 0 (08 does the same for the API).
 - The actor accepts a side effect only in a turn where `now < authority_until` of the invocation's record, and refuses `act` when the record's mode cannot act. Grantee, listener, mode, version and trace come from the record, never from the worker.
+- **Repetition (§12.3) is checked only at invocation start** (Task 4), against the chain of the node about to invoke the listener. No publish or wake acceptance path calls `repetition_exceeded`; they check hops only (`derive_child`).
 - Live wake delivery and token round trips are not asserted here: 07b tests reach wakes only through the programmable `StubWakes` (09 and 11 assert delivery, #17).
 
 ## Review focus
 
-1. **One decision path.** No operation re-checks mode, policy, grant or version outside `authorize`; publish's per-topic limit is at step 10. Test: Task 2's error matrix through real replies.
+1. **One decision path.** No operation re-checks mode, policy, grant or version outside `authorize`; publish's per-topic limit is at step 10. Test: Task 5's error matrix through real replies.
 2. **Masking.** A caller with no grant and no ownership learns nothing from code, message or data. Test: `masked_error_has_no_message_or_data`.
-3. **Worker authority.** Admission re-checks; a host call past `authority_until` or an `act` from a compute-only record changes nothing. Tests in Task 5.
-4. **Breaker classification.** Refused-downstream only for errors and traps after a refused **last** act; load failures as §9.2/§8.6 say. Tests in Task 5.
+3. **Worker authority.** Admission re-checks, for dispatch and for actions; a host call past `authority_until` or an `act` from a compute-only record changes nothing. Tests in Task 5.
+4. **Breaker classification.** Refused-downstream only for errors and traps after a refused **last** act; a timeout counts only when the ticket's `cutoff` is `ListenerDeadline`; every load failure suspends the listener and never counts. Tests in Task 5.
 5. **Fairness.** Per-grantee slot ceiling derived from listeners; round robin across grantees. Tests in Task 4.
+6. **Commit and rollback.** Refusals that must leave a record use `Refusal::Keep`; dispatch state of a rolled-back turn is gone. Tests in Tasks 3 and 5.
 
 ## Module layout (07b's files)
 
 ```
 crates/bkbus-core/src/router/
-  trace.rs     TraceState, TraceParent, derive_child, chain keys, hop and repetition limits, trace-log nodes, action contexts
+  trace.rs     TraceState, derive_child, chain keys, hop and repetition limits, trace-log nodes, action contexts,
+               Resolved, TokenUseResult, log_token_use, the resolve_token stub
   authz.rs     Op, Authorized, Denial, Router::authorize, RouterCtx::authorize, entry_version_accepted, the static step functions
   publish.rs   Session::publish, publish_internal, envelope
-  queue.rs     per-listener queues, node byte budget, projection, Dispatch (the RouterPart)
-  sched.rs     slots, round robin, slot ceilings, invocation start, WorkerSpec building
-  invoke.rs    invocation records, admission, host calls, outcomes, breaker, load failures
+  queue.rs     per-listener queues, node byte budget, projection, Dispatch (the RouterPart) and its stage
+  sched.rs     slots, round robin, slot ceilings, invocation start, repetition check, WorkerSpec building
+  invoke.rs    invocation records, admission, host calls, outcome classification (EndClass), breaker, load failures
   kv.rs        KV operations (API and host calls)
 ```
 
 ## Interfaces
 
-**Consumed from 07a:** `TraceParent`, `TokenOrigin`, `RouterCtx` (07b adds the field `trace: &'a mut TraceState` at `ext(07b)`), `RouterPart`, `Effect::{Spawn, Prepare, OwnerNotice, Send}`, `PrepareJob::Compile`, `WakePort`, `WakeRequest`, `KeySpec`, `WakeAccepted`, `StubWakes`, `FakeBackend`/`FakeStep`, `TestNode`, `NodeSnapshot` and its views, `Limits`, `TokenBucket`, `RollingWindow`, `share_for`. 07b replaces the `stubs` arms `Publish`, `Kv`, `Admit`, `HostCall` and `Ended`, and adds `dispatch: Dispatch` to `Router` at `ext(07b)`.
+**Consumed from 07a:** `TraceParent`, `TokenOrigin`, `WakeRequest`, `KeySpec`, `WakeAccepted`, `WakeStarted`, `EndClass` (00 "Wakes", data in `router/wake_port.rs`), `RouterCtx` (07b adds the field `trace: &'a mut TraceState` at `ext(07b)`), `RouterPart` (hooks `on_grants_changed`, `on_grantee_blocked`, `on_paused`, `on_topic_version`, `on_tick`, `on_automation_activated`, `on_resume_listener`, `finish_turn`, `shutdown`, and the hosted-action hooks `on_action_admit`, `on_wake_started`, `on_action_ended`), `GrantChange`, `TurnResult`, `Refusal`, `RefuseExt`, `Effect::{Spawn, Prepare, OwnerNotice, Send}`, `PrepareJob::Compile`, `WakePort`, `StubWakes`, `FakeBackend`/`FakeStep`, `TestNode` (incl. `recording_part`, `fail_next_commit`, `seed_grant`, `seeded_session`), `NodeSnapshot` and its views, `Limits`, `TokenBucket`, `RollingWindow`, `share_for`. From 06: `InvocationTicket` with `cutoff`, `Cutoff`, `AdmitRefusal`, `InvocationEnd`. 07b replaces the `stubs` arms `Publish`, `Kv`, `Admit`, `HostCall` and `Ended`, and adds `dispatch: Dispatch` to `Router` at `ext(07b)`.
 
 **Produced:**
 
 ```rust
-// trace.rs. TraceParent and TokenOrigin are data types in 07a's wake_port.rs:
-//   Root; Stale(TokenOrigin): an authentic expired token, a new trace whose first node records "staleParent" (§12.2);
-//   Token(TokenOrigin): from 07c's resolve_token; Node { node_id, ctx, names }: a delivered event or an action node inside the node.
-pub(crate) struct TraceState { /* trace key (sealed meta "trace_key", id "trace_key_id"), repetition notices */ }
+// trace.rs. TraceParent and TokenOrigin are 07a's data (00 "Wakes"):
+//   Root; Stale { origin, presenter }: an authentic expired token, a new trace whose first node records staleParent (§12.2);
+//   Token { origin, presenter }: from resolve_token; Node { node_id, ctx, names }: a delivered event or an action node inside the node.
+pub(crate) struct TraceState { /* trace key (sealed meta "trace_key", id "trace_key_id"); nothing else in memory */ }
 impl TraceState {
     pub fn load_or_create(tx: &mut WriteTx) -> Result<TraceState, StoreError>;   // 07c's codec uses the same key
     pub fn chain_key(&self, e: &ChainEntry) -> ChainKey;     // first 8 bytes of HMAC-SHA-256(key, grantee ‖ 0x00 ‖ listener ID)
     pub fn derive_child(&mut self, effects: &mut Effects, parent: &TraceParent, listener: Option<&ChainEntry>) -> Result<TraceContext, BusError>;
-        // Root, Stale → new trace; Token(o) → same trace and generation, caused_by o.origin_node_id, hops o.hops + 1, chain o.chain;
+        // Root, Stale → new trace; Token { origin: o, .. } → same trace and generation, caused_by o.origin_node_id, hops o.hops + 1, chain o.chain;
         // Node → same trace and generation, caused_by node_id, hops + 1, chain + chain_key(listener) when Some.
-        // hops > hop_limit → HopLimit and Effect::OwnerNotice (§12.3)
+        // hops > hop_limit → HopLimit and Effect::OwnerNotice (§12.3); the caller refuses with Refusal::Keep so the notice runs
     pub fn action_context(&self, notification: &TraceContext, notification_id: &str) -> TraceContext;  // same trace, new generation, hops 0, empty chain (§12.1)
-    pub fn repetition_exceeded(&self, ctx: &TraceContext, listener: &ChainEntry) -> bool;   // ≥ repetition_limit occurrences of its key
-    pub fn notice_repetition(&mut self, effects: &mut Effects, trace_id: &str, listener: &ChainEntry);  // once per (trace, listener)
+    pub fn repetition_exceeded(&self, ctx: &TraceContext, listener: &ChainEntry) -> bool;   // ≥ repetition_limit occurrences of its key; called only by sched.rs
     pub fn log_node(&mut self, tx: &mut WriteTx, rec: TraceRecord, now_ms: i64);   // 04's trace_append with the caps of §12.4
+    // 00 "Trace codec":
+    pub fn resolve_token(&self, token: Option<&str>, presenter: &str, now_ms: i64) -> Resolved;
+        // stub: replaced by 07c Task 1. None → Resolved { parent: Root, warning: None, state: None, presenter };
+        // Some(_) → Resolved { parent: Root, warning: None, state: Some(TokenState::Unverifiable), presenter }. Pure, writes nothing.
+    pub fn log_token_use(&mut self, tx: &mut WriteTx, r: &Resolved, op: &'static str, result: TokenUseResult, now_ms: i64);
+        // no-op when r.state is None. Otherwise a trace-log `token` record { presentedBy, token: state, operation,
+        // result: {nodeId} | {repeatOf} | {refused: <code>} }, under the origin's trace ID for Valid and Stale, else under the created
+        // node's trace ID, else under its own record ID. With Node(id) it also writes the created node's `token`, `presentedBy` and,
+        // for Stale, `staleParent: { traceId, nodeId }` onto that node (04's trace_set_token; 00 "Trace codec"), whatever the state
 }
+pub(crate) struct Resolved { pub parent: TraceParent, pub warning: Option<TraceWarning>, pub state: Option<TokenState> /* None: no token */,
+    pub presenter: String }                                                                                                 // 00
+pub(crate) enum TokenUseResult { Node(String), Repeat(String), Refused(ErrorCode) }                                       // 00
 pub(crate) struct TraceRecord { pub trace_id: String, pub node_id: String,
     pub kind: &'static str /* event | delivery | wake | notification | action | denial | drop | token */,
-    pub topic: Option<String>, pub publisher: Option<String>, pub record: Value /* metadata only: caused_by, generation, hops, chain names, codes */ }
+    pub topic: Option<String>, pub publisher: Option<String>, pub record: Value /* metadata only: caused_by, generation, hops, chain names, codes, outcome */ }
 
 // authz.rs
 pub(crate) enum Op<'a> {
@@ -70,62 +86,69 @@ pub(crate) enum Op<'a> {
     Deliver { sub: &'a SubscriptionView, event_version: u32 },              // payload already validated at publish
     Wake { participant: &'a str, entry: &'a str, entry_version: Option<u32> /* Some from the API, None hosted */, payload: &'a Value },
     Notify { notification: &'a Value },
-    ActionDelivery,                                                        // the notifier, at each action delivery (07c)
+    ActionDelivery,                                                        // the notifier, at each action delivery and hosted action admission
 }
 pub(crate) struct Authorized { pub implicit: bool, pub grant: Option<GrantView>, pub version: u32 }
 pub(crate) struct Denial { pub step: u8, pub real: BusError, pub public: BusError /* real, or BusError::masked() */ }
 impl Router { pub(crate) fn authorize(s: &NodeSnapshot, caller: &Grantee, op: &Op<'_>) -> Result<Authorized, Denial>; }  // pure, no I/O
 impl RouterCtx<'_> { pub fn authorize(&mut self, caller: &Grantee, op: Op<'_>) -> Result<Authorized, BusError>; }
-    // on denial: trace-log `denial` node {caller, op, object, step, real code}; returns Denial.public
+    // on denial: trace-log `denial` node {caller, op, object, step, real code}; returns Denial.public.
+    // Callers refuse with `.keep()?` so the denial node is committed.
 pub(crate) fn entry_version_accepted(entry: &EntryView, requested: Option<u32>, grant: Option<&GrantView>) -> bool;  // §10.1, step 8
+pub(crate) fn wake_request_incompatible(entry: &EntryView, grant: &GrantView) -> bool;   // §10.1 exception, step 7 (Task 2)
 pub(crate) mod steps { /* step_1 … step_9 as separate functions over &NodeSnapshot; 07c's judge calls the static ones */ }
 
 // publish.rs
 pub(crate) fn publish_internal(ctx: &mut RouterCtx, d: &mut Dispatch, caller: &Grantee, p: PublishParams, parent: TraceParent)
-    -> Result<PublishResult, BusError>;   // the API path and the hosted act.publish
+    -> TurnResult<PublishResult>;   // the API path (after token resolution) and the hosted act.publish
 
 // queue.rs, sched.rs
-pub(crate) struct Dispatch { /* queues, slots, invocation records, breakers */ }   // implements RouterPart
+pub(crate) struct Dispatch { /* committed state + per-turn stage: queues, slots, invocation records, breakers, repetition notices */ }   // implements RouterPart
 pub(crate) enum WorkItem { Event(Queued), Action(ActionWork) }
-pub(crate) struct ActionWork { pub execution_id: String, pub grantee: Grantee, pub listener_id: String, pub version: Hash,
-    pub action: NotificationAction, pub parent: TraceParent /* Node: the action node */ }
+pub(crate) struct ActionWork { pub execution_id: String, pub grantee: Grantee /* the notifier */, pub listener_id: String, pub version: Hash /* code hash */,
+    pub record_expires_at_ms: i64 /* the action record's expiry */, pub action: NotificationAction, pub parent: TraceParent /* Node: the action node */ }
 impl Dispatch { pub(crate) fn enqueue_action(&mut self, ctx: &mut RouterCtx, w: ActionWork); }   // 07c's hosted actions use the same slots and admission
 pub(crate) fn slot_ceiling(s: &NodeSnapshot, g: &Grantee) -> u8;   // §9.2: min(4, dispatch listeners + 1 if any module has an action handler)
 
 // invoke.rs
 pub(crate) struct InvocationRecord { pub id: String, pub delivery_id: String, pub grantee: Grantee, pub listener_id: String,
     pub version: Hash, pub mode: HandlerMode, pub parent: TraceParent /* Node: the delivered event or action node */,
-    pub state: InvState /* Started | Admitted { authority_until: Instant } */, pub act_authority: bool, pub wake_ordinal: u32,
-    pub last_act: Option<LastAct /* Accepted | Refused(ErrorCode) */>, pub action_execution: Option<String>, pub expires_at_ms: Option<i64> }
-pub(crate) fn notify_hosted(ctx: &mut RouterCtx, rec: &InvocationRecord, notification: Value) -> Result<ActReply, BusError>;
-    // stub returning not-permitted; replaced by 07c Task 2
+    pub state: InvState /* Started | Admitted { authority_until: Instant, cutoff: Cutoff } */, pub act_authority: bool, pub wake_ordinal: u32,
+    pub last_act: Option<LastAct /* Accepted | Refused(ErrorCode) */>, pub action_execution: Option<String>,
+    pub expires_at_ms: i64 /* the event's expiry, or the action record's */ }
+pub(crate) fn classify(end: &InvocationEnd, rec: &InvocationRecord) -> (EndClass, Option<ErrorCode>);   // Task 5's table
+pub(crate) fn notify_hosted(ctx: &mut RouterCtx, rec: &InvocationRecord, notification: Value) -> TurnResult<ActReply>;
+    // stub returning not-permitted (Keep); replaced by 07c Task 2
 ```
-`Session::publish` resolves `traceToken` through `resolve_token_stub(token) -> (TraceParent::Root, None)` in `publish.rs` (stub: replaced by 07c Task 1, which calls `TraceState::resolve_token`).
+`TokenState` is added to `bkbus_proto` (ungated, kebab-case on the wire) by Task 1, because `Resolved` needs it. `Session::publish` calls `ctx.trace.resolve_token`, whose 07b body is the stub above (07c Task 1 replaces the body and moves it to `tokens.rs`; the call site does not change).
 
 ---
 
-### Task 1: trace context, chain keys, hop and repetition limits, trace-log nodes
+### Task 1: trace context, chain keys, hop and repetition limits, trace-log nodes, token-use log
 
-**Files:** `router/trace.rs`, `router/mod.rs` (`ext(07b)`: the `trace` field of `RouterCtx`, created at start with `load_or_create`), test `tests/trace.rs`.
+**Files:** `router/trace.rs`, `bkbus-proto` (`TokenState`), `router/mod.rs` (`ext(07b)`: the `trace` field of `RouterCtx`, created at start with `load_or_create`), test `tests/trace.rs`.
 
-The trace log stores the names next to each node: a `Node` parent carries its `names`; a child created by a listener has `names + [listener]`. For a `Token` parent the names are copied from the origin node's trace-log record while it is retained, else recorded as hex keys.
+The trace log stores the names next to each node: a `Node` parent carries its `names`; a child created by a listener has `names + [listener]`. For a `Token` parent the names are copied from the origin node's trace-log record while it is retained, else recorded as hex keys. `TraceState` keeps nothing in memory but the key, so it needs no staging; the per-(trace, listener) repetition notice set lives in `Dispatch`'s stage (Task 4).
 
 - [ ] **Step 1: tests:**
   - `root_has_new_ids_and_zero_hops` (`traceId` 32 hex, generation `g_<ulid>`, `caused_by` none);
   - `child_of_node_links_to_it` (parent `Node { node_id: "E1", ctx(hops 2) }`, listener `owner/lupe-mail`: `caused_by == "E1"`, hops 3, same trace and generation, chain = parent chain + that listener's key);
-  - `child_of_token_origin` (`Token(o)` with `o.hops == 1`: `caused_by == o.origin_node_id`, hops 2, generation `o.generation`; the node's trace-log record names the presenter);
-  - `stale_parent_starts_new_trace_with_link` (`Stale(o)`: new `traceId`, hops 0, and the node's record has `staleParent: { traceId: o.trace_id, nodeId: o.origin_node_id }` and the presenter);
+  - `child_of_token_origin` (`Token { origin: o, presenter: "gmailtray" }` with `o.hops == 1`: `caused_by == o.origin_node_id`, hops 2, generation `o.generation`);
+  - `stale_parent_starts_new_trace` (`Stale { origin: o, presenter }`: new `traceId`, hops 0, `caused_by` none);
+  - `created_node_carries_token_fields` (`log_node` of a node `E`, then `log_token_use(&Resolved { Stale .. }, "publish", Node("E"))` → `E`'s stored row has `token: "stale"`, `presentedBy`, `staleParent: { traceId: o.trace_id, nodeId: o.origin_node_id }`; with a `Token { .. }` parent → `token: "valid"`, `presentedBy`, no `staleParent`; with `Root` and state `Forged` or `Unverifiable` → that state and `presentedBy`; with `state: None` → none of the three and no `token` record);
+  - `log_token_use_records_each_use` (three calls for one `Resolved`, results `Node("E1")`, `Repeat("E0")`, `Refused(NotGranted)` → three `token` records with `presentedBy`, `token`, `operation`, and `result` `{nodeId}`, `{repeatOf}`, `{refused: "not-granted"}`; a `Valid` use is filed under the origin's trace ID, an `Unverifiable` refused use under its own record ID);
+  - `resolve_token_stub_is_pure` (`resolve_token(Some("x"), ..)` writes nothing and returns `Root`, no warning, state `Unverifiable`; `None` → state `None`);
   - `chain_key_is_keyed_hash` (same entry, two keys → different values; fixed key → value from a Python HMAC in the comment);
   - `chain_key_separates_grantee_and_listener` (`("a","bc")` ≠ `("ab","c")`);
   - `hop_17_refused` (`HopLimit`, one `Effect::OwnerNotice`);
   - `action_context_new_generation_hops_zero`;
-  - `fifth_repetition_detected_and_noticed_once` (a listener 4 times in the chain → `repetition_exceeded`; two notices for one trace → one `OwnerNotice`);
+  - `fifth_repetition_detected` (a listener 4 times in the chain → `repetition_exceeded`; 3 times → not);
   - `trace_log_records_names_not_keys` (`log_node` for a child: the stored record lists `{grantee, listenerId}` pairs).
-- [ ] **Steps 2–5:** run (fail), implement, run (pass), commit `07b: trace context and loop limits`.
+- [ ] **Steps 2–5:** run (fail), implement, run (pass), commit `07b: trace context, loop limits, token-use log`.
 
 ### Task 2: authorization procedure (§11.4–11.5)
 
-**Files:** `router/authz.rs`, test `tests/authz.rs` (pure cases over a `SnapshotBuilder` snapshot, plus matrix cases through `TestNode`).
+**Files:** `router/authz.rs`, test `tests/authz.rs` (pure cases over a `SnapshotBuilder` snapshot). The matrix through real replies is at the end of Task 5, once publish and host calls exist.
 
 Steps (00 "Authorization"; numbers as §11.5):
 1. paused → `BusPaused`.
@@ -138,8 +161,8 @@ Steps (00 "Authorization"; numbers as §11.5):
    - `Deliver`: the subscription's view, or `full`, is in `grantableViews.observe` (a named view is never wider than `full`);
    - `Wake`: by anyone but the entry's participant, `wakeableBy` admits the waker (`self` nobody, `automations` only automations, `granted` anyone);
    - `Notify`, `ActionDelivery`: none.
-7. grant → `NotGranted`: an unexpired, unsuspended current revision for (capability, object, active version); view equal to the subscription's or `full`; every field of the effective field set in the grant with the same field schema hash; the recorded payload schema hash (trigger), entry contract (wake) and topic contract hash match the current ones. `Notify` and `ActionDelivery` need a `notify` grant (no implicit right, automations included).
-8. version → `SchemaVersionConflict`: `Trigger.schema_version` is the active version (§8.2); `Deliver.event_version` is the active version and the subscription is active for it (`schemaVersions`, or the view-hash exception of §6.5); `Wake` per `entry_version_accepted` (API: the active version, or an earlier one with the same schema hash and `doc` hash; hosted: the active version is in the grant's `entryVersions` (or the version recorded at approval), or shares a schema hash with one of them, §10.1).
+7. grant → `NotGranted`: an unexpired, unsuspended current revision for (capability, object, active version); view equal to the subscription's or `full`; every field of the effective field set in the grant with the same field schema hash; the recorded payload schema hash (trigger), entry contract (wake) and topic contract hash match the current ones. `Notify` and `ActionDelivery` need a `notify` grant (no implicit right, automations included). **A suspended, expired or wrong-version grant fails here, whatever step 8 would say.** One exception (§10.1 incompatible request, 00 "Authorization"): for `Wake`, if the caller's only matching grant is a `wake` grant suspended with reason `entry-contract` and `wake_request_incompatible(entry, grant)` holds (its request lists no entry version sharing the active version's schema hash), the request is **inactive**, not denied here: step 7 hands it to step 8 marked incompatible.
+8. version → `SchemaVersionConflict`: `Trigger.schema_version` is the active version (§8.2); `Deliver.event_version` is the active version and the subscription is active for it (`schemaVersions`, or the view-hash exception of §6.5); `Wake` per `entry_version_accepted` (API: the active version, or an earlier one with the same schema hash and `doc` hash; hosted: the active version is in the grant's `entryVersions` (or the version recorded at approval), or shares a schema hash with one of them, §10.1). A `Wake` marked incompatible by step 7 always fails here; the caller holds a grant, so it is never masked. Step 8 is otherwise reached only with a grant that passed step 7 or an implicit right.
 9. payload → `InvalidPayload`: `Trigger` against the active topic schema, `Wake` against the entry schema (`RootKind::WakeEntry`), each with `StepMeter::new(100_000)`; `Notify`: the `Notification` decodes (unknown fields refused), at most 3 actions, labels at most 32 characters, action IDs follow §5.3 and are unique, `data` at most 4 KiB serialized. (Cutting and sanitizing `title`/`body` are 07c's, after authorization, and never refuse.)
 
 **Masking:** at the end of `authorize`, if the caller neither owns the object nor holds any grant on it (suspended grants count), a denial from steps 3, 4, 6, 7 or 8 gets `public = BusError::masked()`: code `not-granted`, the fixed message, no data. Steps 1, 2 and 9 are never masked (9 is reached only after 7 or 5 passed). `Notify`/`ActionDelivery` have no object and are never masked.
@@ -150,6 +173,7 @@ Steps (00 "Authorization"; numbers as §11.5):
   - `step3_target_disabled_hidden_without_grant` (`real == ParticipantDisabled`, `public == masked`);
   - `step3_target_disabled_visible_with_suspended_grant`;
   - `step4_unknown_topic_hidden` (`real == UnknownTopic`, `public == masked`);
+  - `step4_unknown_topic_visible_with_suspended_grant` (`public == UnknownTopic`);
   - `step5_own_topic_needs_no_grant`;
   - `step6_trigger_on_collect_topic_forbidden` (own topic too);
   - `step6_view_not_grantable` (`grantableViews.observe == ["summary"]`, subscription view `headers` → `PolicyForbids` for a caller holding some grant on the topic);
@@ -157,12 +181,14 @@ Steps (00 "Authorization"; numbers as §11.5):
   - `step6_wakeable_by_automations` (participant waker → `PolicyForbids`; automation → passes);
   - `step6_own_entry_ignores_wakeable_by_self`;
   - `step7_field_hash_mismatch`; `step7_full_grant_covers_named_view`; `step7_suspended_and_expired_grants_deny`; `step7_contract_hash_mismatch_denies`;
-  - `step8_wrong_version` (`real == SchemaVersionConflict`, public as is when the caller holds a grant);
+  - `step7_suspended_grant_wrong_version_not_granted` (suspended trigger grant, `schema_version` ≠ active → `step == 7`, `real == NotGranted`, public as is);
+  - `step7_entry_contract_suspension_compatible_not_granted` (a `wake` grant suspended for `entry-contract`, request lists v1, active v2 has v1's schema hash and another `doc` → `step == 7`, `NotGranted`);
+  - `step8_current_grant_wrong_version_conflict` (`real == SchemaVersionConflict`, `step == 8`, public as is);
+  - `step8_incompatible_wake_request_conflict` (§10.1: a `wake` grant suspended for `entry-contract`, request lists only v1, active v2 has another schema hash → `step == 8`, `real == public == SchemaVersionConflict`; the same grant suspended for another reason → `step == 7`, `NotGranted`);
   - `step8_wake_earlier_version_same_schema_and_doc_accepted`, `step8_wake_earlier_version_other_doc_refused`;
   - `step9_after_grant` (no grant, invalid payload → masked `not-granted`, not `InvalidPayload`);
   - `step9_notification_label_33_refused`, `step9_four_actions_refused`, `step9_duplicate_action_ids_refused`;
-  - `masked_error_has_no_message_or_data` (the public error equals `BusError::masked()` field by field; the trace log holds a `denial` node with the real code and step).
-- [ ] **Step 1b: matrix through real replies (#2).** `foreign_target_error_matrix`: targets {missing topic, publisher disabled, `triggerableBy: publisher-only`, wrong `schemaVersion`} × caller grants {absent, suspended, current}. For each cell, the JSON-RPC-level `BusError` from `Session::publish` (a seeded participant session) and the `BusErrorWire` from a hosted `act.publish` (an automation scripted with `FakeStep::Call`, reply read with `fake.replies`) are asserted exactly: absent → masked in all four rows; suspended and current → the real codes (`UnknownTopic` for a removed topic whose grant is suspended, `ParticipantDisabled`, `PolicyForbids`, `SchemaVersionConflict`). The same matrix for `Op::Wake` (missing entry, owner disabled, `wakeableBy: self`, other `entryVersion`) runs through `ctx.authorize` in a `testing` command, since the wake call path is 09's (09 re-runs it through `Session::wake` and `act.wake`). Also `wake_refused_after_entry_contract_suspension` (07a's `entry_new_version_suspends_wake_grants` state, then `Op::Wake` → `NotGranted`, public as is: the caller holds a suspended grant).
+  - `masked_error_has_no_message_or_data` (the public error equals `BusError::masked()` field by field; `ctx.authorize` in a `testing` command wrote a `denial` node with the real code and step, still present after the turn).
 - [ ] **Steps 2–5:** run (fail), implement `authorize` as a straight-line function over `&NodeSnapshot` (no I/O), run (pass), commit `07b: authorization procedure`.
 
 ### Task 3: publish
@@ -172,25 +198,31 @@ Steps (00 "Authorization"; numbers as §11.5):
 **Interfaces (produces):** the `Session::publish` handler and `publish_internal`.
 
 Order:
+- **Token (API only):** `let r = ctx.trace.resolve_token(p.trace_token.as_deref(), caller.as_str(), now_ms)` first. It is pure, so every later exit can log the use.
 - **Decode:** the API path arrives profile-checked (08); the hosted path parses `payload` text with `bkbus_json::parse` (`InvalidPayload`).
 - **Step 0 (caller):** payload at most 64 KiB serialized (`TooLarge`); 100/s per participant (bucket 1_000; a hosted publish counts against the automation's bucket) → `RateLimited` with `retryAfterMs`.
 - **Steps 1–9:** `ctx.authorize(caller, Op::Trigger { topic, schema_version, payload })`.
-- **Trace parent:** API: `resolve_token_stub` (07c replaces it); hosted: the invocation's `TraceParent::Node`.
-- **Step 10 (object):** 10/s per (participant, topic) (bucket 100) → `RateLimited`; `derive_child` → `HopLimit`; the node byte budget: if dropping the oldest events of the largest queues cannot fit the projected copies, `Overloaded` before acceptance (Task 4's `fits`).
+- **Trace parent:** API: `r.parent`; hosted: the invocation's `TraceParent::Node`.
+- **Step 10 (object):** 10/s per (participant, topic) (bucket 100) → `RateLimited`; `derive_child` → `HopLimit` (hops only; no repetition check, §12.3); the node byte budget: if dropping the oldest events of the largest queues cannot fit the projected copies, `Overloaded` before acceptance (Task 4's `fits`).
 - **Envelope (§7.1):** `id` = ULID; `source = { node, participant: caller.as_str(), verified }` (false for slice participants, true for automations); `time` = now (RFC 3339 ms `Z`); `expiresAt` = now + `expiresInMs`, default 15 min, clamped to 24 h; `signature: null`.
-- Trace-log `event` node (metadata only); enqueue for each eligible subscription (Task 4). The reply does not wait for listeners.
+- Trace-log `event` node (metadata only; on the API path `log_token_use` with `Node(event_id)` adds the token fields to it, below); enqueue for each eligible subscription (Task 4). The reply carries `traceWarning` from `r.warning` and does not wait for listeners.
+- **Token-use log:** when a token was presented (`r.state.is_some()`), the `Session::publish` handler calls `log_token_use(&r, "publish", ..)` exactly once in the turn, whatever happened: `Node(event_id)` on success, `Refused(real code)` on any refusal. API `publish` has no idempotency key (B.2), so it is never a `Repeat`.
+- **Refusal kinds:** every refusal above is `Refusal::Keep`. It commits only bookkeeping (audit counts, the denial node, the hop-limit notice, the token-use record, the rate tokens taken); the envelope, the event node and the queue entries are written after the last check, so a refused publish changed nothing else. Storage failures are `Discard` (`From<StoreError>`).
 
 - [ ] **Step 1: tests:**
   - `publish_returns_event_id_before_delivery` (FakeBackend sees no invoke before the reply; 26-char ULID);
   - `payload_65537_bytes_too_large`;
   - `per_participant_limit_is_step_0` (a caller with no grant: after 1_000 masked refusals in a burst, the next → `RateLimited`);
   - `per_topic_limit_is_step_10` (a granted caller with per-participant headroom: 100 pass, the 101st → `RateLimited` with `retryAfterMs`; an ungranted caller publishing 200 times to the same topic gets masked `not-granted` every time, never the per-topic refusal);
-  - `wrong_schema_version_conflict`;
+  - `wrong_schema_version_conflict` (a current grant: `SchemaVersionConflict`);
   - `expires_default_15_min_and_clamped_to_24h`;
-  - `hop_limit_from_invocation_parent` (a hosted publish whose event parent has hops 16 → `HopLimit` in the reply);
+  - `hop_limit_from_invocation_parent` (a hosted publish whose event parent has hops 16 → `HopLimit` in the reply; the owner notice was committed: one `OwnerNotice` row after the turn);
+  - `denial_node_survives_refused_publish` (an ungranted publish → masked reply; the trace log holds the `denial` node with the real code after the turn);
   - `publish_to_collect_topic_policy_forbids`;
   - `source_participant_is_never_from_caller_claim`;
-  - `hosted_publish_invalid_json_text_refused` (`payload: "{\"a\":1,\"a\":2}"` → `invalid-payload` before any rate bucket is taken).
+  - `hosted_publish_invalid_json_text_refused` (`payload: "{\"a\":1,\"a\":2}"` → `invalid-payload` before any rate bucket is taken);
+  - `token_use_logged_once_per_publish` (with `traceToken`: an accepted publish → exactly one `token` record, `presentedBy` the caller, `operation: "publish"`, `result: {nodeId: <event id>}`; an ungranted publish with a token → masked reply and exactly one `token` record with `result: {refused: "not-granted"}`; a `rate-limited` one → one record with `{refused: "rate-limited"}`; a publish without a token → no `token` record). The state is not asserted here (the stub says `unverifiable`; 07c asserts the states);
+  - `publish_rolled_back_leaves_no_queue_entry` (`fail_next_commit`, then a publish that would enqueue for one listener → error `overloaded`, no queued event, no `Effect::Spawn`, `fits` reports the same free bytes as before; the next publish is queued and invoked normally).
 - [ ] **Steps 2–5**, commit `07b: publish`.
 
 ### Task 4: queues, eligibility, projection, scheduling
@@ -208,15 +240,17 @@ impl Dispatch { fn fits(&self, bytes: usize) -> bool; fn enqueue_event(&mut self
                 fn schedule(&mut self, ctx: &mut RouterCtx); }   // fills free slots; called after every command that can free or add work
 ```
 Rules:
-- **Eligible:** subscriptions to the topic whose grantee is active, whose subscription is active and whose listener is not suspended (load failure, breaker hold), and that pass `ctx.authorize(Op::Deliver)`.
+- **Staging:** every method above works on the turn's stage (Global constraints); `fits` reads the staged accounting.
+- **Eligible:** subscriptions to the topic whose grantee is active, whose subscription is active and whose listener is not suspended (load failure, breaker cool-down or hold; Task 5), and that pass `ctx.authorize(Op::Deliver)`.
 - **Projection:** the payload reduced to the effective field set; `trace` reduced to `{traceId, hops}`; `signature` dropped (§7.2). `bytes` is the serialized size of the projected payload.
 - **Per-listener bound:** 1 000 events and 4 MiB, each subscribed topic getting an equal share (`limit / topics`). On overflow, drop the oldest event of the topic using the most of the queue. Drops go to the trace log.
 - **Node bound:** 64 MiB across all queues. Beyond it, drop the oldest events of the largest queues; if that is not enough, the publish fails with `Overloaded` before acceptance (Task 3).
-- **Scheduling:** a listener's dispatch invocations never overlap; 32 slots per node; per grantee at most `slot_ceiling` = min(4, one per dispatch listener + 1 if any module has a notification-action handler) (§9.2; in the slice an automation has one listener, so 1 or 2); free slots go round-robin across grantees with waiting work, in arrival order within a grantee; `WorkItem::Action` (07c) is not blocked behind the listener's dispatch order but uses the same slots; a listener whose 600/min bucket is empty stays queued, never dropped; an event that expires while waiting is dropped.
-- **Invocation start:** re-authorize (`Op::Deliver`, "at the moment the operation would take effect"); repetition check (`repetition_exceeded` → skip, record a drop, `notice_repetition`); `invocation_id` and `delivery_id` = fresh ULIDs (§8.2 `deliveryId`, recorded in the invocation record, the trace-log `delivery` node and the outcome row); `timeout` = min(listener `timeoutMs` or 1 000, topic `maxListenerTimeoutMs`, 5 000); record the invocation (Task 5); `InvocationRequest { invocation_id, spec, module_id, handler: Handler::Dispatch(envelope), timeout, time_zone: cfg.time_zone, utc_offset_minutes: from the wall clock }`; queue `Effect::Spawn(req)`.
-- **WorkerSpec:** one `Arc<WorkerSpec>` per (grantee, active version), `max_in_flight = slot_ceiling`, modules from 07a's bound `ModuleRef`. After a restart the in-memory cache is empty: `backend.cached(key)` misses, so the scheduler queues `Effect::Prepare(PrepareJob::Compile { grantee, key, files, entry })` and the listener's work waits until the compiled module is bound; a compile failure is an initial load failure (Task 5).
+- **Scheduling:** a listener's dispatch invocations never overlap; 32 slots per node; per grantee at most `slot_ceiling` = min(4, one per dispatch listener + 1 if any module has a notification-action handler) (§9.2; in the slice an automation has one listener, so 1 or 2); free slots go round-robin across grantees with waiting work, in arrival order within a grantee; `WorkItem::Action` (07c) is not blocked behind the listener's dispatch order but uses the same slots; a listener whose 600/min bucket is empty stays queued, never dropped; an event that expires while waiting is dropped. A listener in breaker cool-down gets no slot; once the cool-down has passed it gets exactly one (the probe) until that invocation ends (Task 5).
+- **Invocation start (event):** re-authorize (`Op::Deliver`, "at the moment the operation would take effect"); **repetition check, the only one in the node** (§12.3: `repetition_exceeded(event ctx, listener)` → skip, record a `drop` node; the first skip per (trace, listener) queues one `Effect::OwnerNotice`, remembered in the stage); `invocation_id` and `delivery_id` = fresh ULIDs (§8.2 `deliveryId`, recorded in the invocation record, the trace-log `delivery` node and the outcome row); `timeout` = min(listener `timeoutMs` or 1 000, topic `maxListenerTimeoutMs`, 5 000); record the invocation (Task 5) with mode `Dispatch` and `expires_at_ms` = the event's expiry; `InvocationRequest { invocation_id, spec, module_id, handler: Handler::Dispatch(envelope), timeout, time_zone: cfg.time_zone, utc_offset_minutes: from the wall clock }`; queue `Effect::Spawn(req)`.
+- **Invocation start (action):** no repetition check (an action context has an empty chain, §12.1); record the invocation with mode `Action`, `action_execution = Some(execution_id)`, `expires_at_ms = record_expires_at_ms`, `parent` = the action node; `handler: Handler::Action(action)`, `timeout` = the listener's as above; queue `Effect::Spawn(req)`. All authority checks happen at admission (Task 5).
+- **WorkerSpec:** one `Arc<WorkerSpec>` per (grantee, active version), `max_in_flight = slot_ceiling`, modules from 07a's bound `ModuleRef`. After a restart the in-memory cache is empty: `backend.cached(key)` misses, so the scheduler queues `Effect::Prepare(PrepareJob::Compile { grantee, key, files, entry })` and the listener's work waits until the compiled module is bound; a compile failure is a load failure (Task 5).
 
-`Dispatch` hooks (`RouterPart`): `on_paused` discards every queue (§11.6); `on_grantee_blocked` discards the grantee's queues; `on_grants_changed` (revoked, expired, suspended) discards the queued events of listeners that relied on that grant; `on_topic_version` discards queued events of the superseded version (recorded as drops, §6.5); `on_tick` expires queued events and runs `schedule`; `shutdown` records the number of undelivered events per listener in the trace log (§8.2).
+`Dispatch` hooks (`RouterPart`, all staged): `on_paused` discards every queue (§11.6); `on_grantee_blocked` (the grantee's own state changed: disabled, suspended, removed, deleted) discards the grantee's queues; `on_grants_changed` (revoked, expired, suspended) discards the queued events of listeners that relied on that grant; `on_topic_version` discards queued events of the superseded version (recorded as drops, §6.5); `on_tick` expires queued events, prunes outcome minute buckets once a minute (Task 5) and runs `schedule`; `finish_turn(committed)` applies or drops the stage; `shutdown` records the number of undelivered events per listener in the trace log (§8.2).
 
 - [ ] **Step 1: tests:**
   - `listener_never_overlaps` (two events: one invoke until the first ends);
@@ -230,8 +264,10 @@ Rules:
   - `rate_limited_listener_waits_not_dropped` (601 events in a minute → 600 invoked, 1 left waiting, queue bounds not reached);
   - `projection_hides_unselected_fields` (§17.4 `starred-to-task` with `fields: ["subject","threadId"]` never receives `fromAddress`);
   - `delivered_trace_is_reduced`;
+  - `repetition_skips_at_invocation_start_and_notices_once` (an event whose parent chain holds the listener's key 4 times: not invoked, a `drop` node; two such events in one trace → one `OwnerNotice`);
   - `revoked_grant_between_queue_and_start_skips_delivery`;
   - `revocation_discards_queue` (07a's `revoke_grant` → the listener's queued events are dropped and recorded);
+  - `grant_expiry_discards_only_that_listener` (07a's `set_grant_expiry` on one of two listeners' grants, then a tick: only that listener's queue is dropped);
   - `pause_discards_queues`;
   - `new_topic_version_drops_old_events` (07a's register of v2 → queued v1 events dropped, drops in the trace log);
   - `inactive_subscription_version_not_in_range`;
@@ -242,76 +278,109 @@ Rules:
 
 ### Task 5: invocations: admission, host calls, outcomes, breaker, load failures
 
-**Files:** `router/invoke.rs`, `router/mod.rs` (the `Admit`, `HostCall` and `Ended` arms), test `tests/invoke.rs`.
+**Files:** `router/invoke.rs`, `router/mod.rs` (the `Admit`, `HostCall` and `Ended` arms), `testing.rs` (at `ext(07b)`: `TestNode::enqueue_action_work(w: ActionWork)`, which runs `Dispatch::enqueue_action` in a `testing` command), tests `tests/invoke.rs` and `tests/authz_matrix.rs`.
 
-**Admission** (`Command::Admit { invocation_id, ready_at }`, 00 "Worker authority"): the record must be `Started`. Re-check: for dispatch, `now_ms < expires_at_ms` (else `AdmitRefusal::Expired`); eligibility through `ctx.authorize(Op::Deliver)` (grant, active states, pause, version), the listener not suspended or held, and the record's `act_authority` still true (else `Ineligible(reason)`). Set `authority_until = ready_at + timeout`, capped for dispatch at `ready_at + (expires_at_ms − now_ms)`; record it with the mode (from the record, never from the pool) and return `InvocationTicket { invocation_id, grantee, version, mode, authority_until }`. A refusal ends as `InvocationEnd::NotAdmitted`: recorded as `not-admitted`, the event dropped with a trace-log drop, never a breaker failure.
+**Admission** (`Command::Admit { invocation_id, ready_at }`, 00 "Worker authority"): the record must be `Started`, else `Ineligible("unknown invocation")`. Then by mode:
+- **Dispatch:** `now_ms < expires_at_ms` (else `AdmitRefusal::Expired`); eligibility through `ctx.authorize(Op::Deliver)` (grant, active states, pause, version), the listener not suspended or held, and the record's `act_authority` still true (else `Ineligible(reason)`).
+- **Action:** `now_ms < expires_at_ms` (the action record's expiry, else `Expired`); `ctx.authorize(&rec.grantee, Op::ActionDelivery)` (pause, notifier active, `notify` grant; else `Ineligible(code)`); `rec.version` equal to the grantee's active code hash (else `Ineligible("code-changed")`); `act_authority`; then the Router calls `on_action_admit(ctx, execution_id, version)` on the parts in order (Dispatch, Pairings, Wakes, Actions; only 07c answers, persisting the execution as `Running` in this turn); the first `Err(r)` is the refusal.
+- **Both:** `authority_until = min(ready_at + timeout, ready_at + (expires_at_ms − now_ms))`, with `cutoff = EventExpiry` when the expiry term is strictly earlier, else `ListenerDeadline`. Record `Admitted { authority_until, cutoff }` with the mode from the record (never from the pool) and return `InvocationTicket { invocation_id, grantee, version, mode, authority_until, cutoff }`.
+- The turn commits whether it admits or refuses (a denial's trace node is kept); the reply is the ticket or the `AdmitRefusal`. A refusal ends as `InvocationEnd::NotAdmitted`, classified `EndClass::NotAdmitted`: the event (or action run) dropped with a trace-log drop, never a breaker failure, and no `Invoke` is sent.
 
 **Host calls** (`Command::HostCall { ticket, call }`):
-- The record must exist and be `Admitted`; `ticket.grantee`, `version` and `mode` must equal the record's; `now < authority_until` in this turn. Otherwise `NotPermitted` ("the bus does not trust the worker", §9.2), with nothing changed.
+- The record must exist and be `Admitted`; `ticket.grantee`, `version`, `mode` and `cutoff` must equal the record's; `now < authority_until` in this turn. Otherwise `NotPermitted` ("the bus does not trust the worker", §9.2), with nothing changed (`Discard`).
 - `KvGet`/`KvList` → Task 6.
 - `Act`: `!record.mode.may_act()` → `NotPermitted`; paused → `BusPaused` (§5.4: running invocations' `act` calls are refused); `!act_authority` (superseded automation version, §9.6) → `NotGranted`. Then:
-  - `Wake` → `wakes.accept(ctx, WakeRequest { waker, participant, entry, entry_version: None, payload, key, origin: record.parent (Node: the delivered event or action node), listener: Some(ChainEntry) })`, where `key` is `KeySpec::Explicit(k)` when the call names one, else `KeySpec::Default { cause_id: the event ID (or the action execution ID), listener_id, ordinal }`. The ordinal increments on every wake call, accepted or not, so a rerun in the same order gets the same keys. On success call `on_wake_started(invocation_id, &req, &accepted)` before replying `ActReply::Id(wake_id)` (07c records the intent);
+  - `Wake` → `wakes.accept(ctx, WakeRequest { waker, participant, entry, entry_version: None, payload, key, origin: record.parent (Node: the delivered event or action node), listener: Some(ChainEntry) })`, where `key` is `KeySpec::Explicit(k)` when the call names one, else `KeySpec::Default { cause_id: the event ID (or the action execution ID), listener_id, ordinal }`. The ordinal increments on every wake call, accepted or not, so a rerun in the same order gets the same keys. On success the Router calls `on_wake_started(ctx, &WakeStarted { invocation_id, execution: record.action_execution.as_deref().map(|e| (e, ordinal)), req: &req, acc: &accepted })` on the parts in order, before replying `ActReply::Id(wake_id)` (07c records the intent with `acc.delivered_now`);
   - `Publish` → `publish_internal` with `record.parent`;
   - `Notify` → `notify_hosted` (stub `not-permitted`; replaced by 07c Task 2);
   - `KvSet`/`KvDelete`/`KvCompareAndSet` → Task 6.
-- Every `Act` result updates `last_act`: `Accepted` on success, `Refused(code)` on refusal. Only the **last** act decides refused-downstream.
+- Every `Act` result updates `last_act` in the stage: `Accepted` on success, `Refused(code)` on refusal. Only the **last** act decides refused-downstream. Act refusals are `Keep`, so `last_act`, the wake ordinal and the callee's bookkeeping survive. A callee's `Discard` (a storage failure) rolls back the whole turn, `last_act` and the ordinal included; the worker gets the callee's error.
 
-**Outcomes** (`Command::Ended { invocation_id, report }`), freeing the slot and calling `schedule`:
-- `Outcome(Ok(_))` → `ok`; breaker streak and trip count reset.
-- `Outcome(Error | Trap)` → `refused-downstream` if `last_act == Refused(c)` with `c` ∈ {`RateLimited`, `Overloaded`, `ParticipantDisabled`, `NotRunning`, `BusPaused`, `HopLimit`, `NotGranted`} (not counted by the breaker, counted for status; the first per automation per day → `Effect::OwnerNotice`), else a failure (`error` / `trap`).
-- `Outcome(Timeout)` and `Killed` → `timeout`, a failure. The §8.6 refusal classification does not apply: a timeout is at the listener's own deadline.
-- `WorkerCrashed` → a failure for each invocation that was running.
-- `StartFailed(_)` → `start-failed`, recorded and `OwnerNotice`, not a breaker failure (not the listener's error, invalid output or timeout, §8.6).
-- `LoadFailed(e)`: if this (grantee, version) has never loaded (no admission recorded; persisted per listener so it survives restarts) → **initial**: suspend the listener with `set_listener_load_error` (`ListenerStatus` reason `load-failed`, §8.5), drop its queue, `OwnerNotice`; else **later** → a breaker failure (§9.2).
-- `NotAdmitted(_)` → as above.
-- For an action invocation (`action_execution` set), call `on_action_ended(execution_id, kind)` after the outcome is classified (07c closes the execution).
-- `add_outcome` writes the outcome row (kind, error code, `delivery_id`, never the error text, §12.4) to the recent list capped at 50 and updates the separately kept counters (total, hourly buckets for `last24h`, `since_approval`, `refused_downstream`). Logs in `InvocationReport.logs` are dropped (retention is off in the slice) and their count added to status.
+**Outcomes** (`Command::Ended { invocation_id, report }`), freeing the slot and calling `schedule`. `classify` maps the end to an `EndClass` (00) and an error code:
 
-**Breaker** (§8.6, persisted per (grantee, listener) with `put_breaker`; `breaker` and, at start, `breakers` read it back): 5 consecutive failures trip it; cool-down 1 min, doubling per further consecutive trip up to 1 h; after the cool-down one invocation is let through; success resets the streak and the trip count; on the 3rd consecutive trip `OwnerNotice` and `owner_hold` until `dev_resume(Resume::Listener)` (`on_resume_listener`). Remaining cool-down is persisted and restored at start.
+| End | `EndClass` | Breaker | Outcome row (04 `OutcomeKind`) |
+|---|---|---|---|
+| `Outcome(Ok(_))` | `Ok` | streak and trip count reset; a probe resumes the listener | `ok` |
+| `Outcome(Error \| Trap)`, `last_act == Refused(c)`, `c` ∈ {`RateLimited`, `Overloaded`, `ParticipantDisabled`, `NotRunning`, `BusPaused`, `HopLimit`, `NotGranted`} | `RefusedDownstream`, code `c` | not counted; the first per automation per day → `Effect::OwnerNotice` | `refused-downstream`, code `c` |
+| `Outcome(Error)`, `Outcome(Trap)` otherwise | `Error`, `Trap` | failure | `error`, `trap` |
+| `Outcome(Timeout)` or `Killed`, `cutoff == ListenerDeadline` (or never admitted) | `Timeout` | failure (§8.6 "at the listener's own deadline") | `timeout` |
+| `Outcome(Timeout)` or `Killed`, `cutoff == EventExpiry` | `Expired` | not counted, streak unchanged | none; the `delivery` node records `outcome: "expired"` |
+| `WorkerCrashed` | `Crashed` | failure, for each invocation that was running | `error` |
+| `StartFailed(_)` | `StartFailed` | not counted (not the listener's error, invalid output or timeout, §8.6); `OwnerNotice` | none; trace node |
+| `LoadFailed(e)` | `LoadFailed` | never counted | none; trace node |
+| `NotAdmitted(_)` | `NotAdmitted` | not counted | none; trace-log drop |
 
-`on_automation_activated(id, old, new)`: every record of `owner/<id>` with `version == old` gets `act_authority = false` in the activation transaction. (07a resets `since_approval` with `reset_outcomes_since_approval`.)
+- **Load failures (§9.2):** every `LoadFailed`, on the first load of a version or any later one, suspends the listener with `set_listener_load_error(Some(reason))` (`ListenerStatus` state `load-failed`, §8.5), drops its queue, and queues `OwnerNotice`. No "loaded once" marker is consulted.
+- For an action invocation (`action_execution` set), the Router calls `on_action_ended(ctx, execution_id, &class, code)` on the parts in order after classification, with `code` = the refusal code's string for `RefusedDownstream`, else `None` (07c closes the execution when its wakes are final too). This holds for every end, `NotAdmitted` included: whether the admit turn refused, or `admit` succeeded and the supervisor then ended the invocation `NotAdmitted(Expired)` because `authority_until` had passed before `Invoke` could be sent (00 "bkbus-worker-proto"). In the second case 07c already persisted `Running` in `on_action_admit`, and this call is how it finishes that execution.
+- `add_outcome` writes the outcome row (kind, error code, `delivery_id`, never the error text, §12.4) to the recent list capped at 50 and updates the separately kept counters (total, the per-minute buckets `outcome_minutes` for `last24h`, `since_approval`, `refused_downstream`). `Dispatch::on_tick` calls 04's `prune_outcome_minutes(now_ms − 24 h)` once a minute. Logs in `InvocationReport.logs` are dropped (retention is off in the slice) and their count added to status.
+
+**Breaker** (§8.6, persisted per (grantee, listener) with `put_breaker`; `breaker` and, at start, `breakers` read it back; the in-memory mirror is staged): 5 consecutive failures trip it; cool-down 1 min, doubling per further consecutive trip, capped at 1 h. While cooling down the listener gets no slot. After the cool-down exactly one invocation is let through (the probe): if it fails, the breaker trips again at once with the doubled cool-down; if it succeeds, the streak and the trip count reset and the listener resumes; if it ends without counting (`Expired`, `RefusedDownstream`, `NotAdmitted`, `StartFailed`), the next waiting invocation becomes the probe. On the 3rd consecutive trip: `OwnerNotice` and `owner_hold`, and no probe runs until `dev_resume(Resume::Listener)` (`on_resume_listener`, which resets streak and trips). Remaining cool-down is persisted and restored at start.
+
+`on_automation_activated(id, old, new)`: every record of `owner/<id>` with `version == old` gets `act_authority = false` in the activation transaction (staged). (07a resets `since_approval` with `reset_outcomes_since_approval`.)
 
 - [ ] **Step 1: tests:**
-  - `admit_rechecks_expiry` (the event expires between start and admission: `NotAdmitted(Expired)`, outcome `not-admitted`, breaker streak 0);
+  - `admit_rechecks_expiry` (the event expires between start and admission: `NotAdmitted(Expired)`, a trace-log drop, no outcome row, breaker streak 0);
   - `admit_rechecks_grant` (grant revoked between start and admission → `Ineligible`);
-  - `authority_until_capped_by_event_expiry`;
-  - `remaining_ms_from_authority` (the ticket's `authority_until` equals `ready_at + timeout` when the event has time left);
+  - `authority_until_capped_by_event_expiry` (ticket `authority_until == ready_at + remaining expiry`, `cutoff == EventExpiry`);
+  - `authority_until_at_listener_deadline` (the event has more time left than the timeout: `authority_until == ready_at + timeout`, `cutoff == ListenerDeadline`);
+  - `timeout_cut_by_event_expiry_not_counted` (an event with 300 ms left, timeout 1 000 ms; `Admit`, `End(Timeout)` → `EndClass::Expired`, streak unchanged, no outcome row, the `delivery` node says `expired`; five in a row → no trip; the same with `End(Killed)`);
+  - `timeout_at_listener_deadline_counted` (an event with 15 min left; `Admit`, `End(Timeout)` → `EndClass::Timeout`, streak 1, outcome row `timeout`; the same with `End(Killed)` → streak 2);
   - `compute_mode_record_refuses_act` (a `testing` command inserts an admitted record with mode `Collect`; `FakeStep::CallWithTicket` with a matching ticket and `Act(KvSet)` → `NotPermitted`; KV unchanged);
-  - `ticket_disagreeing_with_record_refused` (ticket mode `Dispatch` on a `Collect` record, or another grantee, or another version → `NotPermitted`);
+  - `ticket_disagreeing_with_record_refused` (ticket mode `Dispatch` on a `Collect` record, or another grantee, version or cutoff → `NotPermitted`);
   - `host_call_after_authority_refused` (script: `Admit`, `AdvanceClock(timeout + 1 ms)`, `Call(Act(KvSet))`: the pool forwarded the call, the actor's turn sees `now ≥ authority_until` → `NotPermitted`, KV unchanged, no trace node);
   - `act_in_unknown_invocation_refused`;
   - `act_refused_while_paused`;
   - `default_wake_keys_use_event_listener_ordinal` (StubWakes records `KeySpec::Default` with ordinals 0, 1, 2 and the event ID as `cause_id`; the second call scripted to fail still consumed ordinal 1);
   - `hosted_wake_origin_is_delivered_event` (StubWakes request: `origin == TraceParent::Node { node_id: event ID, .. }`, `listener == Some(owner/lupe-mail, lupe-mail)`);
+  - `wake_started_carries_execution_and_ordinal` (`recording_part`: a dispatch invocation's two accepted wakes → `WakeStarted { execution: None, .. }` twice; an action invocation started with `TestNode::enqueue_action_work` (stub until 07c's activation) → `execution == Some((execution_id, 0))`, then `Some((execution_id, 1))`; a refused wake → no `on_wake_started`);
   - `refusal_then_success_then_error_counts` (#18: a wake refused `RateLimited`, then a `KvSet` accepted, then `End(Error)` → breaker streak 1, refused-downstream 0);
   - `refused_then_error_is_refused_downstream` (StubWakes scripted `ParticipantDisabled`; 10 such invocations → streak 0, counter 10, one `OwnerNotice` that day);
-  - `refused_then_timeout_counts` (`Timeout` after a refused wake → streak 1);
-  - `breaker_trips_after_5`; `breaker_cooldown_doubles_to_1h`; `breaker_third_trip_holds_and_notifies`; `resume_listener_clears_hold`;
-  - `breaker_state_survives_restart`;
-  - `crash_counts_for_each_running_invocation` (an automation with an action handler, ceiling 2: two invocations running end with `WorkerCrashed` → streak 2; the action invocation is started with a `testing` `ActionWork` until 07c);
-  - `initial_load_failure_suspends_listener` (first invocation of a version ends `LoadFailed` → listener suspended `load-failed`, queue dropped, no breaker failure);
-  - `later_load_failure_counts_for_breaker` (an admitted invocation first, then `LoadFailed` → streak 1; also after `restart`);
+  - `refused_then_timeout_counts` (`Timeout` at `ListenerDeadline` after a refused wake → streak 1);
+  - `act_refusal_bookkeeping_kept` (a hosted publish refused with masked `not-granted`: after the turn the `denial` node exists and the record's `last_act == Refused(NotGranted)`);
+  - `host_call_rolled_back_leaves_record` (`fail_next_commit`, then `Call(Act(Wake))` → `overloaded`; the record's `last_act` is as before and the next wake call is recorded by StubWakes with ordinal 0 again);
+  - `breaker_trips_after_5` (5 failures → no slot for queued work; `breaker` row has trips 1 and a 1 min cool-down);
+  - `breaker_probe_after_cooldown` (after the first trip, 3 events queued: `advance(59 s)` + tick → no invoke; `advance(1 s)` + tick → exactly one invoke, and none more while it runs. Probe `End(Error)` → trip 2, cool-down 2 min: no invoke at 1 min 59 s, one probe at 2 min. That probe `End(Ok)` → streak and trips 0, the remaining events are invoked one after another);
+  - `breaker_third_trip_holds_and_notifies` (trip 1 by 5 failures, then failing probes after 1 min and after 2 min → trip 3: one `OwnerNotice`, `owner_hold`; `advance(1 h)` + tick → no probe; `dev_resume(Resume::Listener)` → the next queued event is invoked);
+  - `breaker_state_survives_restart` (trip, `advance(30 s)`, `restart`: still no slot; at 1 min exactly one probe);
+  - `crash_counts_for_each_running_invocation` (an automation with an action handler, ceiling 2: two invocations running end with `WorkerCrashed` → streak 2; the action invocation is started with `TestNode::enqueue_action_work` until 07c);
+  - `load_failure_suspends_listener` (first invocation of a version ends `LoadFailed` → listener `load-failed` with the reason, queue dropped, `OwnerNotice`, streak 0);
+  - `later_load_failure_suspends` (an invocation of the version is admitted and ends `Ok`; the next ends `LoadFailed` → listener `load-failed`, queue dropped, streak unchanged; after `restart` the listener is still `load-failed` and gets no slot);
   - `start_failed_not_counted`;
+  - `action_admission_checks_record_grant_and_code` (an `enqueue_action_work` item: the notifier's `notify` grant revoked before admission → `Ineligible`; a new code version activated before admission → `Ineligible("code-changed")`; otherwise `recording_part` sees `on_action_admit(execution_id, version)` before the ticket is returned, with mode `Action`);
+  - `pending_action_expires_before_worker_ready` (an `enqueue_action_work` item with a record expiring in 1 s; script `AdvanceClock(2 s)`, `Admit` → `NotAdmitted(Expired)`: no `Invoke` sent, no host call answered, `on_action_admit` not called, `on_action_ended(execution_id, &EndClass::NotAdmitted, None)` called once);
+  - `action_expired_after_admit_reports_not_admitted` (an `enqueue_action_work` item; script `[Admit { after: 0 }, End(NotAdmitted(Expired))]`, as the supervisor ends it when the ticket expired before sending: `recording_part` saw `on_action_admit(execution_id, version)` and then exactly one `on_action_ended(execution_id, &EndClass::NotAdmitted, None)`; no outcome row, breaker streak unchanged);
+  - `action_end_reports_class_and_code` (an action invocation whose wake is refused `NotGranted`, then `End(Error)` → `on_action_ended(execution_id, &EndClass::RefusedDownstream, Some("not-granted"))`);
   - `activation_ends_old_act_authority` (v1 invocation admitted; v2 activated through `dev_decide`; its next `act` → `NotGranted`);
   - `counters_survive_recent_list_cap` (60 outcomes: recent 50, total 60, `last24h` 60; after `advance(25 h)` `last24h` 0 and `since_approval` 60; after a new activation `since_approval` 0);
   - `logs_dropped_and_counted`; `outcome_keeps_no_error_text`.
-- [ ] **Steps 2–5**, commit `07b: invocations, admission, breaker`.
+- [ ] **Step 1b: authorization matrix through real replies (#2, round 2 #9)**, in `tests/authz_matrix.rs`, using Task 3's `Session::publish` and this task's host calls:
+  - `foreign_target_error_matrix`: targets {missing topic, publisher disabled, `triggerableBy: publisher-only`, wrong `schemaVersion`} × caller grants {absent, suspended, current}. For each cell, the JSON-RPC-level `BusError` from `Session::publish` (a seeded participant session) and the `BusErrorWire` from a hosted `act.publish` (an automation scripted with `FakeStep::Call`, reply read with `fake.replies`) are asserted exactly:
+    - absent → masked `not-granted` in all four rows;
+    - suspended → `UnknownTopic`, `ParticipantDisabled`, `PolicyForbids`, and `NotGranted` for the wrong version (step 7 fails first);
+    - current → `UnknownTopic`, `ParticipantDisabled`, `PolicyForbids`, `SchemaVersionConflict`.
+    The missing-topic row uses a topic the publisher removed (its grants are suspended) for "suspended", and a grant written with `seed_grant` for a topic name with no active version for "current".
+  - `wake_error_matrix`: the same for `Op::Wake` (missing entry, owner disabled, `wakeableBy: self`, other `entryVersion`) through `ctx.authorize` in a `testing` command, since the wake call path is 09's (09 re-runs it through `Session::wake` and `act.wake`): absent → masked; suspended → `UnknownEntry`, `ParticipantDisabled`, `PolicyForbids`, `NotGranted`; current → the same with `SchemaVersionConflict` for the version row.
+  - `wake_refused_after_entry_contract_suspension` (07a's `entry_new_version_suspends_wake_grants` state with a v2 that keeps the schema hash, then `Op::Wake` → `NotGranted`, public as is: the caller holds a suspended grant).
+  - `wake_incompatible_request_version_conflict` (§10.1: v2 changes the schema hash; the waker's suspended grant lists only v1 → `SchemaVersionConflict`, public as is).
+  - `denials_leave_trace_nodes` (every refused cell above left one `denial` node with its real code after the turn).
+- [ ] **Steps 2–5**, commit `07b: invocations, admission, breaker, authorization matrix`.
 
 ### Task 6: KV
 
 **Files:** `router/kv.rs`, `router/mod.rs` (the `Kv` arm), test `tests/kv.rs`.
 
-**Interfaces (produces):** the `Session::kv(KvOp)` handler and the host-call paths. Namespaces are the participant ID or `owner/<id>`; nobody reads another's (§11.1 implicit right, so no grant step).
+**Interfaces (produces):** the `Session::kv(KvOp)` handler and the host-call paths, both returning `TurnResult`. Namespaces are the participant ID or `owner/<id>`; nobody reads another's (§11.1 implicit right, so no grant step).
 
 Rules:
 - Decode: host-call values are JSON text, parsed strictly (`InvalidPayload`); API values are profile-checked by 08.
-- Step 0: 50 ops/s per grantee (`RateLimited`); keys 1–256 bytes (`InvalidPayload`).
+- Step 0: 50 ops/s per grantee (`RateLimited`, `Keep` for its audit count); keys 1–256 bytes (`InvalidPayload`).
 - Steps 1–2 over the API: refused while paused (`BusPaused`) or the participant is inactive (`ParticipantDisabled`). Hosted reads follow the invocation's admission; hosted writes are `act` calls (Task 5 checks).
 - Values canonicalized before storing through 04's `kv_*` methods; quota 1 MiB (`KvQuotaExceeded`).
 - `list`: `limit` default 100, capped at 1 000; cursor is the opaque `base64url(last key)`; an undecodable cursor → `BusError { code: InvalidPayload, data: {"invalidParams": true} }` (08 maps it to JSON-RPC invalid params).
 - CAS: `expected {found:false}` creates only if absent; a present value is compared by canonical form.
+- **Value depth (amendment 0005, 00 "KV value depth"):** this handler is the one place that enforces it, for API and host-call writes alike. `kv.set` and the CAS `value` with `bkbus_json::depth(v) > MAX_KV_DEPTH` (64) → `InvalidPayload` (`Discard`: nothing written). In a CAS that passes every other check (profile, key rules, quota, `value` within 64), an `expected.value` deeper than 64 is not an error: the result is `{ ok: false }` over the API and `false` through the listener interface, and nothing is written.
 
-- [ ] **Step 1: tests:** `kv_quota_1mib`, `key_257_bytes_refused`, `cas_compares_canonically` (stored `{"b":1,"a":2}`, expected `{"a":2,"b":1}` → true), `list_pagination_cursor_opaque`, `kv_rate_limit_50_per_s`, `automation_and_participant_namespaces_isolated`, `kv_refused_when_paused`, `hosted_kv_set_invalid_json_refused`.
+- [ ] **Step 1: tests:** `kv_quota_1mib`, `key_257_bytes_refused`, `cas_compares_canonically` (stored `{"b":1,"a":2}`, expected `{"a":2,"b":1}` → true), `list_pagination_cursor_opaque`, `kv_rate_limit_50_per_s`, `automation_and_participant_namespaces_isolated`, `kv_refused_when_paused`, `hosted_kv_set_invalid_json_refused`, `kv_value_depth_64_written_65_refused` (API and host call: a value of depth 64 is written and `kv.get` returns it unchanged at depth 64; depth 65 → `invalid-payload`, nothing stored), `cas_value_depth_65_refused`, `cas_expected_deeper_than_64_is_false` (API `{ ok: false }`, host call `false`, stored value unchanged).
 - [ ] **Steps 2–5**, commit `07b: KV`.
 
 ---
@@ -319,12 +388,15 @@ Rules:
 ## Section acceptance
 
 ```bash
-cargo test -p bkbus-core --features testing,dev-approval      # 07a's tests and 07b's: actor, requests, consent, register, approval, lifecycle, automation, trace, authz, publish, dispatch, invoke, kv
+cargo test -p bkbus-core --features testing,dev-approval      # 07a's tests and 07b's: actor, requests, consent, register, approval, lifecycle, automation, trace, authz, publish, dispatch, invoke, authz_matrix, kv
+cargo test -p bkbus-proto                                      # TokenState round trip
 cargo test -p bkbus-core --lib
 cargo clippy -p bkbus-core --features testing,dev-approval --all-targets -- -D warnings
 cargo build -p bkbus-core
 ```
-Grep check: no `ErrorCode` from steps 3, 4, 6, 7 or 8 reaches a `Session` reply or a `HostReply` without passing through `RouterCtx::authorize` (`rg "PolicyForbids|UnknownTopic|UnknownEntry|SchemaVersionConflict" crates/bkbus-core/src/router` lists only `authz.rs` and 07a's install and proposal paths, where the owner channel hides nothing).
+Grep checks:
+- no `ErrorCode` from steps 3, 4, 6, 7 or 8 reaches a `Session` reply or a `HostReply` without passing through `RouterCtx::authorize` (`rg "PolicyForbids|UnknownTopic|UnknownEntry|SchemaVersionConflict" crates/bkbus-core/src/router` lists only `authz.rs` and 07a's install and proposal paths, where the owner channel hides nothing);
+- `rg "repetition_exceeded" crates/bkbus-core/src` lists only `trace.rs` and `sched.rs`.
 
 ## Sol review
 
@@ -333,13 +405,19 @@ ART=$(mktemp -d "${TMPDIR:-/tmp}/sol-07b.XXXXXX")
 git diff <base>..HEAD > "$ART/diff"
 cat > "$ART/prompt.md" <<EOF
 Review the diff in $ART/diff, which implements docs/plans/m1-core-slice/07b-router-dispatch.md (read it) under
-docs/plans/m1-core-slice/00-architecture.md ("Authorization", "Worker authority", "Trace contexts and tokens") and
-docs/spec.md §5.4, §7.2, §8.1-8.2, §8.5-8.6, §9.2, §9.4, §9.6, §11.4-11.6, §12.1, §12.3, §13.7. Work read-only.
-Look for: a mode, policy, grant or version check outside authorize; a masked error that leaks a code, message or data;
-a caller limit applied after authorization or an object limit before it; a side effect accepted at or after
-authority_until or from a record whose mode cannot act; trust in the worker's ticket over the router's record; breaker
-classification that counts refused-downstream for timeouts or ignores the last act; load failures handled the same
-for initial and later loads; slot ceilings not derived from listeners; queue or node bounds that drop the wrong event.
+docs/plans/m1-core-slice/00-architecture.md ("Authorization", "Worker authority", "Trace contexts and tokens", "Trace codec",
+"Command outcomes", "Router parts and hooks") and docs/spec.md §5.4, §7.2, §8.1-8.2, §8.5-8.6, §9.2, §9.4, §9.6, §10.1, §10.4,
+§11.4-11.6, §12.1-12.3, §13.7. Work read-only.
+Look for: a mode, policy, grant or version check outside authorize; a suspended or wrong-version grant reaching step 8 other
+than through the §10.1 incompatible-request exception; a masked error that leaks a code, message or data; a caller limit
+applied after authorization or an object limit before it; a side effect accepted at or after authority_until or from a
+record whose mode cannot act; trust in the worker's ticket over the router's record; an action admitted without the record
+expiry, notify grant, code hash and on_action_admit checks; breaker classification that counts refused-downstream for
+timeouts, ignores the last act, or counts a timeout whose cutoff is EventExpiry; a load failure counted by the breaker or
+not suspending the listener; a probe rule that lets more than one invocation through after a cool-down; a refusal that
+loses a denial node, hop-limit notice, audit count or token-use record (Discard where Keep is required); dispatch state
+changed outside the turn's stage; a repetition check outside invocation start; a presented token not logged exactly once
+per publish; slot ceilings not derived from listeners; queue or node bounds that drop the wrong event.
 Report numbered findings with severity, file:line, the problem and the fix.
 EOF
 codex exec -m gpt-6.2-sol -s read-only -C "$PWD" -o "$ART/report.md" - < "$ART/prompt.md" > "$ART/log" 2>&1
@@ -350,7 +428,7 @@ Verify each finding. Record it as fixed or declined, with a reason, in `docs/pla
 
 Update `handoff.md` in the unit's last commit with:
 - the commit range;
-- the stubs still in place: `resolve_token_stub` (07c Task 1), `notify_hosted` (07c Task 2), `StubWakes` (09);
-- for 09: `ctx.authorize(Op::Wake)` owns steps 1–9 incl. `entry_version_accepted` and payload validation; 09 does step 0 and step 10 only, and re-runs Task 2's wake matrix through `Session::wake` and `act.wake`;
-- for 07c: `Dispatch::enqueue_action`, `TraceState::action_context`, `on_wake_started`;
-- the 04 columns this unit relied on (per-listener "loaded once" flag, outcome counters), if they differ from 04.
+- the stubs still in place: `TraceState::resolve_token` (07c Task 1), `notify_hosted` (07c Task 2), `StubWakes` (09), `TestNode::enqueue_action_work`, used by Task 5's action tests (07c's activation replaces it in 07c's tests);
+- for 09: `ctx.authorize(Op::Wake)` owns steps 1–9 incl. `entry_version_accepted`, the §10.1 incompatible-request exception and payload validation; 09 does step 0 and step 10 only (hop check through `derive_child`, no repetition check), calls `log_token_use` once per presented token (`Repeat` for an idempotent repeat), gets the wake node's token fields from that `log_token_use` with `Node(wake_id)`, and re-runs Task 5's wake matrix through `Session::wake` and `act.wake`;
+- for 07c: `Dispatch::enqueue_action` (with `record_expires_at_ms`), `TraceState::action_context`, `on_action_admit`, `on_wake_started(&WakeStarted)`, `on_action_ended(execution_id, &EndClass, code)`, `Resolved`, `TokenUseResult` and `log_token_use` stay in `trace.rs` (07c replaces only `resolve_token`'s body and adds the codec and `issue_token`);
+- the 04 items this unit relied on (outcome counters, `set_listener_load_error`; the per-version load marker is unused), if they differ from 04.

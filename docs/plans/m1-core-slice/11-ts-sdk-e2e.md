@@ -14,9 +14,9 @@
 
 **Tech stack:** TypeScript `~5.8` (devDependency; `erasableSyntaxOnly` so every source file runs under type stripping, and `rewriteRelativeImportExtensions` so sources import `./x.ts` and `dist/` imports `./x.js`), `ws` 8 (the only runtime dependency), `node:crypto` (P-256, SHA-256) and `node:tls`. X.509 certificates come from a minimal DER builder in the SDK, so there is no certificate dependency.
 
-**Spec:** §5.1 (pairing over the Unix socket, lost confirmation), §5.3 (identifier grammar), §10.2, §10.4 (failed actions), §12.1, §12.2, §13.1, §13.3, §13.8, §13.9, Appendix B (JSON profile, Encodings, B.1–B.4), Appendix C.1, §17.1, §17.4. Amendments: none.
+**Spec:** §5.1 (pairing over the Unix socket, lost confirmation), §5.3 (identifier grammar), §10.2, §10.4 (failed actions), §12.1, §12.2, §12.4 (inbox entry removal), §13.1, §13.3, §13.8, §13.9, Appendix B (JSON profile, Encodings, B.1–B.4), Appendix C.1, §17.1, §17.4. Amendments: none.
 
-**Prerequisites:** 08a, 08b, 09 and 10b are merged (index). Read `00-architecture.md` ("Processes", "Pairing", "Trace contexts and tokens", "Wake keys", "Action delivery"), 01's vector format, 08b Task 6's transcript format, and the handoff notes of 08a, 08b, 09 and 10b. Note the section's base commit with `git rev-parse HEAD`, for the review diff.
+**Prerequisites:** 08a, 08b, 09 and 10b are merged (index). Read `00-architecture.md` ("Processes", "Pairing", "Trace codec", "Owner wire types", "Trace contexts and tokens", "Wake keys and the wake journal", "Action delivery"), 01's vector format, 08b Task 6's transcript format, and the handoff notes of 08a, 08b, 09 and 10b. Note the section's base commit with `git rev-parse HEAD`, for the review diff.
 
 ## What 11 consumes, and which unit provides it
 
@@ -30,22 +30,26 @@
 | JS runtime component built by `cargo xtask jsrt` | 05b |
 | Production worker `target/worker/bkbus-worker`, built and signed by `cargo xtask sign` | 06 |
 | `register`, `grants`, `grantsChanged`, `setEnabled`, consent requests, `dev_decide`, inert launch targets, `ShownHashes` | 07a |
-| `publish`, KV, scheduler, invocation outcomes, refused-downstream classification | 07b |
+| `publish`, KV, scheduler, invocation outcomes, refused-downstream classification; `TokenState` and the token-use log `log_token_use` (records of kind `token`, and `token`/`presentedBy`/`staleParent` on the created node) | 07b |
 | `notify`, inbox, action records and delivery, trace-token codec and `resolve_token`, `traceWarning`, `dev_trace` | 07c |
 | Unix-socket TLS, peer admission, WebSocket, JSON-RPC framing | 08a |
 | `hello`, pairing state machine and commit point, `paired`, sessions, method routing, `bkbusd`, `conformance/vectors/pairing/transcript.json` (format in 08b Task 6) | 08b |
-| `wake`, `serve`, `ack`, `cancel`, holds, wake tokens (`causedBy` = wake ID) | 09 |
-| `OwnerOps` (catalogue, guide, check, test, propose, status, export, `dev_*`), `TraceNodeInfo`, `InboxEntry` | 10a |
+| `wake`, `serve`, `ack`, `cancel`, holds, wake tokens (`causedBy` = wake ID), the wake node's `outcome` (kebab-case `WakeFinal`: `acked`, `acked-error`, `ack-timeout`, `hold-expired`, `contract-changed`, `revoked`, `connection-lost`, `lost-in-restart`, `not-running`) | 09 |
+| `bkbus_proto::owner` `Dev*` types (`DevRequest`, `DevRow` with `state`/`approvable`/`reason`, `DevRowDecision { index, shown }`, `DevDecideResult`) and `conformance/fixtures/owner/dev-wire.json` | 07a Task 5 |
+| `InboxEntry`, `TraceNodeInfo`, `StaleParent` (00 "Owner wire types"), token-use record `result` shapes in `dev trace` (`{ nodeId }`, `{ repeatOf }`, `{ refused: <code> }`) | 07c (records written by 07b's `log_token_use`) |
+| `OwnerOps` (catalogue, guide, check, test, propose, status, export, `dev_*` pass-throughs) | 10a |
+| Socket path tiers and directory policy (`bkbus_proto::paths`), `conformance/vectors/paths/socket-paths.json` | 08a |
 | Owner socket, `bkbus` CLI (`BKBUS_OWNER_SOCKET`, JSON on stdout), `dev.decide` behind `bkbus dev approve/decline`, `bkbusd-fixture` with `--token-ttl-ms`, `cargo xtask fixture-daemon` (writes `target/fixture/bin/` and prints the paths as JSON) | 10b |
 | Daemon flags `--home --data-dir --api-socket --owner-socket --worker-exe --time-zone` (00 "Processes") | 08b, 10b |
 
 ## Global constraints
 
 - TLS 1.3 only, with mutual certificate authentication, on every connection, including the Unix socket (§13.1). The bus is accepted only if its SPKI DER equals the pinned key, or, while a pairing is unconfirmed, the tentative key. Before the first pairing any key is accepted, and pairing pins it (§13.3).
-- Pairing code: `E = exportKeyingMaterial(32, "EXPORTER-bearingkind-bus-pairing")` with no context (in TLS 1.3 an absent and an empty context give the same value; Rust passes `Some(&[])`). `H = SHA-256(E ‖ nonceB ‖ nonceC ‖ busSPKI ‖ componentSPKI)`. The code is `(first 4 bytes of H as an unsigned big-endian integer) mod 1 000 000`, as 6 digits (§13.3). Nonces are 32 bytes in standard padded base64; every hash is over raw bytes (§5.1, Appendix B Encodings).
+- Pairing code: `E = exportKeyingMaterial(32, "EXPORTER-bearingkind-bus-pairing")` with no context (in TLS 1.3 an absent and an empty context give the same value; Rust passes `Some(&[])`). `H = SHA-256(E ‖ nonceB ‖ nonceC ‖ busSPKI ‖ componentSPKI)`. The code is `(first 4 bytes of H as an unsigned big-endian integer) mod 1 000 000`, as 6 digits (§13.3). Nonces are 32 bytes in standard padded base64; every hash is over raw bytes (§5.1, Appendix B Encodings). Every base64 or base64url value the SDK reads goes through Task 1's `b64` decoders, which accept only the canonical form (amendment 0006).
 - **Identifiers are validated before any path is formed.** `participantId` must match the §5.3 participant-ID grammar (`[A-Za-z0-9]+(\.[A-Za-z0-9_-]+)+`, at most 128) and `component` must be `primary` or match `[a-z0-9][a-z0-9._-]*` (at most 64). Anything else throws `TypeError` before a file is touched.
 - Key storage: the component's P-256 private key lives in its own `0600` file `<keyDir>/<participantId>@<component>.key` (PKCS#8 PEM). The pinned and tentative bus keys live in `<keyDir>/<participantId>@<component>.json`, also `0600`, written atomically (temp file, `fsync`, `rename`). `@` never occurs in an identifier (§5.3), so two (participant, component) pairs never share a file name; a `.` separator would let `a.b`+`c.d` collide with `a.b.c`+`d`. Files are created with `O_EXCL`, and a key or state path that is a symlink is refused. Default `keyDir`: macOS `~/Library/Application Support/bearingkind-bus-client/keys`; Linux `$XDG_DATA_HOME/bearingkind-bus-client/keys` (§13.9). The directory is `0700`.
-- Default API socket: macOS `~/Library/Application Support/bearingkind-bus-api/api.sock`, or `~/.bearingkind-bus/api/api.sock` when that path is longer than 103 bytes; Linux `$XDG_RUNTIME_DIR/bearingkind-bus-api/api.sock` (§13.1). Overridden by the `socketPath` option or `BKBUS_API_SOCKET`.
+- Default API socket: the three tiers of 00 "Processes", chosen by length only (a path fits when its UTF-8 byte length + 1 ≤ 104): (1) `<home>/Library/Application Support/bearingkind-bus-api/api.sock`; (2) `<home>/.bearingkind-bus/api/api.sock`; (3) `/tmp/bkbus-<uid>/api/api.sock` (spec-gaps #48). Linux `$XDG_RUNTIME_DIR/bearingkind-bus-api/api.sock` is M3: written, not tested. The `socketPath` option, then `BKBUS_API_SOCKET`, override the default. The shared vector `conformance/vectors/paths/socket-paths.json` (08a) pins the tier choice for the SDK and for Rust.
+- **Before connecting, the SDK checks the socket's directories** with the `Verify` policy of 00 "Processes" (the same rule as `bkbus_proto::paths::check_socket_dirs(.., Verify)`). The tier's own directories (tier 1 `bearingkind-bus-api/`; tier 2 `.bearingkind-bus/` and `api/`; tier 3 `bkbus-<uid>/` and `api/`; for an override, the socket's parent directory) must each be a real directory by `lstat`, owned by the process's UID, mode exactly `0700`, and the socket's directory holds nothing but the socket. Ancestors above them: one owned by the UID must be a real directory not writable by group or others; the first one not owned by the UID (after resolving links, as `/tmp` → `/private/tmp`) must be root-owned and, if others may write it, sticky. The SDK never creates a directory. A missing own directory or socket is `BusUnavailableError`; any other failure rejects with `BusError("unsafe-socket-path")` (client-side only, like `bus-unavailable`), whose message names the failing path, and no connection is attempted.
 - JSON in and out follows the Appendix B profile with the shared vectors of 01: incoming frames are parsed from their bytes with the SDK's strict scanner (`MAX_DEPTH = 128`, the same constant as Rust), never with `JSON.parse`, and outgoing values are checked (finite numbers, safe integers, no lone surrogates) before sending.
 - Trace tokens: `publish`, `wake` and `notify` send `opts.traceToken`, or else `process.env.BUS_TRACE_TOKEN`, read at call time. A token **never** fails a call; `traceWarning` is returned on the **publish, wake and notify** results. `hop-limit` is thrown as `HopLimitError`, whose message says a stale `BUS_TRACE_TOKEN` may need to be unset (§12.2).
 - The bus not running: calls reject at once with `BusUnavailableError` (`code: "bus-unavailable"`). No queueing (§13.8).
@@ -54,10 +58,11 @@
 ## Review focus
 
 1. **A bus restarted under a different key** (pinned key mismatch). `connect` rejects with `BusError("identity-mismatch")`, never re-pairs silently, and leaves the state file byte-for-byte unchanged. Test in Task 3.
-2. **The reply is lost after the bus commits the pairing** (lost confirmation, §5.1; 00 "Pairing"). The SDK writes the tentative key **before** it sends `pairConfirm`. The test drops the `paired` notification after the bus committed, reconnects without a pairing callback, and is paired. A drop before the commit leaves the key unpaired, and the tentative key is cleared. Test in Task 3.
+2. **The reply is lost after the bus commits the pairing** (lost confirmation, §5.1; 00 "Pairing"). The SDK writes the tentative key **before** it sends `pairConfirm`. The test drops the `paired` notification after the bus committed, reconnects without a pairing callback, and is paired. A drop before the commit leaves the key unpaired, and the next `hello` (`paired: false`) clears the tentative key. An explicit `paired({ approved: false })` clears it at once. Test in Task 3.
 3. **A serve handler that throws, or outlives `timeoutMs`.** A throw acks `outcome: "error"` with the message cut to 1 KiB at a UTF-8 boundary; a resolve after `cancel` or after `timeoutMs` sends no ack. Test in Task 4.
 4. **Large integers, duplicate keys, invalid UTF-8 or deep nesting in a frame from the bus.** The scanner rejects them, and the client closes the connection with a protocol error rather than handing a rounded number to the app. Test in Task 1 (vectors) and Task 2 (channel).
-5. **Trace tokens.** A real token tampered in one byte gives `traceWarning: "invalid-trace-token"` on publish, wake and notify; a real token past its TTL (time really passes) gives no warning and a stale-parent link; a valid token presented by another participant links with the exact parent ID, hops and generation. Test in Task 4; the §17.1 chain in Task 5.
+5. **Trace tokens.** A real token tampered in one byte gives `traceWarning: "invalid-trace-token"` on publish, wake and notify; a malformed token gives no warning (`unverifiable`); a real token past its TTL (time really passes) gives no warning and a stale-parent link; a valid token presented by another participant links with the exact parent ID, hops and generation; every presentation, including an idempotent repeat and a refused call, has one token-use record. Test in Task 4; the §17.1 chain in Task 5.
+6. **The default socket path.** Tier 3 is used when both home paths are too long, and a squatted or loosened socket directory is refused before any byte is sent. Test in Task 2.
 
 ---
 
@@ -69,13 +74,13 @@
 
 **Interfaces:**
 - Consumes: `conformance/vectors/json/profile.json`, `profile-bytes.json`, `jcs.json` (01), in the format of 00 "Vector format": `{ "version": 1, "cases": [ { "name", "text" | "hex", "accept", "canonical"? } ] }`. Case names are normative for both suites.
-- Produces: `export const MAX_DEPTH = 128`; `export function parseStrict(text: string): unknown`; `export function parseStrictBytes(bytes: Uint8Array): unknown` (the entry point the RPC channel uses for every frame); `export function checkValue(v: unknown): void`; `export function canonicalize(v: unknown): string` (RFC 8785); `export class JsonProfileError extends Error { kind: "syntax" | "duplicate-key" | "lone-surrogate" | "invalid-utf8" | "number-range" | "too-deep"; path: string }` (kinds mirror 01's `JsonErrorKind`; `path` is the RFC 6901 pointer).
+- Produces: `export const MAX_DEPTH = 128`; `export function parseStrict(text: string): unknown`; `export function parseStrictBytes(bytes: Uint8Array): unknown` (the entry point the RPC channel uses for every frame); `export function checkValue(v: unknown): void`; `export function canonicalize(v: unknown): string` (RFC 8785); `export class JsonProfileError extends Error { kind: "syntax" | "duplicate-key" | "lone-surrogate" | "noncharacter" | "invalid-utf8" | "number-range" | "too-deep" | "base64"; path: string }`; `export const MAX_KV_DEPTH = 64` and `export function depth(v: unknown): number` (amendment 0005: outermost container = 1, a scalar = 0); `export const b64: { stdEncode, stdDecode, urlEncode, urlDecode }` (amendment 0006: decoders accept only the canonical form, so never `Buffer.from(s, "base64")` alone` (kinds mirror 01's `JsonErrorKind`; `path` is the RFC 6901 pointer).
 
 - [ ] **Step 1: failing test**
 
 ```ts
 import { test } from "node:test"; import assert from "node:assert/strict"; import { readFileSync } from "node:fs";
-import { parseStrict, parseStrictBytes, canonicalize, JsonProfileError, MAX_DEPTH } from "../src/json.ts";
+import { parseStrict, parseStrictBytes, canonicalize, JsonProfileError, MAX_DEPTH, MAX_KV_DEPTH, depth, b64 } from "../src/json.ts";
 const dir = new URL("../../../conformance/vectors/json/", import.meta.url);
 const load = (f: string) => { const v = parseStrict(readFileSync(new URL(f, dir), "utf8")) as any; assert.equal(v.version, 1); return v.cases; };
 // every nonchar-* case (literal and escaped, keys and values, U+FDD0–U+FDEF and U+xFFFE/xFFFF) expects "noncharacter" (01, RFC 7493 §2.1)
@@ -84,12 +89,20 @@ const KIND: Record<string, string> = { "dup-escaped": "duplicate-key", "lone-hig
 for (const [file, parse] of [["profile.json", (c: any) => parseStrict(c.text)],
                              ["profile-bytes.json", (c: any) => parseStrictBytes(Buffer.from(c.hex, "hex"))]] as const)
   for (const c of load(file)) test(`${file} ${c.name}`, () => {
-    if (!c.accept) assert.throws(() => parse(c), (e: any) => e instanceof JsonProfileError && (!KIND[c.name] || e.kind === KIND[c.name]));
+    const want = c.name.startsWith("nonchar-") ? "noncharacter" : KIND[c.name];
+    if (!c.accept) assert.throws(() => parse(c), (e: any) => e instanceof JsonProfileError && (!want || e.kind === want));
     else { const v = parse(c); if (c.canonical !== undefined) assert.equal(canonicalize(v), c.canonical);
            assert.deepEqual(parseStrict(canonicalize(v)), v); }            // round trip (Appendix B)
   });
 for (const c of load("jcs.json")) test(`jcs.json ${c.name}`, () => assert.equal(canonicalize(parseStrict(c.text)), c.canonical));
 test("MAX_DEPTH matches Rust", () => assert.equal(MAX_DEPTH, 128));
+test("MAX_KV_DEPTH and depth()", () => { assert.equal(MAX_KV_DEPTH, 64); assert.equal(depth(1), 0); assert.equal(depth([]), 1); assert.equal(depth({ a: [1] }), 2); });
+test("base64 decoders accept only the canonical form", () => {        // amendment 0006; Node's Buffer.from accepts all of these
+  for (const s of ["+/8", "+/9="]) assert.throws(() => b64.stdDecode(s), (e: any) => e.kind === "base64");   // missing padding; non-zero unused bits
+  assert.throws(() => b64.urlDecode("-_8="), (e: any) => e.kind === "base64");                             // padding in base64url
+  assert.deepEqual(b64.stdDecode("+/8="), Uint8Array.from([0xfb, 0xff])); assert.deepEqual(b64.urlDecode("-_8"), Uint8Array.from([0xfb, 0xff]));
+  for (const n of [0, 1, 2, 3, 31, 32]) { const x = crypto.getRandomValues(new Uint8Array(n));
+    assert.deepEqual(b64.stdDecode(b64.stdEncode(x)), x); assert.deepEqual(b64.urlDecode(b64.urlEncode(x)), x); } });
 test("__proto__ is an own member", () => {                                 // TS-only hazard: assignment would set the prototype
   const v = parseStrict('{"__proto__":{"x":1}}') as any;
   assert.ok(Object.hasOwn(v, "__proto__")); assert.equal(Object.getPrototypeOf(v), Object.prototype); assert.equal(v.x, undefined);
@@ -106,14 +119,18 @@ test("__proto__ is an own member", () => {                                 // TS
 - [ ] **Step 4: run.** Expected: PASS (every case of the three files).
 - [ ] **Step 5: commit.** `11: TS SDK skeleton and strict JSON scanner (shared vectors)`
 
-### Task 2: identifiers, keys, certificate, TLS connection, JSON-RPC channel
+### Task 2: identifiers, keys, certificate, socket path, TLS connection, JSON-RPC channel
 
 **Files:**
-- Create: `sdk/typescript/src/ids.ts`, `src/keys.ts`, `src/x509.ts`, `src/transport.ts`, `src/rpc.ts`, `src/errors.ts`
-- Test: `sdk/typescript/test/transport.test.ts`, `test/rpc.test.ts`, which use a test TLS server in Node (`test/lib/fake-bus.ts`, a self-signed P-256 node key and a scripted JSON-RPC peer), not the daemon.
+- Create: `sdk/typescript/src/ids.ts`, `src/keys.ts`, `src/x509.ts`, `src/paths.ts`, `src/transport.ts`, `src/rpc.ts`, `src/errors.ts`
+- Test: `sdk/typescript/test/paths.test.ts`; `test/transport.test.ts` and `test/rpc.test.ts`, which use a test TLS server in Node (`test/lib/fake-bus.ts`, a self-signed P-256 node key and a scripted JSON-RPC peer, listening on `<tmp>/s/bus.sock` in a `0700` directory of its own), not the daemon.
 
 **Interfaces:**
+- Consumes: `conformance/vectors/paths/socket-paths.json` (08a), in 08a's format: `{ "version": 1, "cases": [ { "name", "socket": "api" | "owner", "home", "uid", "path", "tier": 1 | 2 | 3, "ownDirs": [ … ] } ] }`, `ownDirs` outermost first. The SDK reads only the `"api"` cases (10b appends `"owner"` ones).
 - Produces:
+  - `apiSocketPathIn(home: string, shortRoot: string): { path: string; tier: 1 | 2 | 3; ownFrom: string }` (the three tiers of Global constraints; `ownFrom` is the tier's top own directory) and `defaultApiSocketPath(): { path; tier; ownFrom }` (`apiSocketPathIn(os.homedir(), "/tmp/bkbus-" + process.getuid())` on macOS; the XDG path on Linux).
+  - `resolveSocketPath(opt?: string): { path: string; ownFrom: string }`: `opt`, then `process.env.BKBUS_API_SOCKET` (both with `ownFrom` = the socket's parent), then the default.
+  - `checkSocketDirs(path: string, ownFrom: string): Promise<void>`: the `Verify` policy of Global constraints. Every directory from `ownFrom` down to the socket's parent is own; those above are ancestors. Never creates anything.
   - `checkParticipantId(s: string): void`, `checkComponent(s: string): void` (§5.3 grammar and lengths; throw `TypeError`).
   - `loadOrCreateKey(keyDir: string, participantId: string, component: string): Promise<{ privateKey: KeyObject; spki: Buffer; certPem: string }>`: validates both identifiers first, creates the `0700` directory and the `0600` key file (`O_EXCL`), refuses a key file whose mode is wider than `0600` or that is a symlink.
   - `readState(keyDir, participantId, component): Promise<{ pinned?: Buffer; tentative?: Buffer }>`, `writeState(…, s): Promise<void>` (atomic, `0600`, JSON `{ "version": 1, "pinned"?: <b64 SPKI>, "tentative"?: <b64 SPKI> }`).
@@ -123,6 +140,11 @@ test("__proto__ is an own member", () => {                                 // TS
   - Errors: `class BusError extends Error { code: string; data?: any }`, `class HopLimitError extends BusError`, `class BusUnavailableError extends BusError`, `JsonProfileError` (Task 1).
 
 - [ ] **Step 1: failing tests.**
+  - `socket paths match the shared vector` (`paths.test.ts`): every case of `socket-paths.json` with `socket === "api"`, read with `parseStrict`, gives from `apiSocketPathIn(c.home, "/tmp/bkbus-" + c.uid)` exactly `c.path` and `c.tier`, and `ownFrom === c.ownDirs[0]`, including the tier-3 cases where both home paths are too long. The same file is checked by `bkbus-proto`'s test, so a divergence fails one suite.
+  - `override precedence`: `resolveSocketPath("/x/a.sock")` wins over `BKBUS_API_SOCKET`, which wins over the default.
+  - `verify accepts the bus's layout`: in a temp home (mode `0755`), tier 2's `.bearingkind-bus/` and `api/` created `0700` with a socket bound inside: `checkSocketDirs` resolves. The same with a short root inside the temp dir for tier 3 (the test never touches the real `/tmp/bkbus-<uid>`).
+  - `verify refuses` (Review focus 6), each with `BusError("unsafe-socket-path")` naming the path, and no connect attempt (the fake bus sees no connection): an own directory with mode `0755`; an own directory that is a symlink to a `0700` directory; a UID-owned ancestor with mode `0775`; a socket directory holding a second file.
+  - `verify never creates`: a missing own directory gives `BusUnavailableError`, and the directory still does not exist afterwards.
   - `identifiers checked before any file`: `loadOrCreateKey(dir, "../x", "primary")`, `("a/b.c", …)`, `("com.example.app", "../../k")`, `("com.example.app", "Primary")`, `("bus", …)` and a 129-character ID each throw `TypeError`, and `dir` is still empty afterwards.
   - `file names do not collide`: keys for (`a.b`, `c.d`) and (`a.b.c`, `d`) are two different files with different SPKIs.
   - `key file is 0600 and reused`: the second load returns the same SPKI, and `statSync(...).mode & 0o777 === 0o600`; a key file chmodded to `0644` or replaced by a symlink is refused.
@@ -137,12 +159,13 @@ test("__proto__ is an own member", () => {                                 // TS
   - `outgoing values checked`: `call("publish", { payload: { n: 2 ** 53 } })` throws `JsonProfileError` and sends nothing.
 - [ ] **Step 2: run.** `npm test`. Expected: FAIL.
 - [ ] **Step 3: implement.**
+  - `paths.ts`: tier choice by `Buffer.byteLength(path) + 1 ≤ 104`. `checkSocketDirs` walks from the socket's parent up with `fs.lstat`: own directories need `isDirectory()` (not a symlink), `uid === process.getuid()` and `mode & 0o777 === 0o700`; the socket's directory is read with `readdir` and may hold only the socket's name. Above `ownFrom`, a UID-owned ancestor needs `isDirectory()` and `mode & 0o022 === 0`; at the first ancestor not owned by the UID, resolve it with `fs.realpath` and `stat` the target, which must have `uid === 0` and, if `mode & 0o002`, the sticky bit (`0o1000`); the walk stops there.
   - `x509.ts` writes a minimal v3 certificate in DER: serial 1, `ecdsa-with-SHA256`, subject and issuer `CN=bkbus-component`, a validity window of now − 1 day to + 10 years, the given SPKI, no extensions, signed with `crypto.sign("sha256", tbs, { key, dsaEncoding: "der" })`.
   - `connectTls` calls `tls.connect({ path, key, cert, minVersion: "TLSv1.3", maxVersion: "TLSv1.3", rejectUnauthorized: false, checkServerIdentity: () => undefined })`. On `secureConnect` it reads `getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" })`, compares it with `pin` when given (mismatch: destroy, reject `identity-mismatch`), then computes `exportKeyingMaterial(32, "EXPORTER-bearingkind-bus-pairing")`.
   - The WebSocket is `new WebSocket("ws://bus/", { createConnection: () => socket, perMessageDeflate: false, maxPayload: 8 * 1024 * 1024 })`, with no `Origin` header.
   - `RpcChannel` sends text frames (after `checkValue`), numbers request IDs sequentially, and parses every incoming text frame with `parseStrictBytes(data)`. A binary frame or a parse failure closes the channel.
 - [ ] **Step 4: run.** Expected: PASS.
-- [ ] **Step 5: commit.** `11: TS SDK identifiers, keys, certificate, TLS, JSON-RPC channel`
+- [ ] **Step 5: commit.** `11: TS SDK identifiers, keys, certificate, socket path tiers and directory check, TLS, JSON-RPC channel`
 
 ### Task 3: hello and pairing
 
@@ -156,17 +179,18 @@ test("__proto__ is an own member", () => {                                 // TS
 - Produces:
   - `pairingCode(exporter: Buffer, nonceB: Buffer, nonceC: Buffer, busSpki: Buffer, compSpki: Buffer): string`, `commitment(nonceC: Buffer): Buffer`.
   - `runPairing(chan: RpcChannel, conn: { busSpki: Buffer; exporter: Buffer; compSpki: Buffer }, opts: PairingOptions, state: StateStore, hooks?: PairingTestHooks): Promise<void>`, where `PairingOptions = { participantId; name; component; componentName; onPairingCode: (code: string, pairingId: string) => Promise<boolean> }`. `PairingTestHooks = { onPairedNotification?: () => "process" | "drop"; nonceC?: Buffer /* transcript replay only */ }` is exported from `src/pairing.ts` only, never from `src/index.ts`.
-  - `conformance/e2e/lib/bus.ts`: `startBus(opts?: { tokenTtlMs?: number; socketsOf?: Bus /* same socket paths, new data dir */ }): Promise<Bus>` with `Bus { dir; apiSocket; ownerSocket; cli(...args: string[]): Promise<any>; stop(): Promise<void> }`, and `autoConfirm(bus): (code, pairingId) => Promise<boolean>`. `startBus` spawns `$BKBUS_BIN_DIR/bkbusd-fixture --home <d>/home --data-dir <d>/data --api-socket <d>/a.sock --owner-socket <d>/o.sock --worker-exe $BKBUS_WORKER_EXE --time-zone UTC [--token-ttl-ms N]`, where `d = mkdtemp("/tmp/bke-")` keeps both socket paths short, and waits up to 10 s for both sockets. `cli` runs `$BKBUS_BIN_DIR/bkbus` with `BKBUS_OWNER_SOCKET`, parses stdout with `parseStrict`, and throws `CliError { code, message }` on exit 1 (so a stale row in `dev approve` fails the test). `stop` sends SIGTERM and asserts exit 0. `BKBUS_BIN_DIR` and `BKBUS_WORKER_EXE` come from the runner (the JSON paths printed by `cargo xtask fixture-daemon`; the worker is `target/worker/bkbus-worker`), and default to `<repo>/target/fixture/bin` and `<repo>/target/worker/bkbus-worker`.
+  - `conformance/e2e/lib/bus.ts`: `startBus(opts?: { tokenTtlMs?: number; socketsOf?: Bus /* same socket paths, new data dir */ }): Promise<Bus>` with `Bus { dir; apiSocket; ownerSocket; cli(...args: string[]): Promise<any>; stop(): Promise<void> }`, and `autoConfirm(bus): (code, pairingId) => Promise<boolean>`. `startBus` spawns `$BKBUS_BIN_DIR/bkbusd-fixture --home <d>/home --data-dir <d>/data --api-socket <d>/api/a.sock --owner-socket <d>/owner/o.sock --worker-exe $BKBUS_WORKER_EXE --time-zone UTC [--token-ttl-ms N]`, where `d = mkdtemp("/tmp/bke-")` keeps both socket paths short, and waits up to 10 s for both sockets. `startBus` creates `<d>/api` and `<d>/owner` with mode `0700` first, so each socket sits alone in a `0700` directory and passes the SDK's directory check (`/tmp` resolves to the root-owned, sticky `/private/tmp`); a `socketsOf` bus reuses the first bus's directories. `cli` runs `$BKBUS_BIN_DIR/bkbus` with `BKBUS_OWNER_SOCKET`, parses stdout with `parseStrict`, and throws `CliError { code, message }` on exit 1 (so a stale row in `dev approve` fails the test). `stop` sends SIGTERM and asserts exit 0. `BKBUS_BIN_DIR` and `BKBUS_WORKER_EXE` come from the runner (the JSON paths printed by `cargo xtask fixture-daemon`; the worker is `target/worker/bkbus-worker`), and default to `<repo>/target/fixture/bin` and `<repo>/target/worker/bkbus-worker`.
 
 - [ ] **Step 1: failing tests.**
   - `pairing code and commitment match the 08b transcript` (vector): for each case the SDK computes `code` from `exporterHex`, the nonces and both SPKIs, and `commitment` from `nonceC`. The same file is checked by 08b's Rust test, so a divergence fails one suite.
   - `pairing messages match the 08b transcript`: a fake bus replays the case's `b2c` messages; `runPairing` with `hooks.nonceC` set to the case's `nonceC` sends exactly the case's `c2b` messages (compared after `canonicalize`), in order.
   - `tentative written before pairConfirm` (fake bus, Review focus 2): the fake bus's `pairConfirm` handler reads the state file **when the request arrives** and finds `tentative` equal to the bus SPKI and no `pinned`.
+  - `explicit decline clears, ambiguous close keeps` (fake bus): after `pairConfirm`, one fake bus sends `paired({ approved: false })`: `runPairing` rejects `not-paired` and the state holds neither key. Another closes the connection without `paired`: `runPairing` rejects `not-paired` and the state still has `tentative` = bus SPKI.
   - `pairs over Unix socket, codes agree across Rust and Node` (real daemon): the SDK's `onPairingCode` code equals the code in the bus's `dev requests` row, so the Node and Rust exporters, nonces and SPKIs produce one code on a live connection. After `dev confirm-pairing` and `pairConfirm`: `paired` arrives, the state has `pinned` = bus SPKI and no `tentative`, `grants()` works on the same connection, and a new connection's `hello` returns `paired: true`.
   - `component-side mismatch` (`onPairingCode` returns `false`): no `pairConfirm` is sent, the connection closes, `connect` rejects with `BusError("not-paired")`, and the state file holds neither key.
-  - `declined pairing rejects` (`pairing-decline.test.ts`): the callback runs `bkbus dev confirm-pairing <id> <code> --decline` and returns `true`. `connect` rejects with `BusError("not-paired")` no earlier than 20 s after `pairConfirm` (§5.3 delay; test timeout 75 s), and the state file holds neither key.
+  - `declined pairing rejects` (`pairing-decline.test.ts`): the callback notes `t0 = Date.now()`, runs `bkbus dev confirm-pairing <id> <code> --decline` (the owner's decision, which 08b's delay counts from) and returns `true`. `connect` rejects with `BusError("not-paired")` at least 20 s after `t0` and at most 62 s after the decline call returned (§5.3 delay of 20–60 s, plus tick slack; test timeout 75 s). The bus sent `paired({ approved: false })`, so the SDK cleared the tentative key: the state file holds neither `tentative` nor `pinned`.
   - `lost confirmation after commit` (Review focus 2): drive `connectTls` + `RpcChannel` + `runPairing` with `autoConfirm` and `hooks.onPairedNotification = () => "drop"`, which destroys the socket when `paired` arrives and before the SDK reads it. The bus sends `paired` only after its commit, so the drop happens after the commit. Afterwards the state has `tentative` = bus SPKI and no `pinned`. Then `BusClient.connect` **without** `onPairingCode` resolves: `hello.paired === true`, the state now has `pinned` = bus SPKI and no `tentative`, and `grants()` works.
-  - `drop before the owner confirms`: pair until the code, send `pairConfirm`, destroy the socket before any owner confirmation. `bkbus dev confirm-pairing` on that ID now fails (the request was withdrawn, 08b). `BusClient.connect` without a callback rejects with `BusError("not-paired")`, and the tentative key is cleared.
+  - `drop before the owner confirms`: pair until the code, send `pairConfirm`, destroy the socket before any owner confirmation. No `paired` arrived, so the disconnect is ambiguous and the state still has `tentative` = bus SPKI. `bkbus dev confirm-pairing` on that ID now fails (the request was withdrawn, 08b). `BusClient.connect` without a callback gets `hello.paired === false`, clears the tentative key, and rejects with `BusError("not-paired")`; the state file then holds neither key.
   - `unpaired without a callback`: a fresh key and no `onPairingCode`: `connect` sends `hello`, gets `paired: false`, sends no `pair`, closes, and rejects with `BusError("not-paired")`; `bkbus dev requests` shows no pairing row.
   - `paired key with no pin`: pair, then delete the state file. `connect` rejects with `BusError("identity-mismatch")` (a paired key never trusts an unpinned bus) and writes no state.
   - `wrong pinned key` (Review focus 1): pair, stop the bus, start a second bus with a new data dir on the same socket paths (`startBus({ socketsOf: first })`). `connect` rejects with `identity-mismatch`, and the state file is byte-for-byte unchanged.
@@ -175,9 +199,9 @@ test("__proto__ is an own member", () => {                                 // TS
   1. `pair({ participantId, name, component, componentName })`, then `pairCommit({ pairingId, commitment: b64(sha256(nonceC)) })`, then `pairReveal({ pairingId, nonceC: b64(nonceC) })`.
   2. Require `challengeRequired === false`. The slice uses the Unix socket only, so on `true` close and reject with `BusError("not-permitted")`; installation binding is a later plan.
   3. Compute the code and await `onPairingCode`. On `false`, close and reject `not-paired`. On `true`, **write the state with `tentative` = bus SPKI (fsync and rename complete), then send `pairConfirm`**.
-  4. On `paired({ approved: true })`, write `pinned` = bus SPKI and drop `tentative`. On `approved: false` or a closed connection with no `paired`, reject `not-paired`; the tentative key stays until the next `hello` says whether the key is paired.
+  4. On `paired({ approved: true })`, write `pinned` = bus SPKI and drop `tentative`. On `paired({ approved: false })`, write the state without `tentative` (atomically, as above), then reject `not-paired`: the bus said no, so nothing is ambiguous. On a closed connection with no `paired`, reject `not-paired` and keep `tentative`: the bus may have committed, and the next `hello` says whether the key is paired.
 
-  `connect` (`src/connect.ts`): validate identifiers, load the key and state, `connectTls` with `pin = pinned ?? tentative`, then `hello({ versions: [1] })`.
+  `connect` (`src/connect.ts`): validate identifiers, load the key and state, `resolveSocketPath(opts.socketPath)` and `checkSocketDirs` (Task 2; a refusal rejects before any connection), `connectTls` with `pin = pinned ?? tentative`, then `hello({ versions: [1] })`.
   - `paired: true`: with `pinned`, open the session; with only `tentative`, promote it to `pinned`; with neither, reject `identity-mismatch`.
   - `paired: false`: clear `tentative`. With `onPairingCode`, run pairing on this connection. Without it, close and reject `not-paired`. The SDK never pairs without the callback.
 
@@ -188,11 +212,12 @@ test("__proto__ is an own member", () => {                                 // TS
 ### Task 4: `BusClient` API and trace tokens
 
 **Files:**
-- Create: `sdk/typescript/src/client.ts`, `src/trace.ts`, `src/manifest.ts`; `conformance/e2e/fixtures/sdk/{x.alpha,x.beta}/manifest.json` (11's own manifests, not shared fixtures)
-- Test: `sdk/typescript/test/serve.test.ts` (fake bus), `test/client.test.ts` and `test/tokens.test.ts` (real `bkbusd-fixture`)
+- Create: `sdk/typescript/src/client.ts`, `src/trace.ts`, `src/manifest.ts`; `conformance/e2e/fixtures/sdk/{x.alpha,x.beta}/manifest.json` (11's own manifests, not shared fixtures); `conformance/e2e/lib/bus.ts` additions: the owner decision driver below and `waitFor(fn, ms)` (polls `fn` until it returns a truthy value, which it returns; throws on timeout)
+- Test: `sdk/typescript/test/serve.test.ts` (fake bus), `test/client.test.ts` and `test/tokens.test.ts` (real `bkbusd-fixture`), `conformance/e2e/dev-wire.test.ts` (wire shapes)
 
 **Interfaces:**
-- Consumes: the B.2/B.3 methods and notifications (07a, 07b, 07c, 09); `bkbus dev approve` (10b, over `dev.decide`; exit 1 when a row is stale), `dev trace` (07c, 10a, 10b). `dev trace <id>` returns `TraceNodeInfo[]`; 11 reads 10a's `id`, `kind`, `traceId`, `generation`, `causedBy`, `hops`, `chain` (grantees), `target`, and also `presentedBy`, `token` (`"valid" | "stale" | "forged" | "unverifiable"`), `staleParent` and, for wakes, `outcome`, which 10a does not list yet (see Handoff).
+- Consumes: the B.2/B.3 methods and notifications (07a, 07b, 07c, 09); `bkbus dev requests` and `bkbus dev approve <id> --rows …` (10b, over `dev.decide`, which sends each named row as `DevRowDecision { index, shown }` with `shown` exactly as fetched, prints the `DevDecideResult`, and exits 1 when a row is stale); `conformance/fixtures/owner/dev-wire.json` (07a Task 5); `dev trace` (07c, 10a, 10b). `dev trace <id>` (a trace ID, or any node or token-use record ID in it) returns `TraceNodeInfo[]` as 00 "Owner wire types" defines it: `id` for every node, `kind` (`event | delivery | wake | notification | action | denial | drop | token`), `traceId`, `generation`, `causedBy`, `hops`, `chain` (`{ grantee, listenerId }[]`), `topic`, `target`, `presentedBy`, `token` (`"valid" | "stale" | "forged" | "unverifiable"`), `staleParent` (`{ traceId, nodeId }`), and for wakes `outcome`. A token-use record (kind `token`, one per presenting operation, 00 "Trace codec") also has `operation` (`publish | wake | notify`) and `result` (`{ nodeId }`, `{ repeatOf }` or `{ refused }`); it sits under the origin's trace for `valid` and `stale`, otherwise under the created node's trace.
+- Produces, in `conformance/e2e/lib/bus.ts` (the fixture driver; every test that approves uses it): `approvableRows(req: DevRequest): DevRowDecision[]` (the rows with `approvable: true`, as `{ index, shown }` with `shown` unchanged) and `approve(bus, req): Promise<DevDecideResult>`, which asserts that every row is either `approvable: true` or `state: "informational"`, runs `bkbus dev approve <id> --rows <indexes of approvableRows(req)>`, and asserts `stale` is empty and `applied` equals those indexes.
 - Produces (`src/index.ts` exports):
 
 ```ts
@@ -222,7 +247,7 @@ export type WakeDelivery = { wakeId: string; entry: string; entryVersion: number
   source: { participant: string; verified: boolean }; traceToken: string; idempotencyKey?: string; signal: AbortSignal };
 export type ActionDelivery = { action: NotificationAction; traceToken: string; signal: AbortSignal };
 ```
-`WakeDelivery.idempotencyKey` is passed through unchanged. For a default key it is opaque (`default:<b64url sha256>`, 09); the SDK and the fixtures never parse it.
+`WakeDelivery.idempotencyKey` is passed through unchanged. An explicit key is at most 128 characters (§10.2); a default key is delivered as `"default:" + hex(SHA-512(..))`, 136 characters (00 "Wake keys"), so no explicit key equals it. The SDK checks only that an incoming key is a string and applies no length limit to it; the SDK and the fixtures never parse it.
 
 **Topic binding (gap #34).** `bindTopics` is the only way a version is bound, and its input is a build-time constant: an app binds its own topics with `bindTopics(topicVersionsOf(manifest))`, using the manifest it ships, and foreign topics (`trigger` grants) with literals. Rebinding a topic to a different version throws `TypeError`. `register(manifest)` throws `TypeError` before sending when a declared topic is bound to a version other than the manifest's `schemaVersion`, which catches drift between the shipped manifest and the code. Nothing received from the bus changes a binding.
 
@@ -230,24 +255,32 @@ export type ActionDelivery = { action: NotificationAction; traceToken: string; s
 
   `serve.test.ts` (fake bus, so frames are observed exactly and timers are short):
   - `serve sends the cumulative set`: two `serve` calls send `wakeEntries` with both entries, since each `serve` replaces the connection's set (B.2).
+  - `default idempotency key passed through`: a `wake` notification carrying a 136-character `"default:" + 128 hex` key reaches the handler with `idempotencyKey` unchanged, and the ack is sent.
   - `ack ok and error`: a handler that resolves acks `{ id: wakeDeliveryId, outcome: "ok" }`; one that throws `"boom"` acks `outcome "error", error "boom"`; a 2 KiB error of multi-byte characters is cut to at most 1 024 bytes on a UTF-8 boundary (Review focus 3).
   - `cancel aborts and suppresses the ack`: the fake sends `cancel { id: wakeDeliveryId }`; the handler's `signal` aborts; when the handler later resolves, no `ack` frame is sent.
   - `no ack after timeoutMs`: with `timeoutMs: 200` and a handler resolving at 300 ms, no `ack` frame is sent.
   - `action ack uses actionDeliveryId` and `cancel` aborts an action handler the same way.
   - `bindings are build-time only`: `bindTopics({"x.alpha/t.ping": 1})`; a `grantsChanged` notification naming version 2 of that topic arrives; `trigger` still sends `schemaVersion: 1`. `bindTopics({"x.alpha/t.ping": 2})` throws `TypeError`. `trigger` on an unbound topic throws `TypeError` and sends nothing. `register` of a manifest declaring `t.ping` at version 2 throws `TypeError` and sends nothing.
 
-  `client.test.ts` (real daemon; `x.alpha` declares dispatch topic `t.ping` v1 and requests `wake` on `x.beta/do.it` and `notify`; `x.beta` declares wake entry `do.it` v1 (`{ n: integer }`, `maxPerHour: 60`); both pair with `autoConfirm`, register, and the test approves their requests with `bkbus dev approve`):
+  `client.test.ts` (real daemon; `x.alpha` declares dispatch topic `t.ping` v1 and requests `wake` on `x.beta/do.it` and `notify`; `x.beta` declares wake entry `do.it` v1 (`{ n: integer }`, `maxPerHour: 60`); both pair with `autoConfirm`, register, and the test approves their requests with the driver's `approve`):
   - `register and trigger`: `trigger("x.alpha/t.ping", …)` returns an `eventId`, and `dev trace <eventId>` shows an event node with `hops: 0`.
-  - `wake delivered and acked`: `x.beta` serves `do.it`; `alpha.wake(...)` returns `{ wakeId }` with no `traceWarning`; beta's handler sees the payload, `source.participant === "x.alpha"`, `verified === false`, and a non-empty `traceToken`; `dev trace <wakeId>` shows `outcome: "acked"`. A second wake whose handler throws ends `outcome: "acked-error"`.
+  - `wake delivered and acked`: `x.beta` serves `do.it`; `alpha.wake(...)` returns `{ wakeId }` with no `traceWarning`; beta's handler sees the payload, `source.participant === "x.alpha"`, `verified === false`, and a non-empty `traceToken`; the node with `id === wakeId` in `dev trace <wakeId>` reaches `outcome: "acked"` (polled with `waitFor`, since the ack is asynchronous). A second wake whose handler throws reaches `outcome: "acked-error"`.
+  - `kv value depth` (amendment 0005): `kv.set` with a value of depth 64 succeeds and `kv.get` returns it unchanged; depth 65 is refused by the SDK before sending (`BusError("invalid-payload")`, no frame sent) and, sent raw past the SDK, by the bus with the same code; `compareAndSet` with an `expected.value` of depth 65 (and a valid `value`) resolves `false`.
   - `kv round trip and quota`: `set`, `get`, `list`, `compareAndSet` (both outcomes), `delete`. Then values of 60 KiB each (under the payload limit, at a pace within the KV rate limit) until the first write that brings the namespace over 1 MiB (07b's accounting) fails with `BusError("kv-quota-exceeded")`; every earlier write succeeded.
   - `bus stopped → BusUnavailableError immediately`: after `bus.stop()`, a call on the open client and a new `connect` each reject with `BusUnavailableError` in under 200 ms, with no retry.
 
-  `tokens.test.ts` (real daemon started with `--token-ttl-ms 3000`; same participants; `T1` is the `traceToken` beta's handler receives for alpha's untokened wake `W1`):
-  - `valid token links across participants` (#9): alpha presents beta's `T1`. `publish(…, { traceToken: T1 })`, `wake(…, { traceToken: T1 })` and `notify({ title: "t" }, { traceToken: T1 })` each return no `traceWarning`. For each new node `N`, `dev trace N` gives `causedBy === W1`, `hops === W1.hops + 1`, `generation === W1.generation`, `traceId === W1.traceId`, `token === "valid"` and `presentedBy === "x.alpha"`.
+  `tokens.test.ts` (real daemon started with `--token-ttl-ms 3000`; same participants; `T1` is the `traceToken` beta's handler receives for alpha's untokened wake `W1`, and `W1` below is that wake's `TraceNodeInfo`, the node with `id === wakeId` in `dev trace <wakeId>`). `node(N)` is the node with `id === N` in `dev trace N`; `uses(T, N)` are the nodes of kind `token` in `dev trace T` whose `result` names `N`:
+  - `valid token links across participants` (#9): alpha presents beta's `T1`. `publish(…, { traceToken: T1 })`, `wake(…, { traceToken: T1 })` and `notify({ title: "t" }, { traceToken: T1 })` each return no `traceWarning`. For each new node ID `N`, `node(N)` has `causedBy === W1.id`, `hops === W1.hops + 1`, `generation === W1.generation`, `traceId === W1.traceId`, `token === "valid"`, `presentedBy === "x.alpha"` and no `staleParent`. `uses(W1.traceId, N)` is exactly one record with `result: { nodeId: N }`, `operation` = `"publish"`, `"wake"` or `"notify"`, `token: "valid"` and `presentedBy: "x.alpha"`.
   - `BUS_TRACE_TOKEN is read at call time`: with `process.env.BUS_TRACE_TOKEN = T1` and no option, `publish` links to `W1` as above; an explicit `opts.traceToken` takes precedence over the variable.
-  - `tampered real token warns and starts a new trace` (#9, Review focus 5): `T1x` = `T1` decoded from base64url, last byte (inside the Poly1305 tag) XORed with `0x01`, re-encoded. The key ID and length are unchanged, so only authentication fails. `publish`, `wake` and `notify` with `T1x` each **succeed** with `traceWarning: "invalid-trace-token"`; each new node has `causedBy: null`, `hops: 0`, a `traceId` different from `W1`'s, `token: "forged"` and `presentedBy: "x.alpha"`.
-  - `expired token: no warning, stale parent` (#9): wait until 3.5 s after `T1` was received (time really passes; the daemon's TTL is 3 s). `publish` with `T1` succeeds with **no** `traceWarning`; the new node starts a new trace (`hops: 0`, `causedBy: null`) with `token: "stale"` and `staleParent === W1`.
-- [ ] **Step 2: run.** Expected: FAIL.
+  - `every presentation is logged once` (§12.2 per-use log): alpha wakes `do.it` twice with `{ idempotencyKey: "k1", traceToken: T1 }`; both return the same `wakeId` `W`, and `dev trace W1.traceId` has exactly two token records with `operation: "wake"`, results `{ nodeId: W }` and `{ repeatOf: W }`. Then alpha wakes `do.it` with `entryVersion: 2` (not declared) and `T1`; the call rejects with a `BusError` `e`, and `dev trace W1.traceId` has one more token record with `result: { refused: e.code }`.
+  - `tampered real token warns and starts a new trace` (#9, Review focus 5): `T1x` = `T1` decoded from base64url, last byte (inside the Poly1305 tag) XORed with `0x01`, re-encoded. The key ID and length are unchanged, so only authentication fails. `publish`, `wake` and `notify` with `T1x` each **succeed** with `traceWarning: "invalid-trace-token"`; each new node `node(N)` has `causedBy: null`, `hops: 0`, a `traceId` different from `W1.traceId`, `token: "forged"` and `presentedBy: "x.alpha"`, and `uses(node(N).traceId, N)` is one record with `token: "forged"`.
+  - `malformed token: no warning` (00 "Trace codec"): `publish` with `"!!"` (not base64url) succeeds with **no** `traceWarning`; `node(N)` has `causedBy: null`, `hops: 0`, `token: "unverifiable"` and `presentedBy: "x.alpha"`.
+  - `expired token: no warning, stale parent` (#9): wait until 3.5 s after `T1` was received (time really passes; the daemon's TTL is 3 s). `publish` with `T1` succeeds with **no** `traceWarning`; `node(N)` starts a new trace (`hops: 0`, `causedBy: null`, `traceId !== W1.traceId`) with `token: "stale"` and `staleParent` deep-equal to `{ traceId: W1.traceId, nodeId: W1.id }`. `uses(W1.traceId, N)` is one record with `token: "stale"` (a stale use is logged under the origin's trace).
+
+  `conformance/e2e/dev-wire.test.ts` (no daemon; reads `conformance/fixtures/owner/dev-wire.json` with `parseStrict`):
+  - `dev wire shapes`: every `DevRequest` has `id`, `kind` (one of `pairing`, `pairing-conflict`, `consent`, `automation-group`, `launch-target`, `rename`), `grantee` and `rows`; every row has `index`, `state` (one of `open`, `suspended-for-review`, `waiting-object`, `forbidden`, `incompatible`, `declined`, `informational`), a boolean `approvable`, and `shown` with `kind` and `rowKey`. The fixture's `DevDecision` has exactly the keys `requestId`, `approve`, `rows`, and each of its rows exactly `index` and `shown`.
+  - `driver picks approvable rows`: for each fixture request, `approvableRows(req)` returns `{ index, shown }` for exactly the rows with `approvable: true`, each `shown` deep-equal to the row's, and no row with `approvable: false`.
+- [ ] **Step 2: run.** `npm test` in `sdk/typescript`, and `node --test --experimental-strip-types dev-wire.test.ts` in `conformance/e2e`. Expected: FAIL.
 - [ ] **Step 3: implement.**
   - `connect` as in Task 3, then the session is open.
   - Notifications are routed by method:
@@ -262,7 +295,7 @@ export type ActionDelivery = { action: NotificationAction; traceToken: string; s
 
 **Files:**
 - Create:
-  - `conformance/e2e/lib/bus.ts` additions: `startFixture(name, bus)` (each fixture is a child process speaking stdio JSON lines), `waitFor(fn, ms)`, `fx(name)` (path of a shared fixture);
+  - `conformance/e2e/lib/bus.ts` additions: `startFixture(name, bus)` (each fixture is a child process speaking stdio JSON lines), `fx(name)` (path of a shared fixture);
   - `conformance/e2e/lib/zip.ts`: a deterministic stored-only (no compression) zip writer (`zlib.crc32`, fixed timestamps, sorted entries), for bundles;
   - `conformance/e2e/fixtures/gmailtray.ts`, `tasktray.ts`, `tasktray-cli.ts`, `taskflow.ts`;
   - `conformance/e2e/mail-to-review.test.ts`.
@@ -283,7 +316,8 @@ async function setup() {
   const prop = await bus.cli("automation","propose", fx(LUPE), fx("agent-tasks"), fx("review-ready"), "--title","Mail to review");
   assert.equal(prop.proposals.length, 3);
   const [req] = (await bus.cli("dev","requests")).filter(r => r.kind === "automation-group");
-  await bus.cli("dev","approve", req.id);                                 // dev.decide; exits 1 (throws) on a stale row
+  assert.ok(req.rows.every(r => r.state === "open" && r.approvable));
+  await approve(bus, req);                                                // DevRowDecision { index, shown } per row; throws on a stale row
   return { bus, gm, tt, tf };
 }
 test(`§17.1 mail to review (${LUPE})`, async () => {
@@ -311,8 +345,9 @@ test(`§17.1 mail to review (${LUPE})`, async () => {
   const u = await tt.nextWake(5000);
   assert.equal(u.entry, "task.update"); assert.equal(u.source.participant, "owner/review-ready");
   assert.deepEqual(u.payload, { taskId: id, status: "done", expectedRevision: 2 });
-  await waitFor(async () => (await tt.acks()).find(a => a.wakeId === u.wakeId), 2000)
-    .then(a => assert.equal(a.outcome, "ok"));
+  const wakeNode = async (wid) => (await bus.cli("dev","trace", wid)).find(x => x.id === wid);
+  await waitFor(async () => (await wakeNode(u.wakeId))?.outcome === "acked", 5000);   // the bus accepted the ack
+  assert.equal((await tt.acks()).find(a => a.wakeId === u.wakeId).outcome, "ok");
   assert.deepEqual(await tt.task(id), { status: "done", revision: 3 });     // the wake was applied
   // trace (§17.1 table, §12.1): exact parents, hops and generations
   const [e2, e3] = await tt.events();                                       // task.created, task.status-changed
@@ -321,8 +356,12 @@ test(`§17.1 mail to review (${LUPE})`, async () => {
   const chainOf = (x) => [x.id, x.causedBy, x.hops, x.generation === G];
   assert.deepEqual(chainOf(at(e1.eventId)),  [e1.eventId, null, 0, true]);
   assert.deepEqual(chainOf(at(w1.wakeId)),   [w1.wakeId, e1.eventId, 1, true]);
+  assert.ok(at(w1.wakeId).token == null && at(w1.wakeId).presentedBy == null);   // a hosted wake presents no token
   assert.deepEqual(chainOf(at(e2.eventId)),  [e2.eventId, w1.wakeId, 2, true]);
   assert.equal(at(e2.eventId).presentedBy, "com.bearingkind.tasktray"); assert.equal(at(e2.eventId).token, "valid");
+  const use = (nid) => nodes.filter(x => x.kind === "token" && x.result?.nodeId === nid);   // §12.2 per-use records
+  for (const e of [e2, e3]) assert.deepEqual(use(e.eventId).map(r => [r.operation, r.token, r.presentedBy]),
+                                             [["publish", "valid", "com.bearingkind.tasktray"]]);
   assert.deepEqual(chainOf(at(w2.wakeId)),   [w2.wakeId, e2.eventId, 3, true]);
   assert.deepEqual(chainOf(at(e3.eventId)),  [e3.eventId, w2.wakeId, 4, true]);
   assert.deepEqual(chainOf(at(n.notificationId)), [n.notificationId, e3.eventId, 5, true]);
@@ -332,8 +371,9 @@ test(`§17.1 mail to review (${LUPE})`, async () => {
   assert.deepEqual(action.chain, []);
   assert.deepEqual([at(u.wakeId).causedBy, at(u.wakeId).hops, at(u.wakeId).generation], [action.id, 1, action.generation]);
   assert.equal(at(u.wakeId).outcome, "acked");
-  assert.ok(new Set(nodes.map(x => x.traceId)).size === 1);                 // one trace T
-  assert.notEqual((await bus.cli("dev","inbox")).find(e => e.notificationId === n.notificationId).state, "failed-action");
+  assert.ok(new Set(nodes.map(x => x.traceId)).size === 1);                 // one trace T (token records of valid uses included)
+  const after = (await bus.cli("dev","inbox")).find(e => e.notificationId === n.notificationId);
+  assert.ok(after === undefined || after.state !== "failed-action");        // §12.4: the entry may already be removed
 });
 test(`Approve while TaskTray is disabled (${LUPE})`, async () => {          // §10.4: "the M1 fixture covers Approve … while TaskTray is disabled"
   const { bus, tt } = await setup();
@@ -356,10 +396,10 @@ test(`revision conflict is acknowledged as an error (${LUPE})`, async () => {
   await tt.edit(id);                                                        // revision 3: the reviewed revision is stale
   await bus.cli("dev","activate-action", n.notificationId, "approve");
   const u = await tt.nextWake(5000); assert.equal(u.payload.expectedRevision, 2);
-  const ack = await waitFor(async () => (await tt.acks()).find(a => a.wakeId === u.wakeId), 2000);
+  await waitFor(async () => (await bus.cli("dev","trace", u.wakeId)).find(x => x.id === u.wakeId)?.outcome === "acked-error", 5000);
+  const ack = (await tt.acks()).find(a => a.wakeId === u.wakeId);
   assert.deepEqual([ack.outcome, ack.error], ["error", "revision conflict"]);
   assert.deepEqual(await tt.task(id), { status: "review", revision: 3 });   // unchanged
-  assert.equal((await bus.cli("dev","trace", u.wakeId)).find(x => x.id === u.wakeId).outcome, "acked-error");
   const entry = await waitFor(async () => (await bus.cli("dev","inbox")).find(e => e.notificationId === n.notificationId && e.state === "failed-action"), 5000);
   assert.match(entry.error, /revision conflict/);                          // §10.4: the inbox shows the recipient's error text
 });
@@ -408,16 +448,18 @@ test("§17.4 an agent connects two apps", async () => {
   await agent.run("automation","propose", dir);
   // the test, as the owner, approves; the rows show fields subject and threadId only, and the whole wake limit
   const [req] = (await bus.cli("dev","requests")).filter(r => r.grantee === "owner/starred-to-task");
-  assert.deepEqual(req.rows.find(r => r.request.capability === "observe").fields, ["subject","threadId"]);
-  assert.equal(req.rows.find(r => r.request.capability === "wake").shown.wakeShare.this, 30);
-  await bus.cli("dev","approve", req.id);
+  const row = (cap) => req.rows.find(r => r.shown.kind === "grant" && r.shown.capability === cap);
+  assert.deepEqual(Object.keys(row("observe").shown.view.fields).sort(), ["subject","threadId"]);
+  assert.deepEqual(row("wake").shown.wakeShares, { "owner/starred-to-task": 30 });   // the whole allocation for task.create
+  assert.ok(req.rows.every(r => r.state === "open" && r.approvable));
+  await approve(bus, req);                                         // the fixture driver: DevRowDecision { index, shown }
   await gm.publishStarred({ threadId: "t_1", subject: "Re: invoice", fromAddress: "a@example.com" });
   const w = await tt.nextWake(5000);
   assert.equal(w.source.participant, "owner/starred-to-task");
   assert.deepEqual(w.payload, { title: "Re: invoice", notes: "Gmail thread t_1" });
 });
 test("§17.4 the handler never receives fromAddress", async () => {   // §7.2 field subset, on the real path
-  // propose starred-to-task-probe the same way, dev approve, publish one starred mail
+  // propose starred-to-task-probe the same way, approve with the driver, publish one starred mail
   assert.equal((await tt.nextWake(5000)).payload.notes, "subject,threadId");
 });
 ```
@@ -454,8 +496,9 @@ git clone . "$ART/clean" && "$ART/clean/conformance/e2e/run.sh"    # exit 0 from
 ```
 
 It covers:
-- the SDK suite (`npm test`): all 01 JSON vectors including `profile-bytes.json`, the 08b pairing transcript (values and messages), pairing against the fixture daemon (tentative pin, lost confirmation, decline, no callback, wrong pin), serve and ack semantics, KV, and the token cases;
-- §17.1 with both `lupe-mail` variants: exact trace parents, hops and generations, the applied update and its ack, *Approve* while TaskTray is disabled, the revision conflict, and refused downstream;
+- the SDK suite (`npm test`): all 01 JSON vectors including `profile-bytes.json`, the 08a socket-path vector and the directory check, the 08b pairing transcript (values and messages), pairing against the fixture daemon (tentative pin, explicit decline clearing it, lost confirmation, no callback, wrong pin), serve and ack semantics (including a 136-character default key), KV, and the token cases (valid, forged, unverifiable, stale, and the per-use records);
+- the `dev-wire.json` shape check and the fixture driver's row choice;
+- §17.1 with both `lupe-mail` variants: exact trace parents, hops and generations, token-use records, the applied update and its bus-side `acked` outcome, *Approve* while TaskTray is disabled, the revision conflict, and refused downstream;
 - §17.4 through `bkbus` only, including the `fromAddress` check;
 - the packed SDK entry point, with `ws` as its only runtime dependency.
 
@@ -468,8 +511,9 @@ cat > "$ART/prompt.md" <<EOF
 Review the diff in $ART/diff, which implements docs/plans/m1-core-slice/11-ts-sdk-e2e.md (read it, and
 00-architecture.md "Pairing" and "Trace contexts and tokens") against docs/spec.md §5.1, §5.3, §10.4, §12.1,
 §12.2, §13.1, §13.3, §13.8, §13.9, Appendix B, §17.1 and §17.4. Work read-only. Look for: pairing code and
-pinning errors (tentative key written before pairConfirm, lost confirmation, decline, no callback), identifier
-checks before file names, strict JSON gaps against the shared vectors, trace-token handling (warnings on publish,
+pinning errors (tentative key written before pairConfirm, lost confirmation, explicit decline clearing the tentative
+key, no callback), identifier checks before file names, the socket path tiers and the Verify directory check
+against 00 "Processes", strict JSON gaps against the shared vectors, trace-token handling (warnings on publish,
 wake and notify; tampered and expired tokens), ack semantics, and end-to-end assertions that would pass with the
 wrong behaviour (trace parents, applied update, failed actions). Report numbered findings with severity,
 file:line, the problem and the fix.
@@ -483,10 +527,13 @@ Verify each finding. Record it as fixed or declined, with a reason, in `docs/pla
 
 Update `handoff.md`: the slice is complete when this section is accepted. Record the E2E wall time and the TaskTray CLI substitution, which M2 replaces with a real join. Next plans are those under "Later plans" in the index.
 
-Contracts this section relies on that are not yet in the owning unit (if one is still missing when 11 starts, add it in that unit's code in this section and note it here):
-- 10a (with 07c filling them): `TraceNodeInfo` also carries `presentedBy`, `token` (`valid`, `stale`, `forged`, `unverifiable`), `staleParent` and, for wakes, `outcome` (`acked`, `acked-error`, `ack-timeout`, …); `InboxEntry` also carries `error` (the recipient's sanitized error text or the refusal code) next to `state`.
+Contracts this section relies on (all in 00; if one is missing from the owning unit's code when 11 starts, add it there in this section and note it here):
+- 07c: `TraceNodeInfo` and `InboxEntry` as 00 "Owner wire types" defines them; 07b: token-use records (kind `token`, `result` `{ nodeId }`, `{ repeatOf }` or `{ refused: <code> }`) for every presentation, including idempotent repeats and refusals (00 "Trace codec"); 09: the wake node's `outcome`, the kebab-case `WakeFinal` (`acked`, `acked-error`, `ack-timeout`, `hold-expired`, `contract-changed`, `revoked`, `connection-lost`, `lost-in-restart`, `not-running`).
+- 07a Task 5: `conformance/fixtures/owner/dev-wire.json`; `DevRow.state` and `approvable`.
+- 08a: `conformance/vectors/paths/socket-paths.json` in 08a's format (`name`, `socket`, `home`, `uid`, `path`, `tier`, `ownDirs`).
 
 Spec gaps (tracked in `spec-gaps.md`):
 1. #33: without a join path in the slice, the §17.1 CLI step uses a stand-in child process.
 2. #34: topic binding is an explicit `bindTopics` map filled from build-time constants (`topicVersionsOf(manifest)` for the app's own topics); generated types come in a later SDK plan.
 3. SDK key and state file names use `@` between participant ID and component; an unpaired key without a pairing callback rejects with `not-paired`; a paired key with no pinned or tentative bus key rejects with `identity-mismatch`.
+4. #48: the SDK's default socket path includes tier 3 (`/tmp/bkbus-<uid>/api/api.sock`), and a failed directory check is the client-side code `unsafe-socket-path`.
