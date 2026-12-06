@@ -39,3 +39,23 @@ Review: `plan-sol-round4.md`. Findings 2, 4, 5, 8, 15 and 17 of round 3 are reso
 | 9 | 09's replaced-key tests move to the tasks that provide ack and hold. Re-offer tests close inside the 5 s ack window (as Sol's timings). 10b's `peer_info_is_own_process` asserts at the Task 1 connection boundary. | 09, 10b |
 | 10 | The entry path is bounded at 65 535 bytes (03 refuses longer); frame tests serialize full frames at 32 MiB of code with a maximal entry; one typed code-size check. | 03, 05a, 06, 07a, 07b |
 | 11 | The test assertions are fixed as Sol proposed (`fail_after_write` counts, a same-turn commit marker for `refuse_admit`, tick counts from an acknowledged hold, 07c's slot occupation, 11's pre-ack trace read, 07b's `Ok(())` comment). | 07a, 07b, 07c, 11 |
+
+## Round 5 (re-review of 0a144d2): dispositions
+
+Review: `plan-sol-round5.md`. Of round 4's findings, #4, #6, #7 and #9 are resolved; #1, #2, #3, #5, #8, #10 and #11 are narrowed; and there are six new items. Claude checked each one. All are accepted except the handoff item, which is covered by this session's final handoff commit.
+
+| Item | Decision | Units |
+|---|---|---|
+| R4-1 | `Dispatch::enqueue_action` returns `TurnResult<()>`, called with `?` at activation and restart. 00 no longer says `on_tick` timers are infallible. | 07a, 07b, 07c |
+| R4-2 | Every failed `Store::write`, including `BEGIN IMMEDIATE`, goes through the retention path. 07b defines the compile report (job identity grantee, version, code hash) and applies it only if that version is still active. | 07a, 07b |
+| R4-3 | 00 says the deciding turn compares the **display** value. One predicate, `approvable`, covers coupled rows, including `SuspendedForReview`. | 07a |
+| R4-5 | The pool summary in 00 now matches 06's table: `OwnDeadline` for each invocation past its own cutoff plus grace. The breaker effect comes only from the `EndClass` table. | 06 |
+| R4-8 | TS precedence: `(mode & 0o777) === 0o700`, also in the key-file test. | 11 |
+| R4-10 | The JS `entry` becomes an index into the bytecode map (`Option<u32>`). 03's 65 535-byte path rule is withdrawn: framing needs no new input limit, and no amendment is needed. | 03, 05a, 05b, 06 |
+| R4-11 | `hold_ticks().await` in every recipe. Pre-send expiry tests use `admit_at`, read `Running`, then call `fake.end`. | 07b, 07c |
+| New 1 | A connection close is kept and re-run until the session is gone, keyed by connection ID. Test: a one-shot failure in the close hook, then the session is removed and the delivery re-offered. | 07a, 09 |
+| New 2 | Load-failure suspension finishes every queued `ActionWork` of the listener through `on_action_ended(LoadFailed, "load-failed")`, including a scheduler-side `CodeTooLarge`. Test: a cold-start code-cap failure with a persisted action. | 07b, 07c |
+| New 3 | `AdmitRefusal::Unavailable` for a rolled-back admit turn: `failed-action` with `storage-unavailable`, not stale. | 06, 07b, 07c |
+| New 4 | A waiter past readiness whose worker dies before `Invoke` ends once, when its admit reply arrives: `NotAdmitted(r)` or `Killed(Collateral)`. | 06, 07c |
+| New 5 | 09's token-log test puts the masked denial first, then checks that the next step-10 refusal logs `invalid-payload`. | 09 |
+| New 6 | Handoff: updated in this session's final commit. | — |

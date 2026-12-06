@@ -455,14 +455,15 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 #[tokio::test] async fn token_use_logged_for_new_repeat_and_refused_wakes() { // §12.2 per-use log, 00 "Trace codec"
     let a = t.target.session().wake(wp_tok_key(TARGET, "do.it", 1, ok(), &tok, "k")).await.unwrap();
     let b = t.target.session().wake(wp_tok_key(TARGET, "do.it", 1, ok(), &tok, "k")).await.unwrap(); assert!(b.repeated);
-    let e = t.target.session().wake(wp_tok_key(TARGET, "do.it", 1, ok_other(), &tok, "k")).await.unwrap_err();
-    assert_eq!(e.code, ErrorCode::InvalidPayload);                           // a step-10 refusal (Refusal::Keep, no denial in the turn): public code, the record survives
     let m = t.stranger.session().wake(wp_tok(TARGET, "nope", 1, ok(), &tok)).await.unwrap_err();
     assert_eq!(m, BusError::masked());                                       // a masked authorization refusal: the owner-only record has last_denial's real code
+    let e = t.target.session().wake(wp_tok_key(TARGET, "do.it", 1, ok_other(), &tok, "k")).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidPayload);                           // the next refusal, at step 10 (Refusal::Keep, no denial in this turn): a last_denial
+                                                                             // slot that survived the previous turn would log "unknown-entry" here (round 5)
     let uses = token_records(&t, &origin_trace_id).await;                  // kind "token", operation "wake"
     assert_eq!(uses.iter().map(|u| u.result.clone().unwrap()).collect::<Vec<_>>(),
-        vec![json!({"nodeId": a.wake_id}), json!({"repeatOf": a.wake_id}), json!({"refused": "invalid-payload"}), json!({"refused": "unknown-entry"})]);
-    assert_eq!(uses[3].presented_by.as_deref(), Some(STRANGER)); }
+        vec![json!({"nodeId": a.wake_id}), json!({"repeatOf": a.wake_id}), json!({"refused": "unknown-entry"}), json!({"refused": "invalid-payload"})]);
+    assert_eq!(uses[2].presented_by.as_deref(), Some(STRANGER)); assert_eq!(uses[3].presented_by.as_deref(), Some(TARGET)); }
 #[tokio::test] async fn tampered_token_starts_root_with_warning() { // §12.2: flip one byte of the tag of a real token issued under the node key
     let r = t.target.session().wake(wp_tok(TARGET, "do.it", 1, ok(), &flip_tag_byte(&real_token))).await.unwrap();
     assert_eq!(r.trace_warning, Some(TraceWarning::InvalidTraceToken)); let m = node_of(&t, &r.wake_id).await;
@@ -496,7 +497,7 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 
 **Interfaces (produced):**
 - **Decision at acceptance.** A connection serves `bound.version` → send. Else the primary component is connected → hold (FIFO per participant, at most 32 held wakes counting re-offer-pending ones; the 33rd is `overloaded`, decided before the key and rate are recorded). Else → `not-running`, nothing recorded. This last branch is where the launch plan plugs in.
-- **`on_conn_closed(ctx, conn) -> TurnResult<()>`, ack deadline first (00 "Wake keys and the wake journal", round 3 #10).** For each delivery in flight on `conn`: if `ctx.now ≥ ack_deadline`, final `AckTimeout` at once (key kept; no `Cancel`, the connection is gone) and never re-offered, even inside the 60 s window. Only an attempt still inside its 5 s deadline goes on to the re-offer window below. Held wakes follow "Primary gone".
+- **`on_conn_closed(ctx, conn) -> TurnResult<()>`, ack deadline first (00 "Wake keys and the wake journal", round 3 #10).** For each delivery in flight on `conn`: if `ctx.now ≥ ack_deadline`, final `AckTimeout` at once (key kept; no `Cancel`, the connection is gone) and never re-offered, even inside the 60 s window. Only an attempt still inside its 5 s deadline goes on to the re-offer window below. Held wakes follow "Primary gone". **A rolled-back close is re-run (00 "Command outcomes", round 5).** If the close turn rolls back (a store error in this hook or a later part's), 07a keeps the close, keyed by connection ID, and re-runs it at the next `Tick` until a turn commits it and the session is gone. 09's stage was dropped with the rollback, so the re-run starts from the pre-close state: each in-flight delivery is finalled or re-offered once, in the committing run, and judged against `ctx.now` of that run.
 - **Re-offer window (gap #19),** always `accepted_at + 60 s` (monotonic), for an attempt closed inside its ack deadline:
   - delivered at once at `t0`, connection closes at `t`: re-offered to another connection serving `bound.version` if `t < t0 + 60 s`; if none serves yet, the wake waits (re-offer pending) until `t0 + 60 s`, then `ConnectionLost`, key kept;
   - held at `t0`, delivered at `t1`, connection closes at `t2`: same deadline `t0 + 60 s`, not `t1 + 60 s`;
@@ -551,6 +552,18 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
     t.clock().advance(2.s()); c1.close().await;                              // the close turn, inside the 5 s ack deadline and the 60 s window
     let p = c2.next_wake().await.unwrap(); assert_eq!(p["wakeId"], wake_id); assert_ne!(p["wakeDeliveryId"], did1);   // new delivery id, same wakeId
     assert_eq!(journal_state(&t, &wake_id).await, JournalState::Delivered);
+    c2.ack(ack_ok(&p["wakeDeliveryId"])).await.unwrap(); assert_eq!(t.final_of(&wake_id).await, WakeFinal::Acked); }
+#[tokio::test] async fn rolled_back_close_is_retried_and_reoffers_once() { // round 5: a close is kept and re-run until the session is gone
+    // W delivered at t0 on c1 as did1; c2 also serves do.it [1]
+    t.hold_ticks().await;                                                    // no automatic Tick: only t.tick() re-runs the kept close
+    t.clock().advance(2.s());                                                // inside did1's 5 s ack deadline and the 60 s window
+    t.recording_part().fail_after_write("on_conn_closed");                 // one-shot; RecordingPart runs after Wakes, so 09's re-offer is rolled back too
+    c1.close().await;                                                        // the close turn rolls back
+    assert!(c2.try_next().is_none()); assert_eq!(journal_state(&t, &wake_id).await, JournalState::Delivered);
+    t.tick().await;                                                          // the kept close runs first, in its own turn, and commits
+    let p = c2.next_wake().await.unwrap(); assert_eq!(p["wakeId"], wake_id); assert_ne!(p["wakeDeliveryId"], did1);
+    t.tick().await; assert!(c2.try_next().is_none());                        // re-offered exactly once
+    assert_eq!(t.recording_part().calls().iter().filter(|h| h.starts_with("on_conn_closed")).count(), 2);   // the session is gone: no third run
     c2.ack(ack_ok(&p["wakeDeliveryId"])).await.unwrap(); assert_eq!(t.final_of(&wake_id).await, WakeFinal::Acked); }
 #[tokio::test] async fn reoffer_window_counts_from_acceptance_not_delivery() { // gap #19
     /* held at t0 (c1 and c2 connected, neither serving); c1 serves at t0+58s and gets did1; c2 serves at t0+59s;
@@ -704,7 +717,8 @@ Delivered state commits; mark_action_wake_delivered called before the intent row
 depends on shutdown; rolling-window, retryAfterMs and clock-jump errors; ack binding and the ack deadline checked
 in the ack turn; delivery in on_serve instead of on_served; held wakes discarded beyond the (waker, entry) of a
 grant change; refusals that roll back the token-use record, or a masked code in it instead of the real one; re-offer
-window arithmetic; a close past the ack deadline that re-offers; a late ack that changes state; a re-offer-pending
+window arithmetic; a close past the ack deadline that re-offers; a rolled-back close whose re-run re-offers twice or leaves the
+session serving; a late ack that changes state; a re-offer-pending
 wake finalled Revoked instead of ContractChanged; a final that appends a second trace node; a hook that swallows a
 store error; a hook that returns Keep; a log_node, set_outcome or log_token_use error that is not propagated with ?;
 a refusal code staged by 09 instead of read from ctx.last_denial(); a re-offer test whose close falls past the 5 s ack deadline;
@@ -722,7 +736,7 @@ Update `handoff.md`:
 - `WakeFinal` and its key policy; every wake has a journal row, and every final reaches `on_wake_final` once, including `LostInRestart` from `reconcile_at_start` for keyed, keyless and replaced wakes; 07c's action records consume it;
 - `WakeAccepted.delivered_now` feeds 07c's intent insert; 09 calls `mark_action_wake_delivered` only for wakes delivered in a later turn; a repeat returns `repeated: true, delivered_now: false` and gets no intent;
 - a final updates the wake's original trace node through `set_outcome`; there is one node per wake ID;
-- every hook returns `TurnResult` and propagates store errors; hooks never keep (any hook `Refusal` rolls the turn back); trace writes are called with `?`; a close past the ack deadline finals `AckTimeout`; a late ack is a no-op;
+- every hook returns `TurnResult` and propagates store errors; hooks never keep (any hook `Refusal` rolls the turn back); trace writes are called with `?`; a close past the ack deadline finals `AckTimeout`; a close whose turn rolled back is re-run by 07a until the session is gone, and `on_conn_closed` starts again from the pre-close stage; a late ack is a no-op;
 - the API `Wake` arm logs a refused token use with `ctx.last_denial()`'s real code (07b's slot), else the public code;
 - the delivered default-key format `"default:" + hex(SHA-512(..))` (136 characters); explicit keys are unrestricted up to 128;
 - launch targets plug in at the `not-running` branch of the acceptance decision in `hold.rs` (launch plan);
