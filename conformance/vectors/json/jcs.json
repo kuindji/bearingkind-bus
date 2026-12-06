@@ -74,6 +74,12 @@
    "canonical": "5e-324"
   },
   {
+   "name": "num-tie-even",
+   "text": "1424953923781206.25",
+   "accept": true,
+   "canonical": "1424953923781206.2"
+  },
+  {
    "name": "num-zero-exp",
    "text": "0e10",
    "accept": true,

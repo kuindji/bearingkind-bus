@@ -11,6 +11,11 @@ use serde_json::{Map, Number, Value};
 /// TypeScript SDK uses the same value.
 pub const MAX_DEPTH: usize = 128;
 
+/// Nesting limit for a KV value on its own (amendment 0005), so that every
+/// message carrying one stays within [`MAX_DEPTH`]. The KV write paths check
+/// it with [`depth`].
+pub const MAX_KV_DEPTH: usize = 64;
+
 /// Largest integer magnitude the profile allows: 2^53 − 1.
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
@@ -81,6 +86,16 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<Value, JsonError> {
 pub fn check_value(v: &Value) -> Result<(), JsonError> {
     let mut path = Vec::new();
     check_inner(v, 0, &mut path)
+}
+
+/// Nesting depth as amendment 0005 counts it: the outermost array or object
+/// is level 1, each array or object inside another adds one, scalars add none.
+pub fn depth(v: &Value) -> usize {
+    match v {
+        Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
 }
 
 fn check_inner(v: &Value, depth: usize, path: &mut Vec<String>) -> Result<(), JsonError> {

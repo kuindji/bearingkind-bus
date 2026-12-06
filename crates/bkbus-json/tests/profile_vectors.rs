@@ -2,7 +2,7 @@
 
 mod common;
 
-use bkbus_json::{JsonErrorKind, MAX_DEPTH, check_value, parse};
+use bkbus_json::{JsonErrorKind, MAX_DEPTH, MAX_KV_DEPTH, check_value, depth, parse};
 use serde_json::{Map, Number, Value};
 
 /// The error kind a rejected case must produce, where the kind is the point
@@ -93,6 +93,28 @@ fn depth_cases_match_max_depth() {
     let obj = text("depth-129-object");
     assert_eq!(opening(&obj), MAX_DEPTH);
     assert_eq!(&obj[MAX_DEPTH..MAX_DEPTH + 1], "{");
+    // Accepted depth cases sit exactly at the limit as `depth` counts it.
+    for case in f.cases.iter().filter(|c| c.name.starts_with("depth-128")) {
+        assert_eq!(depth(&case.parse().unwrap()), MAX_DEPTH, "{}", case.name);
+    }
+    // The mixed case puts a scalar inside the 128th container; the 129 case
+    // adds one container.
+    let containers = |t: &str| t.bytes().filter(|&b| b == b'[' || b == b'{').count();
+    assert_eq!(containers(&text("depth-128-mixed-scalar")), MAX_DEPTH);
+    assert_eq!(containers(&text("depth-129-mixed-scalar")), MAX_DEPTH + 1);
+    assert!(
+        text("depth-128-mixed-scalar").contains("1]")
+            || text("depth-128-mixed-scalar").contains("1}")
+    );
+}
+
+#[test]
+fn depth_counting() {
+    assert_eq!(depth(&parse("1").unwrap()), 0);
+    assert_eq!(depth(&parse(r#""x""#).unwrap()), 0);
+    assert_eq!(depth(&parse("[]").unwrap()), 1);
+    assert_eq!(depth(&parse(r#"{"a":[1,{"b":[]}],"c":2}"#).unwrap()), 4);
+    assert_eq!(MAX_KV_DEPTH, 64);
 }
 
 #[test]
@@ -111,6 +133,7 @@ fn escape_cases_contain_escapes() {
         "lone-high",
         "lone-low",
         "escaped-key-canonical",
+        "no-unicode-normalization",
     ] {
         let case = f
             .cases
