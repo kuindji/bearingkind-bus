@@ -1,177 +1,254 @@
 # 02. Schemas
 
-**Goal:** `bkbus-schema` holds the restricted JSON Schema 2020-12 subset of §6.4. It builds the `bundle:` resource map, runs the registration-time checks, validates instances with metering, computes the §6.5 whole-schema and per-field hashes, and derives view schemas. A frozen conformance fixture pins the hashes for every implementation.
+**Goal:** amendment 0004 settles how schemas are checked, hashed and viewed, and is accepted before any hash is frozen. Then `bkbus-schema` holds the restricted JSON Schema 2020-12 subset of §6.4: it builds the `bundle:` resource map, runs the registration checks, validates instances with metering (§11.5 step 9), computes the §6.5 whole-schema and per-field hashes, and derives view schemas with their own hash identity. A frozen conformance fixture pins the hashes for every implementation.
 
-**Crate:** `crates/bkbus-schema` (depends on `bkbus-json`, `regex`, `thiserror`).
+**Crate:** `crates/bkbus-schema` (depends on `bkbus-json`, `regex`, `thiserror`). No big-integer or URI crate.
 
-**Spec:** §6.4 (all of it), §6.5 "Schema hashes" and the view-hash exception, §8.3 (strategy compatibility needs `root_type`), Appendix E (`{ root, resources }` export).
+**Spec:** §6.4 (all of it), §6.5 "Schema hashes" and the view-hash exception for `schemaVersions`, §8.3 (strategy compatibility needs `root_type`), §11.5 step 9 and the JSON profile of Appendix B (the split between decoding and validation), Appendix C.1 (fixture schemas), Appendix E (`{ root, resources }` export). Amendments: `docs/amendments/README.md` for the format.
 
-**Prerequisites:** section 01 is done. Note the base commit.
+**Prerequisites:** section 01 is done. Note the base commit with `git rev-parse HEAD`.
 
 ## Global constraints (verbatim values)
 
 - `$ref` resolves only within the manifest and its bundle; remote references are rejected at registration.
 - A reference cycle that does not consume input is rejected. "Consumes" means passing through `properties`, `additionalProperties`, `patternProperties`, `items`, `prefixItems` or `contains`.
 - `pattern`/`patternProperties` use RE2 syntax, and expressions that can't be compiled are rejected.
-- Not supported (rejected at registration): `$dynamicRef`, `$dynamicAnchor`, `unevaluatedProperties`, `unevaluatedItems`, `$id`, `$anchor`.
+- Not supported (rejected at registration): `$dynamicRef`, `$dynamicAnchor`, `unevaluatedProperties`, `unevaluatedItems`, `$id`, `$anchor`. Amendment 0004 adds `$vocabulary` and `contentSchema`.
 - `format` is an annotation only.
 - Schemas: at most 64 KiB serialized and 32 levels of nesting. `enum`: at most 1 000 members, and each member or `const` value at most 4 KiB serialized.
 - Validation: instances nested deeper than 32 levels are rejected; at most 100 000 evaluation steps.
 - Step weights: `enum`/`const` cost 1 step per 64 bytes compared; `uniqueItems` 1 step per pair; `pattern` 1 step per 64 bytes scanned.
 - Topic root (payload schemas): `type: object` with fields in `properties`. Every top-level field's subschema has a `description`. The root allows only `type, properties, required, additionalProperties, $defs, $schema, title, description`, and `additionalProperties` MUST be `false`. A root that is only a `$ref` is resolved first.
 - Resource URIs: `bundle:/<path>`. Inline schemas are `bundle:/.manifest/topic/<local name>/schema`, `…/result` and `bundle:/.manifest/wake/<entry name>/schema`. Hash keys are `<uri>#<RFC 6901 pointer in URI-fragment form>`; the root key is `<uri>#`.
+- JSON-profile failures (Appendix B) are intrinsic: `bkbus-json` rejects them at decoding, before §11.5 step 0. Schema failures are §11.5 step 9. The validator never re-judges the profile.
 
-## Decisions this section makes
+## Amendment 0004: the decisions it records
 
-- **`RootKind::WakeEntry` is exempt from the topic-root rule** (like `Result`). Appendix C.1's `task.update` entry schema has no field `description`s, so applying the payload rule would reject the spec's own fixture. *00 records this; the amendment is listed in `spec-gaps.md`.*
-- **Unknown keywords are rejected at registration** (`SchemaError::UnknownKeyword`). The allowed set is the 2020-12 validation and applicator vocabularies minus the unsupported list, plus the annotations `title, description, default, examples, deprecated, readOnly, writeOnly, $comment, format, contentEncoding, contentMediaType, contentSchema`. This is reported as a spec gap: the spec doesn't say what happens to unknown keywords.
-- **Hash array order:** the §6.5 sentence can be read two ways. This section implements: *every* pair, the hashed subschema's own included, is sorted by key, and that one sorted array is hashed. This is reported as a spec gap needing an amendment to make it unambiguous. The fixture freezes this reading.
-- **View schema key:** a derived view schema is hashed with the key `<root uri>#` (the base it is "as if" placed at) for the view itself. Referenced subschemas use their normal keys. If a field references the root itself (`"#"`), its key would collide with the view's. Such a view is rejected (`SchemaError::ViewRefsRoot`). Reported as a spec gap.
+Task 0 writes these as `docs/amendments/0004-schema-hashing-and-keywords.md` and edits §6.4 and §6.5 to match. Sol reviews them before Task 2 starts. If the review changes a decision, update this section and the tests below in the same commit as the amendment.
+
+1. **Hash array order (root first).** The §6.5 array starts with the pair of the hashed subschema itself. The pairs of every schema it transitively references follow, sorted by key in UTF-8 byte order. Each key appears once; a subschema that references itself (directly or through others) appears only in first place. *Why:* "the subschema itself followed by every schema it transitively references" reads this way. With the whole array sorted, the array would not say which pair is the subject, so two mutually recursive definitions (`a` references `b`, `b` references `a`) would hash equal although they validate different instances.
+2. **What counts as a reference.** Only a `$ref` whose value is in a **schema position** (list below) is a reference. Values of `enum`, `const`, `default`, `examples` and the other annotations are data: an object member named `$ref` inside them is not a reference, and neither is a property *named* `$ref` under `properties`. The transitive closure for a hash walks only schema positions.
+3. **Key encoding.** A key is the resource URI, `#`, and the pointer. Pointer tokens are escaped (`~` → `~0`, `/` → `~1`); then, in the path of the resource URI and in the fragment, every UTF-8 byte that is not an RFC 3986 unreserved character, a sub-delim, `:`, `@` or `/` is percent-encoded with uppercase hex digits, and nothing else is encoded. `$ref` values must be RFC 3986 URI references (non-ASCII and other disallowed characters percent-encoded); a fragment is empty or an RFC 6901 pointer. A reference is resolved, percent-decoded and re-encoded this way, so equal targets have equal keys.
+4. **Keywords.** The allowed keywords are exactly:
+   - core: `$schema` (only at a resource root, value exactly `"https://json-schema.org/draft/2020-12/schema"`), `$ref`, `$defs`, `$comment`;
+   - applicators: `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else`, `dependentSchemas`, `prefixItems`, `items`, `contains`, `properties`, `patternProperties`, `additionalProperties`, `propertyNames`;
+   - validation: `type`, `enum`, `const`, `multipleOf`, `maximum`, `exclusiveMaximum`, `minimum`, `exclusiveMinimum`, `maxLength`, `minLength`, `pattern`, `maxItems`, `minItems`, `uniqueItems`, `maxContains`, `minContains`, `maxProperties`, `minProperties`, `required`, `dependentRequired`;
+   - annotations: `title`, `description`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly`, `format`, `contentEncoding`, `contentMediaType`.
+
+   Unsupported, rejected: `$id`, `$anchor`, `$dynamicRef`, `$dynamicAnchor`, `$vocabulary`, `unevaluatedProperties`, `unevaluatedItems`, `contentSchema` (a schema-valued annotation the bus never evaluates). Any other keyword is rejected as unknown, including draft-07 names such as `definitions` and `dependencies`. Each keyword's value must have the shape the 2020-12 meta-schema requires (table in Task 2); a schema is an object or a boolean. A `$ref` must land on a schema: a resource root or a subschema in a schema position. A pointer into `enum`, into a `properties` map itself or into any non-schema value is rejected. Every resource that holds the root or that a reference lands in is checked as a whole.
+5. **`multipleOf` is exact on decimals.** `x` is a multiple of `m` when `x / m` is an integer, computed exactly on the shortest decimal representations of the two binary64 values (the RFC 8785 number form). `0.3` is a multiple of `0.1`; `0.30000000000000004` is not.
+6. **View-schema identity.** The derived view schema of §6.4 is hashed under the key `view:` followed by the resolved root's key, for example `view:bundle:/schemas/task.json#` or `view:bundle:/schemas/defs.json#/$defs/task`. This key never equals a `bundle:` key. References inside the copied fields resolve against the original resources with the resolved root's URI as base; a reference to `#` or to the resolved root names the **original** schema, never the view, and that schema is included under its own key. So a field that recurses through the root (`"parent": {"$ref": "#"}`) is allowed in a view. A view restricted to a subscription's effective field set uses the same key.
+7. **Wake-entry schemas are exempt from the topic-root rule**, like result schemas. Appendix C.1's `task.update` schema has no field `description`s, so the payload rule would reject the spec's own fixture. All other §6.4 rules (keywords, references, sizes) apply.
 
 ## Review focus
 
-1. **Relative `$ref` from a copied view field.** `"#/$defs/x"` inside a field must resolve against the *original* root document, not the view. Test: `view_ref_resolves_against_original`.
-2. **A cycle through `allOf`/`$ref` only (no consuming keyword) versus a recursive tree (`properties` → `$ref` → root).** The first is rejected, the second accepted. Tests: `cycle_non_consuming_rejected`, `recursive_tree_accepted`.
-3. **Quadratic `uniqueItems` on a large array** stops on the step limit rather than running long. Test: `unique_items_metered`.
-4. **`minLength`/`maxLength` count Unicode scalar values, not bytes**, so 4 emoji have length 4. Test: `length_counts_scalars`.
-5. **A root that is a `$ref` into a bundle file** that is itself not a valid topic root is rejected, with the error naming the resolved URI. Test: `root_ref_resolved_then_checked`.
+1. **Root-first order is what the fixture pins.** The `tags` field of the fixture's `t` topic (subject key `…#/properties/tags` sorts after its referenced `…#/$defs/tag`) and the `pa`/`pb` pair (equal under a fully sorted array) must hash as decision 1 says. Tests: `order_reading_is_pinned` (unit test in `src/hash.rs`), `mutual_recursion_hashes_differ`.
+2. **References only in schema positions.** A `$ref` inside `enum`, `examples` or `default` data, or a property named `$ref`, is never followed, never checked and never hashed. Tests: `ref_inside_enum_is_data`, `property_named_ref`, `unused_resource_does_not_change_hash`.
+3. **View identity.** A view whose resolved root is a non-root pointer, with a field referencing the document root `#`, gets two distinct keys (`view:…` and `bundle:…#`). A recursive field through the root is accepted. Tests: `view_key_distinct_from_resource_root`, `view_with_recursive_field`.
+4. **Relative `$ref` from a copied view field** resolves against the original root document, not the view. Test: `view_ref_resolves_against_original`.
+5. **Cycles:** a cycle through `allOf`/`$ref` only is rejected; a recursive tree (`properties` → `$ref` → root) is accepted. Tests: `cycle_non_consuming_rejected`, `recursive_tree_accepted`.
+6. **`multipleOf`** with decimal operands, and the `uniqueItems` and `pattern` step weights. Tests: `multiple_of_decimal`, `unique_items_metered`, `pattern_weighted`.
+7. **Decoding versus step 9:** `ValidationError` has no profile variant. An instance 33 levels deep parses and then fails validation with `TooDeep`. Test: `depth_33_is_step_9`.
 
 ---
 
-### Task 1: ResourceMap, URI resolution, JSON pointers
+### Task 0: Amendment 0004 (gate for every hash vector)
 
 **Files:**
-- Create: `crates/bkbus-schema/Cargo.toml`, `src/lib.rs`, `src/resource.rs`, `src/uri.rs`
+- Create: `docs/amendments/0004-schema-hashing-and-keywords.md`
+- Modify: `docs/spec.md` (§6.4 bullets on `$ref`, unsupported keywords and "Resource URIs"; §6.4 "View schema"; §6.5 "Schema hashes"; the status line's applied list becomes `0001–0004`)
+
+- [ ] **Step 1: Write the amendment** in the README format: **Finding** (the plan review of M1 section 02, Sol round 1 #19: the §6.5 sentence has two readings, unknown keywords are unspecified, the old view key `<root uri>#` could put two different schemas under one key and excluded valid recursion, `task.update` fails the topic-root rule, `multipleOf` on binary64 is inexact); **Change** (the seven decisions above, as spec text, with the section of each edit); **Why** (the reasons given above, and the rejected alternatives: fully sorted order; ignoring unknown keywords; keying the view at `<root uri>#`; rejecting views that reference the root; float quotient for `multipleOf`); **Review** (left as "pending Sol" until Step 3).
+- [ ] **Step 2: Edit `docs/spec.md`** with the same text. Keep each edit to the sentences the decision touches.
+- [ ] **Step 3: Sol review of the amendment.** It takes a while; run it in the background.
+
+```bash
+ART=$(mktemp -d "${TMPDIR:-/tmp}/sol-0004.XXXXXX")
+git diff -- docs/spec.md docs/amendments > "$ART/diff"; cat docs/amendments/0004-schema-hashing-and-keywords.md >> "$ART/diff"
+cat > "$ART/prompt.md" <<EOF
+Review amendment 0004 (docs/amendments/0004-schema-hashing-and-keywords.md) and its spec edits in $ART/diff
+against docs/spec.md §6.4, §6.5, §10.1 and Appendix C.1, and the plan section docs/plans/m1-core-slice/02-schema.md.
+Work read-only. Check that each rule gives one answer on every implementation: hash array order, which \$ref values
+are references, key and percent-encoding, the keyword list and value shapes, legal reference targets, multipleOf,
+the view key and reference resolution inside views, and the wake-entry exemption. Look for schemas two careful
+implementations would hash or validate differently, and for valid 2020-12 schemas the rules reject without need.
+Report numbered findings with severity, the spec text, the problem and the fix.
+EOF
+codex exec -m gpt-6.2-sol -s read-only -C "$PWD" -o "$ART/report.md" - < "$ART/prompt.md" > "$ART/log" 2>&1
+```
+
+- [ ] **Step 4: Verify each finding.** Fix the amendment, the spec text and this section's decisions and tests together. Record dispositions in `docs/plans/m1-core-slice/reviews/02-amendment-0004-sol.md`. If a finding is high, run Step 3 once more on the revised text. Then set the amendment's review line to `- **Review:** Sol (gpt-6.2-sol), <date>: accepted.` followed by a one-sentence summary (the gates below grep for this form).
+- [ ] **Step 5: Commit:** `02: amendment 0004 (schema hashing, keywords, view identity, wake-entry root)`.
+
+**Gate.** Task 1 may proceed while Step 3 runs. Task 2 starts only after Step 5. **No file under `conformance/vectors/schema/` is committed before Step 5**; Task 4 Step 0 checks this.
+
+### Task 1: ResourceMap, URI resolution, pointers, keys
+
+**Files:**
+- Create: `crates/bkbus-schema/Cargo.toml`, `src/lib.rs` (declares only `mod resource; mod uri; mod error;` now; later tasks declare their modules in the commit that adds the file), `src/error.rs`, `src/resource.rs`, `src/uri.rs`
 - Test: `crates/bkbus-schema/tests/resource.rs`
 
 **Interfaces:**
-- Produces (from 00): `ResourceMap::new()`, `ResourceMap::insert(&mut self, uri: &str, schema: Value) -> Result<(), SchemaError>`.
-- Private but used throughout: `struct Loc { uri: String, pointer: String }` (pointer as decoded tokens joined, with `""` for the root), `fn resolve_ref(base: &Loc, reference: &str) -> Result<Loc, SchemaError>` and `fn ResourceMap::get(&self, loc: &Loc) -> Option<&Value>`, plus `fn key(loc: &Loc) -> String`, which gives `<uri>#<fragment>` with RFC 6901 escaping (`~0`, `~1`) and RFC 3986 percent-encoding of characters not allowed in a fragment.
-- `#[derive(thiserror::Error, Debug)] pub enum SchemaError` with variants at least `BadUri(String)`, `RemoteRef(String)`, `UnresolvedRef(String)`, `Unsupported { keyword: String, at: String }`, `UnknownKeyword { keyword: String, at: String }`, `TooLarge(String)`, `TooDeep(String)`, `EnumTooLarge(String)`, `BadRegex { at: String, err: String }`, `RefCycle(String)`, `BadRoot { uri: String, reason: String }`, `ViewRefsRoot`, `UnknownField(String)`. Each message names the URI and pointer.
+- Produces (from 00): `ResourceMap::new()`, `ResourceMap::insert(&mut self, uri: &str, schema: Value) -> Result<(), SchemaError>`. `uri` is `bundle:/` followed by the **raw** bundle path or `.manifest/` name, not percent-encoded (03 forms it from the file path). The map stores raw paths.
+- Private, used throughout: `struct Loc { path: String /* raw, decoded */, pointer: Vec<String> /* decoded tokens */ }`; `fn resolve_ref(base: &Loc, reference: &str) -> Result<Loc, SchemaError>` (RFC 3986 §5.2 on the encoded forms, then percent-decoding of path and fragment, then RFC 6901 parsing); `fn ResourceMap::get(&self, loc: &Loc) -> Option<&Value>`; `fn key(loc: &Loc) -> String` with the encoding of decision 3.
+- `#[derive(thiserror::Error, Debug)] pub enum SchemaError`: `BadUri(String)`, `RemoteRef(String)`, `UnresolvedRef(String)`, `BadRefTarget { reference: String, at: String }`, `Unsupported { keyword: String, at: String }`, `UnknownKeyword { keyword: String, at: String }`, `BadKeywordShape { keyword: String, at: String, expected: &'static str }`, `TooLarge(String)`, `TooDeep(String)`, `EnumTooLarge(String)`, `BadRegex { at: String, err: String }`, `RefCycle(String)`, `BadRoot { uri: String, reason: String }`, `UnknownField(String)`. Each `at` is a key. `BadRefTarget` is new relative to 00's list; 00's `ViewRefsRoot` is removed (decision 6 makes such views valid).
 
 - [ ] **Step 1: Write the failing tests:**
-  - `relative_and_absolute_refs`: from base `bundle:/schemas/task.json`, `"common.json#/$defs/id"` gives `bundle:/schemas/common.json` with pointer `/$defs/id`; `"/schemas/x.json"` gives `bundle:/schemas/x.json`; `"#/a~1b"` gives a pointer whose token is `a/b`; and `"../top.json"` gives `bundle:/top.json`.
+  - `relative_and_absolute_refs`: from base `bundle:/schemas/task.json`, `"common.json#/$defs/id"` gives path `schemas/common.json` with tokens `["$defs","id"]`; `"/schemas/x.json"` gives `schemas/x.json`; `"#/a~1b"` gives the token `a/b`; `"../top.json"` gives `top.json`; `"#/a%20b"` gives the token `a b`.
   - `remote_ref_rejected`: `"https://example.com/s.json"`, `"bundle://host/x"`, `"urn:x"` and `"other:/x"` all give `RemoteRef`.
-  - `key_format`: `key` gives `"bundle:/s.json#"` for the root and `"bundle:/s.json#/properties/a~1b"`; a key with a space in it is percent-encoded (`%20`).
-  - `insert_rejects_non_bundle_uri`: `insert("file:/x", …)` gives `BadUri`.
+  - `bad_reference_syntax`: `"#/a b"` (raw space) and `"#/é"` (raw non-ASCII) give `BadUri`; `"#foo"` (plain-name fragment) gives `BadRefTarget`.
+  - `key_format`: `"bundle:/s.json#"` for a resource root; `"bundle:/s.json#/properties/a~1b"`; tokens `a b`, `50%`, `é` and `$ref` give `a%20b`, `50%25`, `%C3%A9` and `$ref`; a path `schemas/a b é.json` gives `bundle:/schemas/a%20b%20%C3%A9.json#`.
+  - `encoded_and_decoded_refs_meet`: after `insert("bundle:/schemas/a b.json", …)`, the reference `"a%20b.json"` from `bundle:/schemas/x.json` finds it. `"#/~1"` and `"#/%7E1"` both give the token `/` (percent-decoding comes before pointer unescaping, RFC 6901 §6), and both give the key `…#/~1`.
+  - `insert_rejects_non_bundle_uri`: `insert("file:/x", …)` gives `BadUri`; `insert("bundle://h/x", …)` gives `BadUri`.
 - [ ] **Step 2: Run** `cargo test -p bkbus-schema --test resource`. Expected: compile failure.
-- [ ] **Step 3: Implement** RFC 3986 §5.2 reference resolution, restricted to the `bundle:` scheme with an empty authority and absolute paths (remove dot segments), and RFC 6901 pointer parsing and lookup. No general URI crate is needed.
+- [ ] **Step 3: Implement** RFC 3986 §5.2 resolution restricted to the `bundle:` scheme with an empty authority and absolute paths (remove dot segments), URI-reference syntax checking, percent-decoding, RFC 6901 parsing and lookup, and `key`.
 - [ ] **Step 4: Run** the test. Expected: PASS.
-- [ ] **Step 5: Commit** — `02: resource map, bundle: URI resolution, pointers`
+- [ ] **Step 5: Commit:** `02: resource map, bundle: URI resolution, pointers, canonical keys`
 
 ### Task 2: Registration checks and `compile`
 
+Starts after Task 0 Step 5.
+
 **Files:**
-- Create: `src/check.rs`, `src/compile.rs`
+- Create: `src/keywords.rs` (the keyword table: name, class, shape, schema-position kind), `src/check.rs`, `src/compile.rs`
 - Test: `crates/bkbus-schema/tests/registration.rs`
 
 **Interfaces:**
 - Produces (from 00): `pub enum RootKind { Payload, Result, WakeEntry }`, `compile(map: &ResourceMap, root_uri: &str, kind: RootKind) -> Result<CompiledSchema, SchemaError>`, `CompiledSchema::{field_names, required, root_type}`.
-- `CompiledSchema` holds an `Arc<Inner>` with the map snapshot (only the resources reachable from the root), the resolved root `Loc`, and compiled regexes keyed by `key(loc)`.
+- `CompiledSchema` holds an `Arc<Inner>`: the checked resources (only those reached, each whole), the resolved root `Loc`, the set of schema-position keys per resource, compiled regexes keyed by `key(loc)`, and an optional view value (Task 5).
 
-Checks, run over every subschema reachable from the root through applicators and `$ref`:
-1. Each resource's serialized size is at most 65 536 bytes and its JSON depth at most 32. Otherwise `TooLarge`/`TooDeep`.
-2. Keywords in the unsupported list give `Unsupported`. Keywords outside the allowed set give `UnknownKeyword`.
-3. Every `$ref` resolves (`UnresolvedRef`/`RemoteRef`).
-4. `enum`: at most 1 000 members, each at most 4 096 bytes serialized. `const`: at most 4 096 bytes. Otherwise `EnumTooLarge`.
-5. `pattern`, and every `patternProperties` key, compiles with `regex::RegexBuilder` (`size_limit(1 << 20)`, `dfa_size_limit(1 << 20)`, Unicode on). Otherwise `BadRegex`.
-6. **Cycles:** build a directed graph whose nodes are subschema keys. The edges are `$ref`, plus the non-consuming applicators: `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else`, `dependentSchemas` and `propertyNames`. (`propertyNames` applies a schema to names, not a value one level down, so it is treated as non-consuming.) Edges through `properties`, `additionalProperties`, `patternProperties`, `items`, `prefixItems` and `contains` are omitted. Any cycle in this graph that contains a `$ref` edge gives `RefCycle`.
-7. **Root rule** (`Payload` only): resolve the root first while it is exactly `{"$ref": …}` (a chain of such roots is followed, with cycle detection from step 6). Then check: `type == "object"`, only the allowed root keywords, `additionalProperties == false`, `properties` present, and every property value an object with a string `description`. The root-level combinators and object-count keywords listed in §6.4 are rejected.
+**Schema positions** (one table in `keywords.rs`, used by the checker, the validator and the hasher): the value of `items`, `contains`, `additionalProperties`, `propertyNames`, `not`, `if`, `then`, `else`; each element of `allOf`, `anyOf`, `oneOf`, `prefixItems`; each member value of `$defs`, `properties`, `patternProperties`, `dependentSchemas`; and each resource root.
 
-- [ ] **Step 1: Write the failing tests**, one per check, each asserting the exact variant. Name them `too_large_65537`, `too_deep_33`, `unsupported_dynamic_ref`, `unsupported_unevaluated_properties`, `id_rejected`, `anchor_rejected`, `unknown_keyword_rejected`, `enum_1001_rejected`, `enum_member_4097_bytes_rejected`, `bad_regex_lookahead_rejected` (`"(?=a)"`), `cycle_non_consuming_rejected` (`{"$defs":{"a":{"allOf":[{"$ref":"#/$defs/a"}]}}, …}` referenced from the root), `recursive_tree_accepted` (a node schema with `properties.children.items.$ref = "#"`), `root_requires_object`, `root_additional_properties_must_be_false`, `root_field_needs_description`, `root_allof_rejected`, `root_ref_resolved_then_checked` (the inline root `{"$ref":"/schemas/task.json"}` with C.1's `task.json` passes; with `description` removed from `title` it fails with `BadRoot` naming `bundle:/schemas/task.json`), `result_kind_exempt_from_root_rule` (`{"type":"array"}` compiles), `wake_entry_exempt_from_root_rule` (C.1's `task.update` schema compiles), and `root_type_after_ref` (gives `Some("object")` for C.1 `task.json` reached through a root `$ref`).
+**Value shapes** (2020-12 meta-schema): schema (object or boolean) for the single-schema applicators; non-empty array of schemas for `allOf`, `anyOf`, `oneOf`, `prefixItems`; object of schemas for `$defs`, `properties`, `patternProperties`, `dependentSchemas`; string for `$ref`, `$comment`, `title`, `description`, `format`, `contentEncoding`, `contentMediaType`, `pattern`; `type` is one of `null boolean object array number string integer` or a non-empty array of distinct ones; array for `enum` and `examples`; any value for `const` and `default`; number for `maximum`, `exclusiveMaximum`, `minimum`, `exclusiveMinimum`; number > 0 for `multipleOf`; non-negative integer (`1.0` counts, Appendix B) for `maxLength`, `minLength`, `maxItems`, `minItems`, `maxContains`, `minContains`, `maxProperties`, `minProperties`; boolean for `uniqueItems`, `deprecated`, `readOnly`, `writeOnly`; array of distinct strings for `required`; object of arrays of distinct strings for `dependentRequired`.
+
+Checks, all before anything is compiled. The work list starts with the root's resource; a resource is added when a reference lands in it, and each resource is checked whole, once:
+1. Serialized size at most 65 536 bytes and depth at most 32 (`TooLarge`/`TooDeep`). The resource root is a schema (`BadRefTarget` otherwise when reached by a reference, `BadRoot` when it is the compile root).
+2. Walk the resource's schema positions only. In each, every keyword is in the table: unsupported → `Unsupported`, absent → `UnknownKeyword`, `$schema` other than at the resource root or with another value → `Unsupported`. Every value has its shape (`BadKeywordShape`).
+3. Every `$ref` in a schema position: URI-reference syntax (`BadUri`), `bundle:` only (`RemoteRef`), the resource exists (`UnresolvedRef`), and after that resource passes 1–2, the pointer names one of its schema positions (`BadRefTarget`).
+4. `enum`: at most 1 000 members, each at most 4 096 bytes serialized; `const` at most 4 096 bytes (`EnumTooLarge`).
+5. `pattern` and every `patternProperties` key compile with `regex::RegexBuilder` (`size_limit(1 << 20)`, `dfa_size_limit(1 << 20)`, Unicode on). Otherwise `BadRegex`.
+6. **Cycles:** a directed graph whose nodes are schema-position keys. Edges: `$ref`, plus the non-consuming applicators `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else`, `dependentSchemas` and `propertyNames` (it applies to names, not to a value one level down, so it is treated as non-consuming). Edges through `properties`, `additionalProperties`, `patternProperties`, `items`, `prefixItems` and `contains` are omitted. Any cycle containing a `$ref` edge gives `RefCycle`.
+7. **Root rule** (`Payload` only): resolve the root while it is exactly `{"$ref": …}` (cycle detection from step 6). Then `type == "object"`, only the allowed root keywords, `additionalProperties == false`, `properties` present, and every property value an object with a string `description`. The root-level combinators and object-count keywords of §6.4 are rejected (`BadRoot`, naming the resolved key). `Result` and `WakeEntry` skip this step (decision 7).
+
+- [ ] **Step 1: Write the failing tests**, one per check, each asserting the exact variant: `too_large_65537`, `too_deep_33`, `unsupported_dynamic_ref`, `unsupported_unevaluated_properties`, `unsupported_content_schema`, `id_rejected`, `anchor_rejected`, `vocabulary_rejected`, `unknown_keyword_rejected` (`{"definitions":{}}` → `UnknownKeyword`), `schema_keyword_rules` (`$schema` at a resource root with the 2020-12 URI passes; nested, or with the draft-07 URI, gives `Unsupported`), one `shape_<keyword>` test per row of the shape table (for example `shape_type_unknown_name`, `shape_required_duplicates`, `shape_multiple_of_zero`, `shape_min_length_negative`, `shape_all_of_empty`, `shape_items_number`), `min_length_1_0_is_integer` (`{"minLength":1.0}` passes), `boolean_schemas_accepted` (`{"items":false,"properties":{"a":true}}`), `ref_target_must_be_schema` (`"#/properties"`, `"#/enum/0"` and a reference to a bundle file whose content is `[1]` give `BadRefTarget`; `"#/$defs/a/properties/b"` passes), `ref_inside_enum_is_data` (`{"enum":[{"$ref":"https://x/y"}]}` and `{"examples":[{"$ref":"missing.json"}],"default":{"$ref":"#/nope"}}` compile), `property_named_ref` (`{"properties":{"$ref":{"type":"string"}}}` compiles and has no reference), `referenced_resource_checked_whole` (an unused `$defs` member with an unknown keyword in a referenced file gives `UnknownKeyword` at that key), `enum_1001_rejected`, `enum_member_4097_bytes_rejected`, `bad_regex_lookahead_rejected` (`"(?=a)"`), `cycle_non_consuming_rejected` (`{"$defs":{"a":{"allOf":[{"$ref":"#/$defs/a"}]}}, …}` referenced from the root), `recursive_tree_accepted` (`properties.children.items.$ref = "#"`), `mutual_consuming_recursion_accepted` (the fixture's `pair.json`), `root_requires_object`, `root_additional_properties_must_be_false`, `root_field_needs_description`, `root_allof_rejected`, `root_ref_resolved_then_checked` (the inline root `{"$ref":"/schemas/task.json"}` with C.1's `task.json` passes; with `description` removed from `title` it fails with `BadRoot` naming `bundle:/schemas/task.json#`), `root_ref_to_non_root_pointer` (`{"$ref":"/schemas/pair.json#/$defs/a"}` passes as `Payload`), `result_kind_exempt_from_root_rule` (`{"type":"array"}` compiles), `wake_entry_exempt_from_root_rule` (C.1's `task.update` schema compiles as `WakeEntry` and fails as `Payload`), `root_type_after_ref` (`Some("object")` for C.1 `task.json` reached through a root `$ref`).
 - [ ] **Step 2: Run** `cargo test -p bkbus-schema --test registration`. Expected: FAIL.
-- [ ] **Step 3: Implement** `check.rs` (a walk with the keyword tables as `const` arrays) and `compile.rs`.
+- [ ] **Step 3: Implement** `keywords.rs` (the tables as `const` arrays), `check.rs` and `compile.rs`.
 - [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** — `02: registration checks, cycle detection, topic-root rule`
+- [ ] **Step 5: Commit:** `02: keyword table, shape and reference-target checks, cycles, topic-root rule`
 
-### Task 3: Metered validator
+### Task 3: Metered validator (§11.5 step 9)
 
 **Files:**
-- Create: `src/validate.rs`
+- Create: `src/validate.rs`, `src/decimal.rs`
 - Test: `crates/bkbus-schema/tests/validate.rs`
 
 **Interfaces:**
-- Produces (from 00): `pub struct StepMeter { pub remaining: u64 }` with `StepMeter::new(steps: u64)`; `CompiledSchema::validate(&self, instance: &Value, meter: &mut StepMeter) -> Result<(), ValidationError>`; and `#[derive(thiserror::Error, Debug)] pub enum ValidationError { Invalid { instance_path: String, keyword: &'static str }, StepLimit, TooDeep }`. Callers map every variant to `invalid-payload`.
+- Produces (from 00): `pub struct StepMeter { pub remaining: u64 }` with `StepMeter::new(steps: u64)`; `CompiledSchema::validate(&self, instance: &Value, meter: &mut StepMeter) -> Result<(), ValidationError>`.
+- `#[derive(thiserror::Error, Debug)] pub enum ValidationError { Invalid { instance_path: String, keyword: &'static str }, StepLimit, TooDeep }`. Every variant is a §11.5 step 9 failure; callers map each to `invalid-payload` at step 9. **Precondition** (doc comment): the instance came from `bkbus_json::parse`/`parse_bytes` or passed `bkbus_json::check_value`. The validator does not check the JSON profile and has no variant for it; profile failures are `JsonError`, rejected at decoding (08's frame decoder, 07b's host-call decoder) before step 0.
 
-Step accounting: each application of one keyword to one instance location costs 1 step. Then: `enum`/`const` cost `max(1, ceil(bytes/64))` per member compared, with `bytes = serialized_len(member).max(serialized_len(instance))` (comparison is by value, so `1.0 == 1`); `uniqueItems` costs 1 step per pair compared; `pattern` and `patternProperties` cost `max(1, ceil(len_bytes/64))` per string scanned. When `remaining` would go below 0, return `StepLimit`. An instance deeper than 32 levels gives `TooDeep` before any keyword runs. `minLength`/`maxLength` count `chars()`. `multipleOf` uses `(x / m).fract() == 0.0` with an exact check for integers. Applicators are evaluated without short-circuiting `anyOf`/`oneOf` beyond what the result needs, and the steps charged are those actually evaluated.
+Step accounting: each application of one keyword (including `$ref`) to one instance location costs 1 step. Then: `enum`/`const` cost `max(1, ceil(bytes/64))` per member compared, with `bytes = serialized_len(member).max(serialized_len(instance))` (comparison is by value, so `1.0 == 1`); `uniqueItems` costs 1 step per pair compared; `pattern` and `patternProperties` cost `max(1, ceil(len_bytes/64))` per string scanned. When `remaining` would go below 0, return `StepLimit`. An instance deeper than 32 levels gives `TooDeep` before any keyword runs. `minLength`/`maxLength` count `chars()`. `anyOf`/`oneOf` evaluate only what the result needs, and the steps charged are those actually evaluated. The validator follows `$ref` only from schema positions (the Task 2 table).
+
+`multipleOf` (`decimal.rs`, decision 5): if `x == 0`, it is a multiple. Otherwise take each number's RFC 8785 form from `bkbus_json::canonical` (no second formatter) and parse it into a coefficient `c` (at most 17 significant digits, `u64`) and a power of ten `e`. With `x = cx·10^ex` and `m = cm·10^em`: if `ex >= em`, `x` is a multiple when `(cx mod cm) · (10^(ex−em) mod cm) mod cm == 0` (modular exponentiation in `u128`); if `ex < em`, it is a multiple only when `em − ex <= 17` and `cx` is divisible by `cm · 10^(em−ex)` (fits in `u128`). The sign of `x` is ignored; `m > 0` is guaranteed by Task 2.
 
 - [ ] **Step 1: Write the failing tests:**
-  - Keyword semantics, one test each for the keywords in the allowed set: for example `type_integer_accepts_1_0` (the profile makes `1.0` an integer), `required_missing`, `additional_properties_false`, `pattern_properties`, `prefix_items`, `contains_min_max`, `dependent_required`, `if_then_else`, `const_by_value`, and `format_is_annotation` (`{"format":"email"}` accepts `"x"`).
+  - Keyword semantics, one test per keyword in the allowed set: for example `type_integer_accepts_1_0`, `required_missing`, `additional_properties_false`, `pattern_properties`, `prefix_items`, `contains_min_max`, `dependent_required`, `if_then_else`, `const_by_value`, `boolean_schema_false_rejects`, and `format_is_annotation` (`{"format":"email"}` accepts `"x"`).
+  - `multiple_of_decimal`: with `multipleOf: 0.1`, `0.3`, `0.7`, `1`, `-0.3` and `0` pass, `0.35` and `0.30000000000000004` fail; `4.5`/`1.5` passes; `7.5`/`2` fails; `10`/`3` fails; `9007199254740990`/`3` passes; `1e308`/`1e-308` passes; `1e-7`/`1e-8` passes; `1`/`1e-30` passes; `1e-30`/`1` fails.
   - `length_counts_scalars`: `{"maxLength":4}` accepts `"😀😀😀😀"`.
   - `depth_32_ok_33_rejected`: an instance with 32 nested arrays passes against `{}`; 33 gives `TooDeep`.
+  - `depth_33_is_step_9`: the 33-level text parses with `bkbus_json::parse` (its limit is 128), and `validate` then gives `ValidationError::TooDeep`: the same input is a decoding success and a step-9 failure.
+  - `profile_not_rechecked`: `json!(9007199254740993_i64)` built in memory passes `{"type":"integer"}`, and `bkbus_json::check_value` on it fails. The test's comment states the precondition: callers run the profile check, the validator does not.
   - `step_limit_exact`: against `{"items":{"type":"string"}}`, an array of 99 999 strings needs 1 (`items`) + 99 999 (`type`) = 100 000 steps and passes with `StepMeter::new(100_000)`. One more element gives `StepLimit`.
+  - `ref_costs_a_step`: `{"$ref":"#/$defs/s","$defs":{"s":{"type":"string"}}}` against `"x"` lowers `remaining` by exactly 2.
   - `enum_weighted`: `{"enum":[<a 640-byte string>]}` against a 640-byte string costs 1 (keyword) + 10 steps, so `meter.remaining` decreases by exactly 11.
   - `unique_items_metered`: 1 000 distinct integers with `uniqueItems` cost 1 + 499 500 pair steps, so the result is `StepLimit` under 100 000.
   - `pattern_weighted`: a 6 400-byte string against `{"pattern":"a"}` costs 1 + 100.
 - [ ] **Step 2: Run** `cargo test -p bkbus-schema --test validate`. Expected: FAIL.
-- [ ] **Step 3: Implement** `validate.rs` as a recursive evaluator over `Loc`s, with the meter passed down, regexes taken from `Inner`, and `$ref` followed through the map snapshot.
+- [ ] **Step 3: Implement** `validate.rs` as a recursive evaluator over `Loc`s, with the meter passed down, regexes from `Inner`, and `$ref` followed through the checked resources; and `decimal.rs`.
 - [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** — `02: metered validator`
+- [ ] **Step 5: Commit:** `02: metered validator, exact decimal multipleOf`
 
 ### Task 4: Schema hashes and the frozen bundle fixture
 
 **Files:**
-- Create: `src/hash.rs`
+- Create: `src/hash.rs` (with a `#[cfg(test)] mod tests`)
 - Create: `conformance/vectors/schema/bundle-uri/` containing `resources.json`, `expected.json`, `compute.py` and `README.md`
 - Test: `crates/bkbus-schema/tests/hashes.rs`
 
 **Interfaces:**
 - Produces (from 00): `CompiledSchema::hash(&self) -> Hash` and `CompiledSchema::field_hashes(&self) -> BTreeMap<String, Hash>`.
+- Private: `fn hash_input(&self, subject: &Loc) -> Vec<(String, Value)>` (the ordered pairs). Tests that inspect arrays are unit tests in `src/hash.rs` and `src/view.rs`, since integration tests can't reach it.
 
-Algorithm (`hash.rs`): for a start `Loc`, collect the set S = {start} ∪ {every `Loc` targeted by a `$ref` anywhere inside a subschema already in S}, transitively. Searching a subschema means walking its whole JSON value, nested subschemas included. Each element becomes `[key(loc), value_at(loc)]`. Sort the array by key in UTF-8 byte order, then compute `sha256(canonical(array))`. `hash()` starts at the resolved root (the root `$ref` is resolved first, §6.5). `field_hashes()` starts at `<resolved root>#/properties/<field>` for each field.
+Algorithm (`hash.rs`, decisions 1–3): for a subject `Loc`, collect S = {subject} ∪ {every `Loc` targeted by a `$ref` in a schema position of a subschema already in S}, transitively. Searching a subschema walks its schema positions, nested ones included, and nothing else. Each element becomes `[key(loc), value_at(loc)]`. The array is the subject's pair, then the others sorted by key in UTF-8 byte order; `hash = sha256(canonical(array))`. `hash()` uses the resolved root as subject (a root `$ref` is resolved first, §6.5). `field_hashes()` uses `<resolved root>/properties/<field>` for each field.
 
-**Fixture** (`resources.json`): `{ "resources": { "<uri>": <schema>, … }, "cases": [ { "name", "root", "kind": "payload"|"result"|"wake", "expect": { "hash": "<hex>", "fields": { "<f>": "<hex>" } } } ] }`. The resources are:
-- `bundle:/.manifest/topic/t/schema` = `{"$ref":"/schemas/task.json"}`;
-- `bundle:/schemas/task.json` (a topic root with `$defs` and fields `id` → `{"$ref":"common/id.json"}`, `tags` → `{"type":"array","items":{"$ref":"#/$defs/tag"}}`, and `parent` → a recursive `{"$ref":"#/$defs/node"}`);
-- `bundle:/schemas/common/id.json`;
-- `bundle:/schemas/common/unused.json` (must not affect any hash);
-- a key needing escaping: a field named `a/b`.
+**Fixture** (`resources.json`): `{ "version": 1, "resources": { "<uri>": <schema>, … }, "cases": [ { "name", "root", "kind": "payload"|"result"|"wake" } ], "viewCases": [] }`; `expected.json`: `{ "version": 1, "cases": { "<name>": { "hash": "<hex>", "fields": { "<f>": "<hex>" } } }, "viewCases": {} }`. Resources (URIs written raw, as `insert` takes them):
+- `bundle:/.manifest/topic/t/schema` = `{"$ref":"/schemas/task.json"}`.
+- `bundle:/schemas/task.json`: a topic root with `required` `["id","title"]`, `$defs` `tag` (`{"type":"string","maxLength":32}`) and `node` (`{"type":"object","properties":{"children":{"type":"array","items":{"$ref":"#/$defs/node"}}}}`), and fields, each with a `description`: `id` → `{"$ref":"common/id.json"}`; `title` → `{"type":"string","examples":[{"$ref":"common/unused.json"}]}`; `tags` → `{"type":"array","items":{"$ref":"#/$defs/tag"}}`; `parent` → `{"$ref":"#"}`; `tree` → `{"$ref":"#/$defs/node"}`; `kind` → `{"enum":[{"$ref":"common/unused.json"},"plain"]}`.
+- `bundle:/schemas/common/id.json` = `{"type":"string","maxLength":64}`; `bundle:/schemas/common/unused.json` = `{"type":"string"}` (referenced only from data, so it must not affect any hash).
+- `bundle:/schemas/pair.json` = `{"$defs":{"a":{…},"b":{…}}}`: `a` is a topic root whose fields are `b` → `{"$ref":"#/$defs/b"}` and `doc` → `{"$ref":"#"}`; `b` is a topic root whose field `a` → `{"$ref":"#/$defs/a"}`.
+- `bundle:/.manifest/topic/pa/schema` = `{"$ref":"/schemas/pair.json#/$defs/a"}` and `…/topic/pb/schema` = `{"$ref":"/schemas/pair.json#/$defs/b"}` (roots that resolve to non-root pointers).
+- `bundle:/.manifest/topic/odd/schema`: an inline topic root with string fields named `a/b`, `a b`, `50%`, `é` and `$ref`, and a field `ext` → `{"$ref":"/schemas/a%20b%20%C3%A9.json"}`; `bundle:/schemas/a b é.json` = `{"type":"string"}`.
+- `bundle:/.manifest/topic/c/result` = `{"type":"array","items":{"$ref":"/schemas/common/id.json"}}`.
+- `bundle:/.manifest/wake/task.update/schema` = C.1's `task.update` schema verbatim.
 
-Only strings, integers, booleans and null appear, with ASCII keys, so `compute.py` can produce JCS with `json.dumps(x, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
+Cases: `t`, `pa`, `pb`, `odd` (payload), `c` (result), `task.update` (wake). Values are only strings, integers, booleans, null, arrays and objects, with BMP characters and no control characters, so `compute.py` can produce JCS with `json.dumps(x, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`; it asserts those restrictions on its input.
 
-**How the expected hashes are frozen:** `compute.py` is an independent Python implementation of the key and sort rule above (its own pointer escaping, its own ref walk). It writes `expected.json`. The Rust test reads the same fixture and asserts equality with `expected.json`. Both must agree before the file is committed. After that it never changes without an amendment. The README states this, and the hash-order reading recorded under "Decisions".
+**How the expected hashes are frozen:** `compute.py` is an independent Python implementation (stdlib only, run with `python3 -I`): its own reference resolver (no `urllib`), pointer escaping and key encoding, schema-position walk, closure and order. It also computes the fully sorted reading and **asserts** that it differs from root-first for `t`'s field `tags` and that it gives `pa` and `pb` equal whole hashes, while root-first gives them different ones. It asserts that every array's keys are unique. It writes `expected.json`; `--check` recomputes and compares. The Rust test reads the same files. Both must agree before commit; after that the files change only with an amendment. The README states this and cites amendment 0004.
 
+- [ ] **Step 0: Gate.** `grep -q '^- \*\*Review:\*\* Sol (gpt-6.2-sol), .*: accepted' docs/amendments/0004-schema-hashing-and-keywords.md && grep -q '0001–0004' docs/spec.md`. If either fails, stop: Task 0 is not done.
 - [ ] **Step 1: Write the fixture and `compute.py`.** Run `python3 -I conformance/vectors/schema/bundle-uri/compute.py`; it writes `expected.json`.
 - [ ] **Step 2: Write the failing tests:**
   - `bundle_uri_fixture_matches_expected` checks every case's `hash` and `fields` against `expected.json`.
-  - `unused_resource_does_not_change_hash`: editing `common/unused.json` leaves every hash the same.
+  - `order_reading_is_pinned` (unit test in `hash.rs`): for `t`'s `tags`, the array's first key is the subject's, a sorted copy puts `…#/$defs/tag` first, and the sorted copy hashes differently.
+  - `mutual_recursion_hashes_differ`: `pa` and `pb` whole hashes differ.
+  - `unused_resource_does_not_change_hash`: editing `common/unused.json` leaves every hash the same, although `enum` and `examples` data name it.
   - `reordering_manifest_changes_nothing`: inserting the resources in a different order gives the same hashes.
   - `root_ref_hash_equals_target_hash`: the `.manifest/topic/t/schema` hash equals `task.json`'s whole-schema hash.
-  - `recursion_terminates`: `parent` hashes in finite time and its set has each key once.
+  - `recursion_terminates`: `parent` and `tree` hash in finite time and each array has each key once.
+  - `escaped_field_keys` (unit test in `hash.rs`): the field subjects of `odd` have the keys `bundle:/.manifest/topic/odd/schema#/properties/a~1b`, `…/a%20b`, `…/50%25`, `…/%C3%A9` and `…/$ref`, and the array of `ext` contains `bundle:/schemas/a%20b%20%C3%A9.json#`.
 - [ ] **Step 3: Run** `cargo test -p bkbus-schema --test hashes`. Expected: FAIL.
 - [ ] **Step 4: Implement** `hash.rs`.
 - [ ] **Step 5: Run.** Expected: PASS. Rust and Python agree.
-- [ ] **Step 6: Commit** — `02: schema hashes and frozen bundle: URI fixture`
+- [ ] **Step 6: Commit:** `02: schema hashes and frozen bundle: URI fixture`
 
 ### Task 5: View schemas, view hashes, export
 
 **Files:**
 - Create: `src/view.rs`
-- Modify: `conformance/vectors/schema/bundle-uri/` (add `view-cases` to `resources.json` and `expected.json`)
+- Modify: `conformance/vectors/schema/bundle-uri/` (`viewCases` in `resources.json` and `expected.json`, `compute.py`)
 - Test: `crates/bkbus-schema/tests/views.rs`
 
 **Interfaces:**
 - Produces (from 00): `CompiledSchema::view(&self, fields: &[String]) -> Result<CompiledSchema, SchemaError>` and `CompiledSchema::export(&self) -> (String, BTreeMap<String, Value>)`.
 
-The view's value is `{"type":"object","properties":{f: <field subschema unchanged>…},"required":[sorted topic.required ∩ fields, omitted if empty],"additionalProperties":false}`. It is placed *virtually* at the resolved root's `Loc`. That means the view `CompiledSchema` validates with its own value, but every `$ref` inside a copied field resolves against the original root document. Its `hash()` uses the key `<root uri>#` for the view value, plus the normal keys of everything referenced. A field naming a field absent from the root's `properties` gives `UnknownField`. A view whose transitive references include the root `Loc` itself gives `ViewRefsRoot`. `export()` returns `(key of the resolved root, every reachable resource whole and unexpanded)`.
+The view's value is `{"type":"object","properties":{f: <field subschema unchanged>…},"required":[sorted topic.required ∩ fields, omitted if empty],"additionalProperties":false}`. Its key is `view:` + the resolved root's key (decision 6). The view `CompiledSchema` validates with its own value, and every `$ref` inside a copied field resolves against the original resources with the resolved root's URI as base; `#` and the resolved root's key name the original schema. Its `hash()` puts the view pair first, then the referenced pairs sorted, as in Task 4. A field absent from the root's `properties` gives `UnknownField`. `view()` on a view uses the original root's fields (a restricted view has the same key). `export()` of a schema returns `(key of the resolved root, every resource the checked set reached through references from the root, whole and unexpanded)`; `export()` of a view returns `(the view key, { the view key: view value } plus every original resource its references reach)`. The catalogue (10a) exports only topic, result and wake schemas, never views.
+
+`viewCases`: `[ { "name", "case": "<case name>", "fields": [...], "replace"?: { "<uri>": <schema> } } ]` with expected `{ "<name>": { "key": "view:…", "hash": "<hex>" } }`:
+- `t-id` (`["id"]`) and `t-id-65` (the same with `common/id.json` `maxLength` 65): the §6.4 conformance case.
+- `t-id-tags` (`["id","tags"]`) and `t-id-tags-changed` (`tags` → `items.maxLength` changed in `$defs/tag` only).
+- `t-parent` (`["parent"]`): recursion through the original root.
+- `pa-doc-b` (`["doc","b"]`): resolved root at a non-root pointer, with a field referencing the document root.
 
 - [ ] **Step 1: Write the failing tests:**
   - `view_required_is_sorted_intersection`: topic `required` `["taskId","title","createdAt"]` with fields `["title","taskId","notes"]` gives `required` `["taskId","title"]`. With fields `["notes"]`, `required` is absent.
   - `view_ref_resolves_against_original`: the `tags` field uses `"#/$defs/tag"`, and validation through the view accepts `["x"]` and rejects `[1]`.
   - `projected_payload_validates_against_view`: for each C.1 `task.json` valid payload in the fixtures, the projection to `summary` validates against the view.
-  - `bundled_ref_view_hash_changes` (the §6.4 conformance case): a view of `["id"]`, where `id` → `{"$ref":"common/id.json"}`. Changing `common/id.json` (`maxLength` 64 → 65) changes the view hash. Changing the unrelated field `tags` doesn't. Both resulting hashes are frozen in `expected.json` through `compute.py` as `view-cases`.
-  - `view_refs_root_rejected`: a view including `parent` gives `ViewRefsRoot`.
-  - `export_lists_reachable_resources`: `export()` of the `.manifest/topic/t/schema` root returns `root == "bundle:/schemas/task.json#"` and exactly the keys `bundle:/schemas/task.json` and `bundle:/schemas/common/id.json`.
+  - `bundled_ref_view_hash_changes`: `t-id` and `t-id-65` differ; `t-id-tags` and `t-id-tags-changed` differ; and `t-id` computed with the `t-id-tags-changed` replacement equals `t-id` (a definition the view doesn't reach leaves its hash alone). All frozen hashes match `expected.json`.
+  - `view_with_recursive_field` (array checks as a unit test in `view.rs`): `t-parent` compiles; its array contains `view:bundle:/schemas/task.json#` first and `bundle:/schemas/task.json#` once; validating `{"parent":{"id":"x","title":"y"}}` through the view applies the **full** topic schema to `parent` (so `{"parent":{"id":"x"}}` fails on the missing `title`).
+  - `view_key_distinct_from_resource_root` (unit test in `view.rs`): `pa-doc-b` has the key `view:bundle:/schemas/pair.json#/$defs/a`, and its array holds both that key and `bundle:/schemas/pair.json#`, with different values.
+  - `view_unknown_field`: `["nope"]` gives `UnknownField`.
+  - `export_lists_reachable_resources`: `export()` of the `.manifest/topic/t/schema` root returns `root == "bundle:/schemas/task.json#"` and exactly the keys `bundle:/schemas/task.json` and `bundle:/schemas/common/id.json` (not `unused.json`).
+  - `export_view`: `export()` of `t-id` returns root `view:bundle:/schemas/task.json#`, the view value under that key, and `bundle:/schemas/common/id.json`.
 - [ ] **Step 2: Run** `cargo test -p bkbus-schema --test views`. Expected: FAIL.
 - [ ] **Step 3: Implement** `view.rs`, and extend `compute.py` with view hashing (same rule; the view value is built in Python).
-- [ ] **Step 4: Run** `cargo test -p bkbus-schema`. Expected: PASS.
-- [ ] **Step 5: Commit** — `02: view schemas and view hashes; export`
+- [ ] **Step 4: Run** `cargo test -p bkbus-schema` and `python3 -I conformance/vectors/schema/bundle-uri/compute.py --check`. Expected: PASS.
+- [ ] **Step 5: Update `handoff.md`** (02 done, commit range, the notes under "Handoff" below that are not already in this plan) and commit: `02: view schemas, view identity and hashes; export`
 
 ---
 
 ## Section acceptance
 
 ```bash
+grep -q '^- \*\*Review:\*\* Sol (gpt-6.2-sol), .*: accepted' docs/amendments/0004-schema-hashing-and-keywords.md
 cargo test -p bkbus-schema
 python3 -I conformance/vectors/schema/bundle-uri/compute.py --check   # exit 0: recomputation matches expected.json
 cargo clippy --workspace -- -D warnings && cargo xtask vectors
@@ -179,10 +256,28 @@ cargo clippy --workspace -- -D warnings && cargo xtask vectors
 
 ## Sol review
 
-As in section 01, with the brief: "Review $ART/diff implementing docs/plans/m1-core-slice/02-schema.md against docs/spec.md §6.4, §6.5 and Appendix E. Look for: subset keywords that are mis-implemented or accepted though unsupported; cycle detection gaps; step accounting that lets work escape the meter; places where hashes would differ between implementations (key format, pointer escaping, which references count as transitive, view base URI); and the three decisions listed in the section (WakeEntry root rule, unknown keywords, hash array order). Report numbered findings with severity, file:line, problem, fix." Record the dispositions in `reviews/02-sol.md`.
+```bash
+ART=$(mktemp -d "${TMPDIR:-/tmp}/sol-02.XXXXXX")
+git diff <base>..HEAD > "$ART/diff"
+cat > "$ART/prompt.md" <<EOF
+Review the diff in $ART/diff, which implements docs/plans/m1-core-slice/02-schema.md (read it) against docs/spec.md
+§6.4, §6.5, §11.5 step 9 and Appendix E, as amended by docs/amendments/0004-schema-hashing-and-keywords.md.
+Work read-only. Look for: keywords accepted though unsupported or unknown, value shapes not checked, references
+followed outside schema positions or landing on non-schemas; cycle detection gaps; step accounting that lets work
+escape the meter; multipleOf answers that differ from exact decimal arithmetic; any place where hashes would differ
+between implementations (key and percent-encoding, which references count, array order, view key and view
+reference resolution); and whether compute.py is truly independent of the Rust code. Report numbered findings with
+severity, file:line, the problem and the fix.
+EOF
+codex exec -m gpt-6.2-sol -s read-only -C "$PWD" -o "$ART/report.md" - < "$ART/prompt.md" > "$ART/log" 2>&1
+```
+
+Verify each finding. Record it as fixed or declined, with a reason, in `docs/plans/m1-core-slice/reviews/02-sol.md`, then commit the fixes. A fix that would change a frozen hash needs a further amendment.
 
 ## Handoff
 
-- Section 03 builds a `ResourceMap` from the manifest's inline schemas (URIs as in §6.4) and every `.json` bundle file, then calls `compile` with `Payload` for topic schemas, `Result` for collect results and `WakeEntry` for entry schemas.
-- Section 07 validates payloads with `StepMeter::new(100_000)` per instance, and charges `100_000 - meter.remaining` to the caller's validation budget later (the budget itself is a later plan).
-- Open spec gaps (tracked in `spec-gaps.md`; their amendment is written at the start of this section): the hash array order reading, unknown keywords, the view-hash key and the root-reference edge, and the WakeEntry root rule.
+- Section 03 builds a `ResourceMap` from the manifest's inline schemas (URIs as in §6.4) and every `.json` bundle file (`insert("bundle:/" + raw path, …)`, not percent-encoded), then calls `compile` with `Payload` for topic schemas, `Result` for collect results and `WakeEntry` for entry schemas. A `.json` file that no schema references is never checked as a schema.
+- 07b validates payloads at §11.5 step 9 with `StepMeter::new(100_000)` per instance and maps every `ValidationError` to `invalid-payload`. JSON-profile failures never reach the validator: they are `JsonError`s at decoding. A later plan charges `100_000 - meter.remaining` to a node-wide budget (gap #14).
+- 07a and 10a compare view hashes for the `schemaVersions` exception with `topic.schema.view(effective_fields)?.hash()`.
+- 10a's catalogue uses `export()` on topic, result and wake schemas; `root` is the resolved root's key.
+- There is no `ViewRefsRoot`: views may reference the root.

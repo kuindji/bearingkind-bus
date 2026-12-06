@@ -29,7 +29,7 @@
 
 **Files:**
 - Create: `Cargo.toml` (workspace: `resolver = "3"`, `members = ["crates/*", "xtask"]`, `exclude = ["crates/bkbus-jsrt"]`; `[workspace.package] edition = "2024", rust-version = "1.97"`; `[workspace.dependencies]` pinning `serde = { version = "1", features = ["derive"] }`, `serde_json = "1"`, `thiserror = "2"`, `sha2 = "0.10"`, `base64 = "0.22"`, `ulid = "3"`, `ryu-js = "1"`, `hex = "0.4"`)
-- Create: `rust-toolchain.toml` (`channel = "1.97"`, `targets = ["wasm32-wasip1", "wasm32-wasip2"]` (wasip1 for `bkbus-jsrt`, section 05; wasip2 for the fixture components), `components = ["rustfmt", "clippy"]`)
+- Create: `rust-toolchain.toml` (`channel = "1.97"`, `targets = ["wasm32-wasip1", "wasm32-wasip2"]` (wasip1 for `bkbus-jsrt`, unit 05b; wasip2 for the fixture components), `components = ["rustfmt", "clippy"]`)
 - Modify: `.gitignore` (add `/target/`, `/.tools/`)
 - Create: `.cargo/config.toml` with `[alias] xtask = "run --package xtask --"`, so `cargo xtask <cmd>` works from any directory of the workspace.
 - Create: `xtask/Cargo.toml`, `xtask/src/main.rs` (subcommand dispatch on `std::env::args().nth(1)`; for now only `help`, which lists the subcommands and exits 0, and an unknown subcommand exits 2. Task 4 adds `vectors`; later units add `fixtures`, `jsrt`, `sign` and `fixture-daemon`.)
@@ -52,7 +52,7 @@ Expected: success, no warnings, the help text.
 - Test: `crates/bkbus-json/tests/profile_vectors.rs`
 
 **Interfaces:**
-- Produces: `parse(text: &str) -> Result<Value, JsonError>`, `parse_bytes(bytes: &[u8]) -> Result<Value, JsonError>`, `check_value(v: &Value) -> Result<(), JsonError>`, `pub const MAX_DEPTH: usize = 128`, and `#[derive(thiserror::Error, Debug)] pub struct JsonError { pub kind: JsonErrorKind, pub path: String }`, where `path` is the RFC 6901 pointer of the value being parsed when the error occurred (`""` at the root and for `InvalidUtf8`/`Base64`; section 08 puts it in JSON-RPC error data), and `pub enum JsonErrorKind { Syntax { offset: usize, msg: &'static str }, DuplicateKey { key: String }, LoneSurrogate { offset: usize }, InvalidUtf8, NumberRange { offset: usize }, TooDeep, Base64 }`. Test `error_path`: `{"a":[1,{"b":1,"b":2}]}` → `DuplicateKey` with `path == "/a/1/b"`.
+- Produces: `parse(text: &str) -> Result<Value, JsonError>`, `parse_bytes(bytes: &[u8]) -> Result<Value, JsonError>`, `check_value(v: &Value) -> Result<(), JsonError>`, `pub const MAX_DEPTH: usize = 128`, and `#[derive(thiserror::Error, Debug)] pub struct JsonError { pub kind: JsonErrorKind, pub path: String }`, where `path` is the RFC 6901 pointer of the value being parsed when the error occurred (`""` at the root and for `InvalidUtf8`/`Base64`; unit 08a puts it in JSON-RPC error data), and `pub enum JsonErrorKind { Syntax { offset: usize, msg: &'static str }, DuplicateKey { key: String }, LoneSurrogate { offset: usize }, InvalidUtf8, NumberRange { offset: usize }, TooDeep, Base64 }`. Test `error_path`: `{"a":[1,{"b":1,"b":2}]}` → `DuplicateKey` with `path == "/a/1/b"`.
 
 **Vector file format** (normative, defined in 00 and shared with the TS SDK; the file itself is valid I-JSON):
 

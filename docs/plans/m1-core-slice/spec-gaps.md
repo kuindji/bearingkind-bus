@@ -1,43 +1,70 @@
 # M1 core slice: spec gaps
 
-Gaps between Draft 2.2 (plus amendments) and what the slice needs, collected from the section briefs. Each row names the section whose code first hits the gap, the choice the plan makes for now, and whether an amendment must land first.
+Gaps between Draft 2.2 (plus amendments) and what the slice needs, collected from the unit briefs. Each row names the unit whose code first hits the gap, the choice the plan makes for now, and whether an amendment must land first. Revised after Sol's round-1 review (see `reviews/plan-sol-round1-disposition.md`).
 
-**Amendment needed** means: at the start of that section, before its code, write the amendment proposal (`docs/amendments/README.md`) using the provisional choice as the draft. Sol reviews it together with the section. **Implementation choice** means the choice doesn't change what the spec promises participants or the owner. It is recorded here and in the section, and needs no amendment.
+**Amendment needed** means: at the start of that unit, before its code, write the amendment proposal (`docs/amendments/README.md`) using the provisional choice as the draft. Sol reviews it together with the unit. **Implementation choice** means the choice doesn't change what the spec promises participants or the owner. It is recorded here and in the unit, and needs no amendment. **Slice simplification** means the slice deviates from the spec on purpose until a named later plan; it is listed in 00 and never ships in a release. **Retired** rows stay for their numbers.
 
-| # | Gap | Section | Provisional choice | Status |
+| # | Gap | Unit | Provisional choice | Status |
 |---|---|---|---|---|
-| 1 | §6.5 hash array order: the sentence can be read two ways | 02 | Every (key, subschema) pair, the hashed subschema's own included, is sorted by key, and that one sorted array is hashed. The fixture freezes this reading. | amendment needed |
-| 2 | Unknown schema keywords: the spec doesn't say what happens to them | 02 | Rejected at registration (`SchemaError::UnknownKeyword`). Allowed: the 2020-12 validation and applicator vocabularies minus the unsupported list, plus the annotations listed in 02. | amendment needed |
-| 3 | View-schema hash key | 02 | A derived view is hashed under the key `<root uri>#`; referenced subschemas keep their keys. A view whose field references the root (`"#"`) is rejected (`ViewRefsRoot`). | amendment needed |
-| 4 | Wake-entry root rule: the topic-root rule (field `description`s) would reject Appendix C.1's own `task.update` | 02 | `RootKind::WakeEntry` is exempt, like `Result`. | amendment needed |
+| 1 | §6.5 hash array order: the sentence can be read two ways | 02 | The hashed subschema's own pair first, then the referenced pairs sorted by key (UTF-8 bytes). Only `$ref`s in schema positions count. Keys use canonical percent-encoding. Fixtures where root-first and fully sorted differ pin the reading. | amendment 0004, written in 02 Task 0 |
+| 2 | Unknown schema keywords | 02 | An exact allowed list (core, applicators, validation, annotations); `$vocabulary` and `contentSchema` unsupported; anything else rejected (`UnknownKeyword`). Keyword values must have meta-schema shapes, and `$ref` must land on a schema position. | amendment 0004, written in 02 Task 0 |
+| 3 | View-schema hash identity | 02 | A view is keyed `view:` + the resolved root's key. Its references resolve against the original resources, `#` names the original schema, and views whose fields recurse through the root are allowed. | amendment 0004, written in 02 Task 0 |
+| 4 | Wake-entry root rule: the topic-root rule would reject Appendix C.1's own `task.update` | 02 | `RootKind::WakeEntry` is exempt from the topic-root rule; all other §6.4 rules apply. | amendment 0004, written in 02 Task 0 |
 | 5 | Participant manifests with `listeners` | 03 | Rejected in the slice with `invalid-manifest` ("hosted participant listeners arrive in M2"), per §20's M1 scope. | implementation choice, recorded |
 | 6 | Policy keys that don't apply to the topic's mode | 03 | `invalid-manifest`. | implementation choice, recorded |
 | 7 | Over-long display strings in manifests | 03 | Rejected (`invalid-manifest`), not cut. Only notification texts are cut. | implementation choice, recorded |
 | 8 | Entry `doc` hash input | 03 | `sha256(doc as UTF-8 bytes)`. | implementation choice, recorded |
 | 9 | Topic contract hash composition | 03 | `canonical_hash({mode, schemaHash, resultSchemaHash or null, views without "full", policy in declared form, doc})`; `examples` excluded. | implementation choice, recorded |
-| 10 | Bundle files ending in `.json` | 03 | Must parse as I-JSON (else `invalid-bundle`); inserted into the resource map at `bundle:/<path>`. | implementation choice, recorded |
-| 11 | Rollback to a recorded, non-active manifest label | 07 | `invalid-manifest` (rollback is M2). | implementation choice, recorded |
-| 12 | When automation code is compiled | 07 | At proposal; a load error rejects the proposal with `invalid-bundle` and the reason. | implementation choice, recorded |
-| 13 | How the owner re-enables or resumes | 07, 10 | Only through `dev.resume` (bus, automation, participant, listener) in the slice; the Owner UI plan replaces it. | implementation choice, recorded |
-| 14 | Node-wide schema-validation step budget | 07 | Deferred; each instance gets `StepMeter::new(100_000)`. | implementation choice, recorded |
-| 15 | Default idempotency keys for `publish` and `notify` | 07 | None; only wakes have default keys. | implementation choice, recorded |
-| 16 | Grants on a topic re-declared within 30 days of removal | 07 | Restored only as suspended for owner review, never active. | implementation choice, recorded |
-| 17 | Separation of default and explicit idempotency keys | 07, 09 | Default keys are stored as `~<cause>/<listener>/<ordinal>`; explicit keys starting with `~` are refused with `invalid-payload`. | amendment needed |
-| 18 | Persisted rate windows vs the monotonic clock of §8.5 | 07, 09 | Hourly windows that must survive restarts (§10.2 `maxPerHour`, register, proposals, notify) use wall-clock milliseconds in the store; token buckets stay monotonic. | amendment needed |
-| 19 | Start of the 60 s re-offer window after a connection drop | 09 | Measured from acceptance. | amendment needed |
-| 20 | Compiled-code cache integrity | 06 | Cache files are not authenticated in the slice; the storage plan closes this. | implementation choice, recorded |
+| 10 | Bundle files ending in `.json` | 03 | Must parse as I-JSON (else `invalid-bundle`); inserted into the resource map at `bundle:/` + the raw path. A file no schema references is never checked as a schema. | implementation choice, recorded |
+| 11 | Rollback to a recorded, non-active manifest label | 07a | `invalid-manifest` (rollback is M2). | implementation choice, recorded |
+| 12 | When automation code is compiled | 07a | A preflight compile at proposal (a load error rejects with `invalid-bundle` and the reason). Activation recompiles on a cache miss or a changed engine build, and binds the artifact to the approved content hash and engine build. | implementation choice, recorded |
+| 13 | How the owner re-enables or resumes | 07a, 10a | Only through `dev.resume` (bus, automation, participant, listener) in the fixture build; the Owner UI plan replaces it. | implementation choice, recorded |
+| 14 | Node-wide schema-validation step budget | 07b | Deferred; each instance gets `StepMeter::new(100_000)`. | implementation choice, recorded |
+| 15 | Default idempotency keys for `publish` and `notify` | 07b, 07c | None in the slice. Publish and notify get operation-ordinal keys when retries and action reruns land (M2); action executions keep the ordinal identity now. | implementation choice, recorded |
+| 16 | Grants on a topic re-declared within 30 days of removal | 07a | Restored only as suspended for owner review, never active. | implementation choice, recorded |
+| 17 | Separation of default and explicit idempotency keys | 04, 09 | Default keys are stored in typed columns apart from explicit keys (00 "Wake keys"); no explicit key is reserved. | retired: no longer a gap |
+| 18 | Persisted rate windows vs the monotonic clock of §8.5 | 07a, 09, 10a | Hourly windows that survive restarts (`maxPerHour` and shares, register count and bytes, proposal count and bytes, notify, dry runs 60/h) use 07a's `WindowClock`: persisted, non-decreasing, advancing with monotonic time while the bus runs, starting at `max(wall ms, high-water mark)`. A wall jump while running is ignored; a forward jump while the bus is stopped counts as elapsed time. The store also counts future-dated entries, so a backward jump never raises a ceiling. Token buckets stay monotonic. | amendment needed, written in 07a |
+| 19 | Start of the 60 s re-offer window after a connection drop | 09 | Measured from acceptance in all three cases: delivered at once, first held then delivered, and disconnected (waits for a serving connection until acceptance + 60 s, then `ConnectionLost`, key kept). | amendment needed, written in 09 Task 0 |
+| 20 | Compiled-code cache integrity | 06 | The slice's compiled-code cache is in memory only (00). Persistence and its integrity key come with the macOS storage plan. | retired: no longer a gap in the slice |
 | 21 | Worker memory reservation accounting | 06 | None in the slice; only the per-worker ceiling is sampled. | implementation choice, recorded |
 | 22 | Cleanup of worker sandbox containers when a grantee is forgotten | 06 | Not done in the slice; the worker packaging plan decides. | implementation choice, recorded |
-| 23 | Conformance hooks for amendment 0001 seeds | 05 | A test-only `selftest` world with a `selftest-seeds` export, compiled only with the `selftest` feature; never in a release artifact. | implementation choice, recorded |
-| 24 | `pairReveal` timeout on the Unix socket | 08 | 10 s, armed at TLS completion. | implementation choice, recorded |
-| 25 | M2 methods reached in the slice | 08 | Answered with `not-permitted`. | implementation choice, recorded |
-| 26 | Error code for "needs owner presence" | 10 | `not-permitted` with `data.reason = "owner-presence-required"`. | amendment needed |
-| 27 | `bkbus catalogue --summary` format | 10 | `CatalogueSummary` as defined in 10. | amendment needed |
-| 28 | Owner-socket method names (Appendix E has none) | 10 | The names in 10's method table, including `dev.*` for the slice only. | amendment needed |
-| 29 | Export of an ID with no approved version | 10 | `unknown-entry`, the closest B.4 code. | implementation choice, recorded |
-| 30 | "Within limits" in dry-run judging | 07, 10 | Static limits only (sizes, schema, notification limits), not rate windows. | implementation choice, recorded |
-| 31 | The guide's list of "limits that apply to automations" | 10 | The enumerated list chosen in 10. | implementation choice, recorded |
-| 32 | Reading traces in the slice | 07, 10, 11 | Through `dev.trace`, which accepts a trace ID or any node ID in it. | implementation choice, recorded |
+| 23 | Conformance hooks for amendment 0001 seeds | 05b | A test-only `selftest` export, only in the separately built selftest artifact, which shares `init.rs` with the release artifact. The `Math.random`, `crypto` and entropy-failure checks run on the release artifact. | implementation choice, recorded |
+| 24 | `pairReveal` timeout on the Unix socket | 08a | 10 s, armed at TLS completion. | implementation choice, recorded |
+| 25 | M2 methods reached in the slice | 08b | Answered with `not-permitted`. | implementation choice, recorded |
+| 26 | Error code for "needs owner presence" | — | No non-dev slice method returns payload-like content, so the slice needs no such code. Moved to the later trace and status plan. | retired from the slice |
+| 27 | `bkbus catalogue --summary` format | 10a | `{catalogueVersion, participants: [{id, name, topics: [{name, mode, doc}], wakeEntries: [{target, doc}]}], automations: [{id, name, topics: [...]}]}`: IDs, names, modes and `doc` only, as §13.6 lists. | amendment needed, written in 10a |
+| 28 | Owner-socket method names (Appendix E has none) | 10a, 10b | `catalogue`, `guide`, `automation.check`, `automation.test`, `automation.propose`, `automation.status`, `automation.export`, `automation.disable`, `bus.pause`. The `dev.*` names are fixture contract, never added to Appendix E, and removed by the macOS app plan. | amendment needed, written in 10a |
+| 29 | Export of an ID with no approved version | 10a | `unknown-entry`, the closest B.4 code. | implementation choice, recorded |
+| 30 | "Within limits" in dry-run judging | 07c, 10a | `would-accept` means the call passes `judge`'s static checks (07c Task 5's table: sizes and §11.5 steps 3, 4, 5, 6, 8, 9, with step 7 replaced by "requested"). It ignores pause, caller state, grants, rate windows, idempotency, hops and budgets: a prediction, not a promise. | implementation choice, recorded |
+| 31 | The guide's list of "limits that apply to automations" | 10a | The enumerated list chosen in 10a. | implementation choice, recorded |
+| 32 | Reading traces in the slice | 07c, 10a, 11 | Through `dev.trace` (fixture build), which accepts a trace ID or any node ID in it. | implementation choice, recorded |
 | 33 | The §17.1 CLI step without a join path | 11 | A stand-in child process that receives `BUS_TRACE_TOKEN`. | implementation choice, recorded |
-| 34 | How the TS SDK binds topics to schema versions (§13.9) | 11 | An explicit `bindTopics` map; generated types come in a later SDK plan. | implementation choice, recorded |
-| 35 | The failed-action case of §10.4 | 07, 11 | The slice marks the inbox entry `failed-action` and does not surface it further; the Notifier plan completes it. | implementation choice, recorded |
+| 34 | How the TS SDK binds topics to schema versions (§13.9) | 11 | An explicit `bindTopics` map filled from build-time constants (`topicVersionsOf(manifest)` for the app's own topics, literals for foreign ones). Rebinding to another version throws; `register` rejects a manifest that disagrees with a binding; no binding comes from bus state. Generated types come in a later SDK plan. | implementation choice, recorded |
+| 35 | The failed-action case of §10.4 | 07c, 11 | The inbox entry is marked `failed-action` with the error text. Executions persist the execution ID, each wake's intent (target, key, sealed payload, delivered, final) and outcomes, so the Notifier plan can add the UI and the rerun command. | implementation choice, recorded |
+| 36 | `multipleOf` on binary64 numbers | 02 | Exact decimal check on the shortest (RFC 8785) decimal forms; `0.3` is a multiple of `0.1`. | amendment 0004, written in 02 Task 0 |
+| 37 | Entry contract hash composition | 03 | `canonical_hash({version, schemaHash, docHash, maxPerHour, activates, wakeableBy})`, hashes as hex. | implementation choice, recorded |
+| 38 | `last24h` outcome counts | 04 | Hourly buckets: the current hour and the 23 before it. | implementation choice, recorded |
+| 39 | Unapproved launch targets | 03, 07a, 09 | `launch` is stored inertly as an unapproved target, shown as a LaunchTarget row, never approvable; wakes behave as if there were no target (§10.1 would refuse them while the target is unapproved). | slice simplification (00); the launch plan replaces it |
+| 40 | "Under the same fuel budget" for compiled JS (§9.2) | 05b | One `JS_COMPILE_FUEL` budget covers both phases; evaluation gets what compilation left. | implementation choice, recorded |
+| 41 | Prelude bytecode build | 05b | Built in an instance with every import trapping and placeholder seeds from a build-only hook; the output is checked to be independent of the seeds. | implementation choice, recorded |
+| 42 | Engine build in `bkbus-core` | 06 | Learned from the worker's `Ready` frame, because `bkbus-core` does not link the runtime. | implementation choice, recorded |
+| 43 | Unexpected worker frames and log volume | 06 | A frame the pool does not expect kills the worker; the pool applies the §9.3 log limits again. | implementation choice, recorded |
+| 44 | Revocation versus expiry and later requests | 07a | An owner revocation records a 30-day decline; an expiry re-offers the request. | implementation choice, recorded |
+| 45 | API action with no serving connection | 07c | Stays pending until its action record expires (no launch in the slice). | implementation choice, recorded; revisit in the launch plan |
+| 46 | Worker start failures and the circuit breaker | 07b | `StartFailed` is not a breaker failure (the listener did not run). | implementation choice, recorded |
+| 47 | Superseded pending proposal groups | 07a | A superseded group leaves the queue as a whole; status shows its members as `declined` (Appendix E has no "superseded" state). | implementation choice, recorded |
+| 48 | Socket path when neither §13.1 path fits `sun_path` | 08a, 10b | `/tmp/bkbus-<uid>/{api,owner}/…sock`, accepted only if every directory from that root down passes the `lstat`, owner and 0700 checks. | amendment needed, with #28 |
+| 49 | The 17th concurrent connection of a participant | 08b | `hello` fails with `rate-limited` and no `retryAfterMs`, then the connection closes. | implementation choice, recorded |
+| 50 | Names refused at pairing | 08b | Skeletons of `bearingkind-bus`, `bus`, `system`, `macos` and `owner`. | implementation choice, recorded |
+| 51 | Owner notification for a pairing request (§5.1 step 5) | 08b | None in the slice: the request appears in `dev.requests` and as an audit record `pairing-request`; the Owner UI plan adds the notification. | implementation choice, recorded |
+| 52 | Owner confirmation errors | 08b | A wrong code gives `not-permitted` and the pairing stays pending; an unknown, withdrawn, expired or decided pairing gives `not-paired`. | implementation choice, recorded |
+| 53 | Start of the 20–60 s decline delay | 08b | Measured from the decision; a decided pairing does not expire before the decline is delivered. | implementation choice, recorded |
+| 54 | Binding identity during the 30-day tombstone (unverified participants) | 08b | The key must be one of the removed participant's component keys, retired ones included. | implementation choice, recorded |
+| 55 | Primary disconnects while a never-delivered wake is held | 09 | The wake fails with `not-running` and its key is released. | amendment needed, with #19 in 09 Task 0 |
+| 56 | Contract change while a delivery awaits `ack` | 09 | The delivery finishes; only held and re-offer-pending wakes fail with `ContractChanged`. | implementation choice, recorded |
+| 57 | Keyless API wakes across a crash | 09 | They leave no stored row, so after a crash their trace node has no outcome. | implementation choice, recorded |
+| 58 | Format of a delivered default idempotency key | 09 | `default:` + b64url(sha256(canonical {causeId, listenerId, ordinal})), opaque to recipients. | implementation choice, recorded |
+| 59 | Proposal groups larger than the 8 MiB owner frame | 10b | The CLI refuses an encoded request over 8 MiB with `too-large` before sending. A chunked upload is left to #28's amendment. | amendment needed, with #28 |
+| 60 | Examples in the catalogue | 10a | Display strings are sanitized; examples are returned as registered, so they stay valid dry-run payloads. | amendment needed, with #27 |
+| 61 | TS SDK key and state file names | 11 | `<participantId>@<component>.key` / `.json`; `@` never occurs in identifiers (§5.3), so names cannot collide. | implementation choice, recorded |
+| 62 | TS SDK `connect` without pairing | 11 | An unpaired key without a pairing callback rejects with `not-paired` and sends no `pair`; a paired key with no pinned or tentative bus key rejects with `identity-mismatch`. | implementation choice, recorded |

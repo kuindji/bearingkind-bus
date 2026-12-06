@@ -27,13 +27,14 @@ Each row is one implementation unit and one session. A unit starts only when eve
 | 07a | [Router: actor and durable consent](m1-core-slice/07a-router-consent.md) | actor, snapshot, backend trait, register, automations and proposals, requests, grants, approval binding | 03, 04, 06 |
 | 07b | [Router: dispatch, invocation and authority](m1-core-slice/07b-router-dispatch.md) | authorization, trace context, publish, queues, scheduler, invocations, host calls, breaker, KV | 07a |
 | 07c | [Router: notifications and trace tokens](m1-core-slice/07c-router-notify.md) | trace tokens, owner interruptions, notify, inbox, action records and delivery, dry-run judging, router integration | 07b |
-| 08 | [Local API: transport, handshake, pairing](m1-core-slice/08-api.md) | `bkbus-api`, pairing, sessions, `bkbusd` | 07c |
-| 09 | [Wake delivery](m1-core-slice/09-wake.md) | wake path in `bkbus-core` and `bkbus-api` | 07c, 08 |
+| 08a | [Local API: transport](m1-core-slice/08a-api-transport.md) | `bkbus-api`: socket binding, peer admission, TLS, WebSocket, JSON-RPC | 07c |
+| 08b | [Local API: pairing, sessions and `bkbusd`](m1-core-slice/08b-pairing-sessions.md) | pairing state machine, session routing and limits, `bkbusd` | 08a |
+| 09 | [Wake delivery](m1-core-slice/09-wake.md) | wake path in `bkbus-core` and `bkbus-api` | 07c, 08b |
 | 10a | [Owner operations](m1-core-slice/10a-owner-ops.md) | `OwnerOps` in `bkbus-core` (catalogue, guide, check, dry run, propose, status, export, disable, pause, `dev_*`) | 07c |
-| 10b | [Owner socket, CLI and fixture daemon](m1-core-slice/10b-owner-cli.md) | `bkbus-owner`, `bkbus-cli`, `bkbusd-fixture`, release check | 08, 09, 10a |
-| 11 | [TypeScript client SDK and end-to-end fixtures](m1-core-slice/11-ts-sdk-e2e.md) | `sdk/typescript`, `conformance/e2e` | 08, 09, 10b |
+| 10b | [Owner socket, CLI and fixture daemon](m1-core-slice/10b-owner-cli.md) | `bkbus-owner`, `bkbus-cli`, `bkbusd-fixture`, release check | 08b, 09, 10a |
+| 11 | [TypeScript client SDK and end-to-end fixtures](m1-core-slice/11-ts-sdk-e2e.md) | `sdk/typescript`, `conformance/e2e` | 08b, 09, 10b |
 
-05a Task 1 (`bkbus-types`) is small and is done first among 03 and 05a, so 02–04 and 05a–06 can run in parallel after it. 10a can run in parallel with 08–09.
+05a Task 1 (`bkbus-types`) is small and is done first among 03 and 05a, so 02–04 and 05a–06 can run in parallel after it. 10a can run in parallel with 08a–09.
 
 **Spec gaps:** [m1-core-slice/spec-gaps.md](m1-core-slice/spec-gaps.md) lists every known gap, the section that hits it, the plan's provisional choice, and whether an amendment must be written at the start of that section.
 

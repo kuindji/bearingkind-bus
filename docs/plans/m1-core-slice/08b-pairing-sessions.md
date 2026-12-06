@@ -1,0 +1,477 @@
+# 08b. Local API: pairing, sessions and `bkbusd`
+
+**Goal:** an unpaired component pairs through one connection-bound state machine (commit, reveal, code, owner confirmation, commit point), and a paired component's requests are routed to the `Session` bound to its key, with the connection limits. `bkbusd` runs the node and the listener.
+
+**Crates:** `crates/bkbus-api` (pairing states of `conn.rs`, session routing), `crates/bkbus-core` (`pairing/`, `session.rs` additions, the pairing and shutdown methods of `node.rs`), `crates/bkbusd` (new), `conformance/vectors/pairing/`.
+
+**Spec:** §5.1 (pairing, lost confirmation, rate limits), §5.3 (binding, conflicts, refused names, retiring a key), §5.4 (30-day binding after `unregister`), §11.5 (masking), §13.3, §13.7 (unpaired connections, connection limits, pairing requests), Appendix B (B.1–B.4).
+
+**Prerequisites:** 08a is merged. Read `handoff.md`, `00-architecture.md` (in particular "Router, Node and Session", "Processes", "Feature policy", and the contracts "Pairing", "Authorization", "Identity and consent lifecycle", "Action delivery"), `08a-api-transport.md` (its Interfaces and Task 5) and this file. Note the unit's base commit with `git rev-parse HEAD`, for the review diff.
+
+**Layering:** `bkbus-core` owns everything the pairing decides: the state machine, its order and `pairingId` checks, the code, the owner queue, rate limits, decline memory, conflicts, the commit point, and sessions with their connection limits. The connection task (08a) forwards each pairing message to the core and acts on the reply. `bkbusd` composes `Node` and `ApiServer`.
+
+**Tech stack:** as 08a, plus data-encoding (base32), clap, iana-time-zone.
+
+**Features:** as 08a. Pairing confirmation in tests uses `Node::confirm_pairing`, compiled under `testing` (00). Nothing in this unit enables `dev-approval`.
+
+## Global constraints (from the spec, verbatim values)
+
+- Socket: `~/Library/Application Support/bearingkind-bus-api/api.sock`; if that path does not fit in `sun_path` (104 bytes including the NUL), `~/.bearingkind-bus/api/api.sock`; if neither fits, 00's short root `/tmp/bkbus-<uid>/api/api.sock` (not in the spec; spec-gap row). Socket mode `0600`, in a directory of its own that contains nothing else (§13.1). Linux (`$XDG_RUNTIME_DIR/bearingkind-bus-api/api.sock`) is M3 and only compiled here.
+- Data dir `~/Library/Application Support/bearingkind-bus`, mode `0700` (§13.5).
+- WebSocket path `/`. UTF-8 text frames only. No JSON-RPC batches. `hello` MUST be first. Ping every 30 s, close if no answer within 10 s. Message ≤ 8 MiB; larger closes the connection. Handshakes carrying an `Origin` header are rejected (§13.1).
+- TLS 1.3 only, mutual, self-signed P-256 certificates. Each side checks only the peer's SubjectPublicKeyInfo (§13.3).
+- Exporter: label `EXPORTER-bearingkind-bus-pairing`, empty context, 32 bytes. Code = first 4 bytes of `SHA-256(E ‖ nonceB ‖ nonceC ‖ busSPKI ‖ componentSPKI)` as a big-endian u32, mod 1 000 000, 6 digits with leading zeros (§13.3).
+- Nonces are 32 bytes in standard padded base64. Commitment = `SHA-256(nonceC)`. Hashes are over raw bytes (§5.1, Appendix B "Encodings").
+- Unpaired connection: only `hello`, `pair`, `pairCommit`, `pairReveal`, `pairChallenge`, `pairConfirm`, each ≤ 16 KiB, in that order. Anything out of order closes the connection; anything else fails with `not-paired`. One active `pair` per connection. Expiry 5 minutes. `paired { approved: true }` only after both confirmations arrive on the same live connection. A pairing request lives as long as its connection (§5.1).
+- A decline, a binding conflict, a refused name and a discarded join all look the same to the component: `paired { approved: false }` after a random delay of 20–60 s. A binding conflict is shown to the owner as a conflict (§5.3). A declined key is not re-offered for 30 days (§5.1). After `unregister` the binding stays 30 days: only the same binding identity may pair under the ID (§5.4).
+- Limits (§13.7): pending TLS handshakes on Unix sockets 32, closed if not completed within 2 s. Unpaired connections 8 (the 2 reserved for Owner UI windows do not apply to the Unix socket). An unpaired connection that has not sent `pairReveal` within 10 s of its TLS handshake is closed. Concurrent connections per participant 16. Connection attempts per participant 60/min (token bucket). Pairing requests 5/hour per process and 20/hour in total (rolling windows).
+- Error objects (B.4): `error.code` = the integer; `error.data.code` = the string code. Parse error -32700, invalid request -32600, method not found -32601, invalid params -32602. A JSON-profile violation is `invalid-payload` inside participant data and invalid params in protocol fields (Appendix B).
+
+
+## Review focus
+
+1. **The commit point.** Disconnect, expiry, owner decision and `pairConfirm` all pass through the actor in order. A close observed before the commit withdraws; after it the binding stands. The commit re-checks the participant ID (case-insensitive), the 30-day tombstone and the key, and `paired: true` is sent only after the session is open. Tests in Tasks 7 and 8.
+2. **Uniform declines.** Owner decline, binding conflict, refused name, discarded join and recently declined key give the same replies, the same notification and the same delay window. Only the binding conflict is recorded for the owner. Tests in Tasks 7 and 8.
+3. **Peer admission happens before TLS.** A foreign or unreadable peer credential never reaches the TLS or WebSocket upgrade, in the real accept loop. Test in Task 5.
+4. **Error mapping.** A masked denial is exactly `BusError::masked()` on the wire (code, message and data). A JSON-profile failure is rejected at decoding, before authorization, distinct from a schema failure. Tests in 08a Task 4 and Task 9.
+5. **Session identity.** The participant comes from the authenticated key. A paired primary that registers another participant's manifest gets `identity-mismatch`. Test in Task 9.
+6. **`ack` is connection-bound.** `ack` goes to the `Session` of the connection it arrived on, which tries 09's wake deliveries, then 07c's action deliveries; an unknown or late ID returns `{}`. Test in Task 9.
+
+
+---
+
+### Task 6: Pairing cryptography and the shared transcript vector
+
+**Files:**
+- Create: `crates/bkbus-core/src/pairing/mod.rs` (declares `pub mod crypto;` only, for now), `crates/bkbus-core/src/pairing/crypto.rs`
+- Create: `conformance/vectors/pairing/gen.py`, `conformance/vectors/pairing/transcript.json`
+- Test: `crates/bkbus-core/tests/pairing_crypto.rs`
+
+The crypto lives in core because the state machine (Task 7) checks the commitment and computes the code; `TestClient` and 11's SDK compute the component side from the same vector.
+
+**Interfaces (produces):**
+- `pub fn pairing_code(e: &[u8; 32], nonce_b: &[u8; 32], nonce_c: &[u8; 32], bus_spki: &[u8], comp_spki: &[u8]) -> String`
+- `pub fn commitment(nonce_c: &[u8; 32]) -> [u8; 32]`
+- `pub fn decode_nonce(b64: &str) -> Result<[u8; 32], BusError>` (standard padded base64, exactly 32 bytes; otherwise an error, which the state machine turns into a close)
+- **Vector format** (normative for 08 and 11): `{ "version": 1, "cases": [ { "name", "busScalarHex", "busSpkiHex", "componentScalarHex", "componentSpkiHex", "exporterHex", "nonceB", "nonceC", "commitment", "code", "messages": [ { "dir": "c2b" | "b2c", "json": <JSON-RPC object> } ] } ] }`. Nonces and the commitment are standard padded base64. `messages` is the component-side wire transcript of one Unix-socket pairing with fixed IDs: `hello` and its result, `pair` and `{pairingId}`, `pairCommit` and `{nonceB}`, `pairReveal` and `{challengeRequired: false}`, `pairConfirm` and `{}`, then `paired {approved: true}`. Case names: `basic` (scalars `0x11…11` and `0x22…22`), `leading-zeros` (a case whose code is below 100000, found by `gen.py` by varying `nonceB[0]`).
+- `gen.py` writes `transcript.json`; with `--check` it exits 1 if the file differs from what it would write. It uses only the Python standard library (`hashlib`, `base64`, `json`). It takes the two SPKIs as hex constants and computes commitment and code independently of the Rust code. The SPKI constants are printed once by the Rust test `print_vector_spkis` (`#[ignore]`) from the fixed scalars with `p256`, and pasted into `gen.py`.
+
+- [ ] **Step 1: Write failing tests**
+
+```rust
+#[test] fn transcript_vector() { // §13.3, §5.1 step 3; shared with 11
+    for c in load("conformance/vectors/pairing/transcript.json")["cases"].as_array().unwrap() {
+        let (nb, nc) = (decode_nonce(s(c, "nonceB")).unwrap(), decode_nonce(s(c, "nonceC")).unwrap());
+        assert_eq!(b64::std_encode(&commitment(&nc)), s(c, "commitment"), "{}", s(c, "name"));
+        assert_eq!(pairing_code(&hex32(c, "exporterHex"), &nb, &nc, &hex(c, "busSpkiHex"), &hex(c, "componentSpkiHex")), s(c, "code"));
+        assert_eq!(spki_of_scalar(&hex(c, "busScalarHex")), hex(c, "busSpkiHex"));          // real P-256 keys
+        assert_eq!(spki_of_scalar(&hex(c, "componentScalarHex")), hex(c, "componentSpkiHex"));
+        assert_eq!(msg(c, "pairCommit")["params"]["commitment"], c["commitment"]); } }
+#[test] fn leading_zeros_case_present() {
+    assert!(cases().iter().any(|c| s(c, "code").starts_with('0') && s(c, "code").len() == 6)); }
+#[test] fn nonce_must_be_32_bytes() {
+    assert!(decode_nonce(&b64::std_encode(&[0; 31])).is_err());
+    assert!(decode_nonce(&b64::url_encode(&[0xfb; 32])).is_err()); }                       // base64url is not accepted
+```
+
+- [ ] **Step 2: Run** `python3 -I conformance/vectors/pairing/gen.py` (writes `transcript.json`), then `cargo test -p bkbus-core --test pairing_crypto`. Expected: FAIL (functions missing).
+- [ ] **Step 3: Implement** `crypto.rs` with `bkbus_json::sha256` and `bkbus_json::b64`. Compare codes elsewhere with `subtle::ConstantTimeEq`.
+- [ ] **Step 4: Run.** Expected: PASS.
+- [ ] **Step 5: Commit** `08b: pairing code, commitment and the shared transcript vector`.
+
+### Task 7: Pairing state machine in the core (00 contract "Pairing")
+
+**Files:**
+- Create: `crates/bkbus-core/src/pairing/machine.rs`
+- Modify: `crates/bkbus-core/src/pairing/mod.rs`, `crates/bkbus-core/src/node.rs` (pairing methods), and the actor's dispatch arm for `Command::Pairing(pairing::PairingCmd)`, through the hook 07a declares for 08
+- Test: `crates/bkbus-core/tests/pairing.rs` (feature `testing`)
+
+**Interfaces (produces; 00 lists the `Node` methods):**
+
+```rust
+pub struct PairingRequest { pub participant_id: String, pub name: String, pub component: String, pub component_name: String, pub launch: Option<Launch> }  // the `pair` params
+pub struct PairingConn { pub conn: ConnInfo, pub exporter: [u8; 32] }            // conn_id, component key and peer pid come from ConnInfo
+pub enum PairingFault { Close, Error(BusError) }                                 // Close: no reply; Error: reply, then close
+pub enum PairingEvent { Approved(Session), Declined, Expired }
+pub struct PairingHandle { /* pairing_id, conn_id, actor sender, events: mpsc::Receiver<PairingEvent> */ }
+impl PairingHandle {
+    pub fn id(&self) -> &str;
+    pub async fn commit(&self, p: PairCommitParams) -> Result<PairCommitResult, PairingFault>;   // nonceB from OsRng
+    pub async fn reveal(&self, p: PairRevealParams) -> Result<PairRevealResult, PairingFault>;   // {challengeRequired: false}
+    pub async fn challenge(&self, p: PairChallengeParams) -> Result<(), PairingFault>;           // always Close in the slice
+    pub async fn confirm(&self, p: PairConfirmParams) -> Result<(), PairingFault>;               // pairConfirm
+    pub async fn event(&mut self) -> PairingEvent;                                               // cancel-safe
+    pub async fn close(self);                                     // the connection closed; Drop sends the same command
+}
+pub struct PendingPairing { pub pairing_id: String, pub participant_id: String, pub name: String, pub component: String,
+    pub component_name: String, pub code: String, pub launch: Option<Launch>, pub verified: bool /* false in the slice */ }
+pub struct PairingConflict { pub at_ms: i64, pub participant_id: String, pub component: String, pub key_hash: Hash, pub reason: ConflictReason }
+pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewhere }
+// Node (00): pairing_begin(req, PairingConn) -> Result<PairingHandle, BusError>;
+//   #[cfg(any(feature = "testing", feature = "dev-approval"))] pending_pairings, confirm_pairing, pairing_conflicts
+```
+
+**The state machine.** The registry is actor state (`pairing::Pairings`), keyed by pairing ID and by `ConnId`. Each pairing moves through `AwaitCommit → AwaitReveal → Revealed { owner: Option<bool>, component_confirmed: bool } → Committed | Declined { deliver_at } | Withdrawn | Expired`. Every command names the `ConnId` (from the handle) and the `pairingId` (from the message); a pairing ID that is not the active one of that connection, a second `pair` on the connection, or any message out of order is `Close`. Commands are handled one at a time in the actor, so the following never race:
+
+- **`pair`** (`pairing_begin`): first charge the rolling windows `pairing/pid/<pid or "unknown">` (5/hour) and `pairing/all` (20/hour) through 04's `window_add`, in wall-clock ms (gap #18); over either → `rate-limited` with `retryAfterMs` from `window_oldest`. Then check identifiers (`check_identifier(ParticipantId, …)`, `component` is `primary` or a `LocalName`, `check_display("name", …, 64)`), and `launch` from a non-primary component; failures → `invalid-manifest`. Expiry is `now + 5 min` on the node's clock.
+- **`pairCommit`**: store the commitment (32 bytes after base64 decoding, else `Close`); answer a fresh `nonceB`.
+- **`pairReveal`**: `commitment(nonceC)` must equal the stored commitment, else `Close` and nothing is recorded. Compute the code from the connection's exporter, both nonces and both SPKIs. Then classify, in this order; the first match **auto-declines** and the pairing never enters the owner queue:
+  1. the key was declined by the owner within 30 days (`pairing_declined_since`) → discard;
+  2. `component != "primary"` (a join needs a token, M2) → discard;
+  3. the name's skeleton matches a reserved name (`bearingkind-bus`, `bus`, `system`, `macos`, `owner`; `name_skeleton` from 03) → refused name;
+  4. the binding check below fails → **binding conflict**: append audit record `pairing-conflict` (participant ID, component, key hash, reason, pairing ID), which `pairing_conflicts` returns.
+  Otherwise the pairing becomes `Revealed` and appears in `pending_pairings`; append audit record `pairing-request`. The reply is `{challengeRequired: false}` in every case.
+- **Binding check** (used at reveal and again at commit): let `p` be the participant whose `lower(id)` equals `lower(participant_id)`. No `p` → free. `p` active (not removed) → conflict `BoundToOtherKeys` (its key set never contains this key, or the connection would be paired). `p` removed less than 30 days ago (§5.4) → free only if this key is one of `p`'s component keys, retired ones included; else conflict `TombstoneOtherKeys`. `p` removed 30 days ago or more → free (the commit deletes the old row). The key active for any component → conflict `KeyBoundElsewhere`.
+- **`confirm_pairing(id, code, approve)`** (owner): the pairing must be `Revealed` with no owner decision yet, else `not-paired` ("no such pending pairing"). The code must match (constant time), else `not-permitted` and nothing changes. `approve = false` → record the owner's decline by key hash (`record_pairing_decline`) and decline. `approve = true` → if the component has confirmed, run the commit; else wait.
+- **`pairConfirm`** (component): allowed in `Revealed` and in an auto-declined state, where it is answered `{}` and changes nothing, so it looks the same. In `Revealed`, mark `component_confirmed`; if the owner approved, run the commit. Answer `{}`.
+- **The commit point.** One `store.write` transaction: run the binding check again; if it fails, write only the `pairing-conflict` audit record and decline. Otherwise insert the participant (or clear `removed_at_ms` for a tombstoned ID with the same key; or delete an expired tombstone and insert anew), insert the `primary` component row with the key, store `launch` as an unapproved launch target, and append audit record `pairing-approved`. After the transaction commits, in the same actor turn, open the session with `session::open_in_actor` (the function behind `Node::open_session`, with Task 9's limits once they exist) and send `PairingEvent::Approved(session)`. If the handle's receiver is gone, close that session at once; the binding stands. Nothing is sent for a rolled-back transaction (00 contract "Actor work boundary").
+- **Decline delivery.** Every decline, whatever its cause, sets `deliver_at = decided_at + uniform(20 s, 60 s)` (`OsRng`) and sends `PairingEvent::Declined` on the first `Tick` at or after `deliver_at`. A declined pairing no longer expires.
+- **Close** (`PairingHandle::close` or drop): before the commit → `Withdrawn`, removed from the owner queue at once; later `confirm_pairing` → `not-paired`. After the commit → the record is dropped, the session opened for that connection is closed if the connection task never took it, and the binding stands.
+- **Expiry:** on a `Tick` past `expires_at`, a pairing not committed and not declined → `Expired`, removed from the queue, `PairingEvent::Expired` sent (the connection task closes). No key is recorded.
+
+- [ ] **Step 1: Write failing tests** (on a `TestNode`; `conn(n, key, pid)` builds a `PairingConn` with a fixed exporter; `reveal_ok(...)` drives `pair`, `pairCommit`, `pairReveal` and returns the handle and the code computed with `crypto`; `advance(&tn, d)` advances the test clock and waits for one `Tick`)
+
+```rust
+#[tokio::test] async fn enqueued_only_after_reveal() { // §5.1 step 5
+    let h = node.pairing_begin(req("com.example.app"), conn(1, &ka, 10)).await.unwrap();
+    h.commit(commit_params(&h, &nc)).await.unwrap(); assert!(node.pending_pairings().await.is_empty());
+    h.reveal(reveal_params(&h, &nc)).await.unwrap(); assert_eq!(node.pending_pairings().await.len(), 1); }
+#[tokio::test] async fn commitment_mismatch_closes_and_never_enqueues() {
+    /* commit to nonce A, reveal nonce B */ assert!(matches!(r, Err(PairingFault::Close)));
+    assert!(node.pending_pairings().await.is_empty()); assert!(audit_kinds(&tn).is_empty()); }
+#[tokio::test] async fn wrong_pairing_id_and_order_close() {
+    /* commit naming another connection's pairingId → Close; reveal before commit → Close;
+       a second pairing_begin on the same ConnId → Err; challenge → Close */ }
+#[tokio::test] async fn owner_wrong_code_refused_and_state_kept() {
+    assert_eq!(node.confirm_pairing(&id, "000000", true).await.unwrap_err().code, ErrorCode::NotPermitted);
+    assert_eq!(node.pending_pairings().await.len(), 1); }
+#[tokio::test] async fn happy_path_commits_and_opens_session() {
+    let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await;
+    node.confirm_pairing(h.id(), &code, true).await.unwrap(); h.confirm(confirm_params(&h)).await.unwrap();
+    let PairingEvent::Approved(s) = h.event().await else { panic!() };
+    assert_eq!(s.participant(), "com.example.app"); assert!(node.is_paired(&spki(&ka))); }
+#[tokio::test] async fn competing_pairings_first_commit_wins() { // §5.3 uniqueness, re-checked at commit
+    let (mut a, ca) = reveal_ok(&node, "com.example.app", &ka).await;
+    let (mut b, cb) = reveal_ok(&node, "COM.example.App", &kb).await;             // case-insensitive duplicate
+    assert_eq!(node.pending_pairings().await.len(), 2);                             // both unbound at reveal
+    node.confirm_pairing(a.id(), &ca, true).await.unwrap(); node.confirm_pairing(b.id(), &cb, true).await.unwrap();
+    a.confirm(confirm_params(&a)).await.unwrap(); b.confirm(confirm_params(&b)).await.unwrap();
+    assert!(matches!(a.event().await, PairingEvent::Approved(_)));
+    advance(&tn, 60.s()).await; assert!(matches!(b.event().await, PairingEvent::Declined));
+    assert!(!node.is_paired(&spki(&kb)));
+    assert_eq!(node.pairing_conflicts().await[0].reason, ConflictReason::BoundToOtherKeys); }
+#[tokio::test] async fn disconnect_before_commit_withdraws() { // §5.1 "lives as long as its connection"
+    let (h, code) = reveal_ok(&node, "com.example.app", &ka).await; let id = h.id().to_owned();
+    node.confirm_pairing(&id, &code, true).await.unwrap();                          // owner approved, component not yet
+    h.close().await;
+    assert!(node.pending_pairings().await.is_empty());
+    assert_eq!(node.confirm_pairing(&id, &code, true).await.unwrap_err().code, ErrorCode::NotPaired);
+    assert!(!node.is_paired(&spki(&ka))); }
+#[tokio::test] async fn disconnect_after_commit_binding_stands() {
+    let (h, code) = reveal_ok(&node, "com.example.app", &ka).await;
+    node.confirm_pairing(h.id(), &code, true).await.unwrap(); h.confirm(confirm_params(&h)).await.unwrap();
+    h.close().await;                                                               // Approved never read
+    assert!(node.is_paired(&spki(&ka))); assert_eq!(open_sessions_of(&tn, "com.example.app"), 0); }
+#[tokio::test] async fn close_racing_confirm_is_all_or_nothing() {
+    for i in 0..50 { let (h, code) = reveal_ok(&node, &format!("com.example.a{i}"), &key(i)).await;
+        node.confirm_pairing(h.id(), &code, true).await.unwrap();
+        let p = confirm_params(&h); let (r, ()) = tokio::join!(h.confirm(p), send_conn_closed(&tn, h.conn_id()));  // the command close() sends
+        let bound = node.is_paired(&spki(&key(i)));
+        assert_eq!(bound, component_row_exists(&tn, &key(i)));
+        if r.is_err() { assert!(!bound); } } }                                     // a Close never leaves a half-applied binding
+#[tokio::test] async fn expiry_after_5_minutes() { // §5.1
+    let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await;
+    node.confirm_pairing(h.id(), &code, true).await.unwrap();                      // component never confirms
+    advance(&tn, 5.min()).await; assert!(matches!(h.event().await, PairingEvent::Expired));
+    assert!(node.confirm_pairing(h.id(), &code, true).await.is_err()); assert!(!node.is_paired(&spki(&ka))); }
+#[tokio::test] async fn declines_are_uniform() { // §5.3: decline, conflict, refused name, discarded join, recent decline
+    for case in [OwnerDecline, BindingConflict, RefusedName("System"), NonPrimary("cli"), RecentlyDeclinedKey] {
+        let run = drive_case(&tn, case).await;                 // all replies, then decided_at
+        assert_eq!(run.replies, uniform_replies());            // pairingId, nonceB shape, {challengeRequired:false}, confirm {}
+        advance(&tn, 19_999.ms()).await; assert!(run.handle.try_event().is_none());
+        advance(&tn, 40_001.ms()).await; assert!(matches!(run.handle.try_event(), Some(PairingEvent::Declined)));
+        assert_eq!(run.was_in_owner_queue, case == OwnerDecline); }
+    assert_eq!(node.pairing_conflicts().await.len(), 1); }                         // only the binding conflict
+#[tokio::test] async fn owner_decline_remembered_30_days() { // §5.1
+    /* decline key K; at +30 d - 1 ms a new pairing with K is discarded (never queued);
+       at +30 d + 1 ms it is queued again */ }
+#[tokio::test] async fn binding_tombstone_30_days() { // §5.4
+    /* pair com.example.app with KA, register, Session::unregister; within 30 days: KB → conflict TombstoneOtherKeys,
+       KA → queued and commits (removed_at cleared); after 30 days: KB → queued and commits */ }
+#[tokio::test] async fn pairing_rate_limits() { // §13.7: 5/hour per process, 20/hour total; other limits have headroom
+    for i in 0..5 { begin(&node, pid 1, key(i)).await.unwrap(); }
+    let e = begin(&node, pid 1, key(5)).await.unwrap_err(); assert_eq!(e.code, ErrorCode::RateLimited);
+    assert!(e.data.unwrap()["retryAfterMs"].as_u64().unwrap() > 0);
+    for p in 2..17 { begin(&node, pid p, key(100 + p)).await.unwrap(); }          // total now 20
+    assert_eq!(begin(&node, pid 99, key(999)).await.unwrap_err().code, ErrorCode::RateLimited);
+    advance(&tn, 61.min()).await; begin(&node, pid 99, key(999)).await.unwrap(); } // rolling window
+#[tokio::test] async fn pair_param_errors() { // §5.3, §10.1
+    /* bad participant ID → invalid-manifest; launch with component "cli" → invalid-manifest; name of 65 chars → invalid-manifest */ }
+```
+
+The rate-limit test closes each pairing before the next (`close()`), so the 8-connection cap (an API limit) and the queue do not interfere.
+
+- [ ] **Step 2: Run** `cargo test -p bkbus-core --features testing --test pairing`. Expected: FAIL.
+- [ ] **Step 3: Implement** `machine.rs`, the `PairingCmd` variants (`Begin`, `Commit`, `Reveal`, `Challenge`, `ComponentConfirm`, `OwnerConfirm`, `ConnClosed`, `Pending`, `Conflicts`), their handling on `Tick` (decline delivery, expiry), and the `Node` methods. The handle's `Drop` sends `ConnClosed` with `try_send` on the actor channel, falling back to a spawned send.
+- [ ] **Step 4: Run.** Expected: PASS.
+- [ ] **Step 5: Commit** `08b: pairing state machine with a single commit point`.
+
+### Task 8: Pairing over the wire
+
+**Files:**
+- Modify: `crates/bkbus-api/src/conn.rs` (unpaired states), `crates/bkbus-api/src/testing.rs` (`pair_until_code`, `pair_confirm`)
+- Create: `crates/bkbus-api/tests/common/mod.rs` (`client_paired(&tn, id) -> TestClient`, which runs the real pairing and confirms with `Node::confirm_pairing`)
+- Test: `crates/bkbus-api/tests/pairing.rs`
+
+**Interfaces:**
+- Consumes: Task 7's `PairingHandle`, `Node::pairing_begin`, `Node::confirm_pairing`, `Node::pending_pairings`; Task 6's `crypto`.
+- Produces: `TestClient::pair_until_code(&mut self, req: Value) -> (String /* pairingId */, String /* code */)` (sends `pair`, `pairCommit`, `pairReveal`, computes the code from its own exporter), `TestClient::pair_confirm(&mut self)`.
+
+The connection task in `Unpaired`:
+- Each text frame must be ≤ 16 KiB, else close.
+- `pair` with no handle: `node.pairing_begin(params.into(), PairingConn { conn, exporter })`. `Ok(h)` → reply `{pairingId}`. `Err(e)` → reply the error, close.
+- `pairCommit`, `pairReveal`, `pairChallenge`, `pairConfirm`: forward to the handle. `Ok` → reply; `Err(Close)` → close without a reply; `Err(Error(e))` → reply, close. A pairing method before `pair` closes.
+- Any other method → `not-paired` error, then close.
+- The reveal timer (`reveal_timeout`, armed at TLS completion) closes the connection unless `pairReveal` succeeded.
+- `PairingEvent::Approved(session)` → send `paired {pairingId, approved: true}`, release the unpaired permit, switch to `Paired(session)`. `Declined` → send `paired {pairingId, approved: false}`, close (1000). `Expired` → close (1000).
+- On exit, call `handle.close()` before releasing the unpaired permit.
+
+- [ ] **Step 1: Write failing tests**
+
+```rust
+#[tokio::test] async fn happy_path_then_session() { // §5.1
+    let mut c = client_unpaired().await; c.hello().await;
+    let (id, code) = c.pair_until_code(pair_req("com.example.app", "primary")).await;
+    assert_eq!(node.pending_pairings().await[0].code, code);                       // both sides computed the same code
+    node.confirm_pairing(&id, &code, true).await.unwrap();
+    assert_eq!(c.call("pairConfirm", json!({"pairingId": id})).await.unwrap(), json!({}));
+    assert_eq!(c.next_notification(1.s()).await.unwrap(), ("paired".into(), json!({"pairingId": id, "approved": true})));
+    assert!(c.call("grants", json!({})).await.is_ok());                            // same connection is a session
+    let mut c2 = TestClient::connect(&sock, &c.key_pkcs8, Some(c.bus_spki.clone())).await.unwrap();
+    assert_eq!(c2.hello().await["paired"], true); }
+#[tokio::test] async fn confirm_before_owner_waits_then_approves() { /* pairConfirm first, then the owner; paired arrives */ }
+#[tokio::test] async fn wrong_reveal_closes_and_never_enqueues() { /* commit to A, reveal B */ assert!(c.is_closed().await);
+    assert!(node.pending_pairings().await.is_empty()); }
+#[tokio::test] async fn out_of_order_and_wrong_id_close() {
+    /* pairCommit before pair; pairChallenge after reveal; pairCommit naming a made-up pairingId: each closes */ }
+#[tokio::test] async fn unpaired_non_pairing_method_not_paired() {
+    let mut c = client_unpaired().await; c.hello().await;
+    assert_eq!(c.call("publish", json!({"topic":"a.b/c","schemaVersion":1,"payload":{}})).await.unwrap_err()["code"], -32002);
+    assert!(c.is_closed().await); }
+#[tokio::test] async fn unpaired_message_over_16_kib_closes() { /* pair with a 17 KiB componentName */ }
+#[tokio::test] async fn reveal_timeout() { /* reveal_timeout 200 ms; hello + pair, then silence: closed; pending empty */ }
+#[tokio::test] async fn disconnect_withdraws_request() {
+    let (id, code) = c.pair_until_code(req).await; drop(c); settle().await;
+    assert!(node.pending_pairings().await.is_empty());
+    assert!(node.confirm_pairing(&id, &code, true).await.is_err()); }
+#[tokio::test] async fn lost_confirmation_binding_stands() { // §5.1 "Lost confirmation"
+    let (id, code) = c.pair_until_code(req).await; node.confirm_pairing(&id, &code, true).await.unwrap();
+    c.send_call_no_wait("pairConfirm", json!({"pairingId": id})).await; c.close_now().await;   // never reads paired
+    let mut again = TestClient::connect(&sock, &key, Some(bus_spki)).await.unwrap();          // tentative pin
+    assert_eq!(again.hello().await["paired"], true); }
+#[tokio::test] async fn decline_and_conflict_transcripts_identical() { // §5.3
+    let a = transcript_of(owner_declines).await;                  // frames: replies, notification, close code
+    let b = transcript_of(binding_conflict_with_existing_key).await;
+    assert_eq!(normalize(a), normalize(b));                       // pairingId and nonceB replaced by placeholders
+    assert_eq!(a.last_notification, json!({"pairingId": "<id>", "approved": false}));
+    assert_eq!(node.pairing_conflicts().await.len(), 1); }
+#[tokio::test] async fn declined_key_not_reoffered() { /* owner declines; same key pairs again: never in pending; paired false after the delay */ }
+#[tokio::test] async fn expiry_closes_connection() { /* advance the test clock 5 min: closed, no key recorded */ }
+#[tokio::test] async fn session_slot_released_after_pairing() { /* 8 unpaired, one of them pairs: a 9th unpaired is admitted */ }
+#[tokio::test] async fn wire_code_matches_vector_transcript_shape() {
+    /* the frames TestClient sent, matched by method, equal transcript.json's "messages" after replacing ids, nonces and commitment */ }
+```
+
+Decline timing in wire tests uses the node's test clock: advance 60 s, then read the notification.
+
+- [ ] **Step 2: Run** `cargo test -p bkbus-api --features testing --test pairing --test server`. Expected: FAIL (the `server` test whose `#[ignore]` this task removes also runs).
+- [ ] **Step 3: Implement** the unpaired states and the `TestClient` pairing helpers.
+- [ ] **Step 4: Run.** Expected: PASS.
+- [ ] **Step 5: Commit** `08b: Unix-socket pairing over the wire`.
+
+### Task 9: Paired sessions: identity, limits, method routing, notifications
+
+**Files:**
+- Create: `crates/bkbus-api/src/methods.rs`
+- Modify: `crates/bkbus-api/src/conn.rs`, `crates/bkbus-core/src/session.rs` (connection limits in `open_session`)
+- Test: `crates/bkbus-api/tests/session.rs`, `crates/bkbus-core/tests/session_limits.rs`
+
+**Interfaces:**
+- Consumes: `Session` and its methods (00; 07a–c), `ServerNotification { Wake(WakeDeliveryParams), Cancel { id }, GrantsChanged(GrantsResult), Action(ActionDeliveryParams), Close { reason } }`, `KvOp`, `ConnInfo` (00). From 07a's `TestNode`: `participant`, `approve_all`, `clock`. From 07c (feature `testing`): `TestNode::activate_action(notification_id, action_id)`.
+- Produces:
+  - `Node::open_session(key_spki, conn) -> Result<Session, BusError>` with limits. The participant is resolved from the active component key; an unknown or retired key → `not-paired`. Then 60 connection attempts per minute per participant (token bucket holding 60, refilling evenly, on the node's `Clock::now`; every `open_session` call counts) → `rate-limited` with `retryAfterMs`; then 16 concurrent sessions per participant → `rate-limited` without `retryAfterMs` (gap row "17th connection"). The pairing commit (Task 7) opens its session through the same function inside the actor.
+  - `pub async fn route(session: &Session, method: &str, params: Value) -> Result<Value, RpcError>`. Params deserialize into the 03 structs; a serde error is `InvalidParams`. The table:
+    - `register`, `unregister`, `setEnabled`, `serve` (`wakeEntries` and `notificationActions`), `publish`, `wake`, `notify`, `ack`, `kv.get`, `kv.set`, `kv.delete`, `kv.list`, `kv.compareAndSet`, `grants` → the `Session` method of the same name. `ack` goes only to `Session::ack`, which tries 09's wake deliveries and then 07c's action deliveries and returns `{}` for an unknown or late ID (B.2).
+    - A `BusError` from `Session::kv` with `data.invalidParams == true` (an undecodable `kv.list` cursor, 07b) is mapped to -32602.
+    - `hello` again → `InvalidRequest`.
+    - `collect`, `pipe` → `policy-forbids` (00 slice simplifications).
+    - `issueJoinToken`, `launchChallenge` and the pairing methods → `not-permitted`, message "not available in this build" (gap #25).
+    - anything else → `MethodNotFound`.
+  - Notification forwarding: `notification_frame(&ServerNotification) -> Option<String>` maps `Wake` → `wake`, `Cancel` → `cancel`, `GrantsChanged` → `grantsChanged`, `Action` → `action`; `Close` closes the WebSocket with 1008 and the reason, then calls `Session::close`.
+
+- [ ] **Step 1: Write failing tests**
+
+```rust
+// crates/bkbus-core/tests/session_limits.rs
+#[tokio::test] async fn unknown_key_not_paired() { assert_eq!(node.open_session(spki(&kx), ci(1)).await.unwrap_err().code, ErrorCode::NotPaired); }
+#[tokio::test] async fn seventeenth_session_refused() { // §13.7; 17 attempts < 60/min
+    let ss: Vec<_> = futures::future::join_all((0..16).map(|i| node.open_session(key.clone(), ci(i)))).await;
+    assert!(ss.iter().all(|s| s.is_ok()));
+    let e = node.open_session(key.clone(), ci(16)).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::RateLimited); assert!(e.data.is_none()); }
+#[tokio::test] async fn sixty_one_attempts_per_minute_refused() { // §13.7; each session closed before the next (< 16)
+    for i in 0..60 { node.open_session(key.clone(), ci(i)).await.unwrap().close().await; }
+    let e = node.open_session(key.clone(), ci(60)).await.unwrap_err(); assert_eq!(e.code, ErrorCode::RateLimited);
+    assert!(e.data.unwrap()["retryAfterMs"].as_u64().unwrap() <= 1_000);
+    tn.clock().advance(1.s()); node.open_session(key.clone(), ci(61)).await.unwrap(); }
+// crates/bkbus-api/tests/session.rs (clients paired over the wire with tests/common::client_paired)
+#[tokio::test] async fn register_with_other_participant_id_is_identity_mismatch() { // §5.3, 00 "Identity"
+    let mut c = client_paired(&tn, "com.example.other").await;
+    let e = c.call("register", register_params("conformance/fixtures/participants/tasktray")).await.unwrap_err();
+    assert_eq!(e["code"], -32003);
+    assert!(tn.node.snapshot().participant("com.bearingkind.tasktray").is_none()); }
+#[tokio::test] async fn masked_errors_identical_on_the_wire() { // §11.5
+    let topic = registered_publisher(&tn, "tasktray").await;       // first topic of the C.1 fixture; c holds no grant on it
+    let mut c = client_paired(&tn, "com.example.other").await;
+    let a = c.call("publish", json!({"topic": topic, "schemaVersion": 9, "payload": {}})).await.unwrap_err();          // step 7/8
+    let b = c.call("publish", json!({"topic": "com.bearingkind.tasktray/nope", "schemaVersion": 1, "payload": {}})).await.unwrap_err();  // step 4
+    assert_eq!(a, b); assert_eq!(a, masked_error_object()); }   // code, message and data, from BusError::masked()
+#[tokio::test] async fn profile_failure_rejected_before_authorization() { // Appendix B, 00 "Authorization"
+    let mut c = client_paired(&tn, "com.example.other").await;
+    let e = c.call_raw(r#"{"jsonrpc":"2.0","id":5,"method":"publish","params":{"topic":"com.x.y/none","schemaVersion":1,"payload":{"a":1,"a":2}}}"#).await;
+    assert_eq!(e["error"]["code"], -32020);                         // not masked: decided before step 0
+    assert!(e["error"]["message"].as_str().unwrap().contains("JSON profile")); }
+#[tokio::test] async fn schema_failure_is_step_9() {
+    /* the publisher publishes {"title": 5} on its own topic: -32020 whose message is the validator's, not "JSON profile" */ }
+#[tokio::test] async fn grants_roundtrip() { assert!(client_paired(&tn, "com.example.a").await.call("grants", json!({})).await.unwrap()["grants"].is_array()); }
+#[tokio::test] async fn collect_refused_in_slice() {
+    assert_eq!(c.call("collect", json!({"topic":"a.b/c","schemaVersion":1,"payload":{},"strategy":"all"})).await.unwrap_err()["code"], -32011); }
+#[tokio::test] async fn unknown_method() { assert_eq!(c.call("nope", json!({})).await.unwrap_err()["code"], -32601); }
+#[tokio::test] async fn bad_params() { assert_eq!(c.call("publish", json!({"topic": 5})).await.unwrap_err()["code"], -32602); }
+#[tokio::test] async fn late_ack_is_empty_object() { // B.2
+    assert_eq!(c.call("ack", json!({"id":"01UNKNOWN","outcome":"ok"})).await.unwrap(), json!({})); }
+#[tokio::test] async fn action_goes_to_serving_connection_and_ack_is_connection_bound() { // B.2, B.3, 00 "Action delivery"
+    let (mut a, mut b) = two_connections_of(&tn, notifier_manifest()).await;     // same key; notify grant via approve_all
+    a.call("serve", json!({"notificationActions": true})).await.unwrap();
+    let nid = a.call("notify", notification_with_action("ok")).await.unwrap()["notificationId"].clone();
+    tn.activate_action(nid.as_str().unwrap(), "ok").await.unwrap();
+    let (m, p) = a.next_notification(1.s()).await.unwrap(); assert_eq!(m, "action");
+    assert!(b.next_notification(200.ms()).await.is_none());                       // b does not serve actions
+    assert_eq!(b.call("ack", json!({"id": p["actionDeliveryId"], "outcome": "ok"})).await.unwrap(), json!({}));   // ignored
+    tn.clock().advance(5_100.ms()); settle_tick().await;
+    let (m2, p2) = a.next_notification(1.s()).await.unwrap();                    // re-offered: b's ack did not count
+    assert_eq!(m2, "action"); assert_ne!(p2["actionDeliveryId"], p["actionDeliveryId"]);
+    assert_eq!(a.call("ack", json!({"id": p2["actionDeliveryId"], "outcome": "ok"})).await.unwrap(), json!({}));
+    tn.clock().advance(10.s()); settle_tick().await; assert!(a.next_notification(200.ms()).await.is_none()); }
+#[test] fn notification_frames() { // B.3
+    /* each ServerNotification variant, built directly (WakeDeliveryParams with all B.3 fields, ActionDeliveryParams,
+       Cancel, GrantsChanged), maps to the method name and params of B.3; Close maps to None.
+       stub: the real wake over the wire is 09's acceptance */ }
+#[tokio::test] async fn grants_changed_is_forwarded() { /* register a manifest with a request; tn.approve_all: client receives grantsChanged */ }
+#[tokio::test] async fn retired_key_closes_connection() { /* Session::unregister from another connection of the key: this one closes with 1008 */ }
+#[tokio::test] async fn seventeenth_connection_closed_after_hello_error() { // §13.7 over the wire
+    let _cs = connect_n_paired(&key, 16).await; let mut c = connect_paired(&key).await;
+    assert_eq!(c.call("hello", json!({"versions":[1]})).await.unwrap_err()["code"], -32030); assert!(c.is_closed().await); }
+```
+
+- [ ] **Step 2: Run** `cargo test -p bkbus-core --features testing --test session_limits && cargo test -p bkbus-api --features testing --test session`. Expected: FAIL.
+- [ ] **Step 3: Implement** the limits in `session.rs`, `route`, and notification forwarding. On a `hello` whose `open_session` fails, reply the error and close.
+- [ ] **Step 4: Run.** Expected: PASS.
+- [ ] **Step 5: Commit** `08b: session identity, connection limits, method routing, notifications`.
+
+### Task 10: `Node::shutdown` and `bkbusd`
+
+**Files:**
+- Create: `crates/bkbusd/Cargo.toml`, `crates/bkbusd/src/main.rs`
+- Modify: `crates/bkbus-core/src/node.rs` (`Node::shutdown`), `crates/bkbus-core/src/lib.rs` (`pub const DEV_APPROVAL: bool = cfg!(feature = "dev-approval");` if 07a has not added it)
+- Test: `crates/bkbus-core/tests/shutdown.rs`, `crates/bkbusd/tests/daemon.rs`
+
+**Interfaces:**
+- Consumes: `Node::start`, `ApiServer::start`, `bind_unix`, `api_socket_path`, `data_dir`; 07b's shutdown hook (undelivered counts per listener to the trace log, §8.2).
+- Produces:
+  - `Node::shutdown(&self) -> Result<()>`: an actor command that stops accepting new commands (later ones fail with an internal "shutting down" error), withdraws every pairing, closes every session, calls 07b's hook, and calls `backend.forget` for every grantee in `stats()`. The handler marks the place where 09 adds `Wakes::shutdown` (`// hook: 09 Wakes::shutdown`). No correctness depends on `shutdown` running (00 "Wake keys").
+  - `bkbusd [--home <dir>] [--data-dir <dir>] [--api-socket <path>] [--worker-exe <path>] [--time-zone <IANA>]` (00 "Processes"; 10b adds `--owner-socket`). Defaults: `$HOME`, `data_dir(home)`, `api_socket_path(home)`, the `bkbus-worker` next to the `bkbusd` executable, the system zone from `iana-time-zone`.
+  - In `main.rs`: `const _: () = assert!(!bkbus_core::DEV_APPROVAL, "dev-approval in a production daemon");`. 10b extends it with `bkbus_owner::DEV_APPROVAL` (00). `bkbusd` depends on no crate with `testing` or `dev-approval` enabled, and its dev-dependencies enable only `bkbus-api/testing` (which does not enable any `bkbus-core` feature).
+
+- [ ] **Step 1: Write failing tests**
+
+```rust
+// crates/bkbus-core/tests/shutdown.rs
+#[tokio::test] async fn shutdown_records_undelivered_and_refuses_work() { // §8.2
+    /* FakeBackend holds the first invocation; publish 3 more events to the listener; node.shutdown():
+       trace log has the listener's undelivered count 3; a later session call fails; a pairing handle gets Expired */ }
+// crates/bkbusd/tests/daemon.rs
+#[test] fn daemon_creates_dirs_and_socket_then_stops_on_sigterm() {
+    let home = tempfile::Builder::new().prefix("bk").tempdir_in("/tmp").unwrap();   // short: no sun_path fallback
+    let mut d = Command::new(env!("CARGO_BIN_EXE_bkbusd")).arg("--home").arg(home.path())
+        .arg("--worker-exe").arg(worker_exe()).spawn().unwrap();                  // worker_exe(): bkbus-worker next to bkbusd
+    let sock = home.path().join("Library/Application Support/bearingkind-bus-api/api.sock");
+    wait_for(|| sock.exists(), 5.s());
+    assert_eq!(mode(&sock) & 0o777, 0o600);
+    assert_eq!(mode(&home.path().join("Library/Application Support/bearingkind-bus")) & 0o777, 0o700);
+    kill(d.id(), SIGTERM); assert!(d.wait().unwrap().success()); assert!(!sock.exists()); }
+#[test] fn second_daemon_refuses_live_socket() {
+    /* start one daemon; a second with the same --home exits non-zero with "already running"; the first still answers hello */ }
+#[tokio::test] async fn pairing_against_running_daemon_stays_pending() {
+    /* TestClient: hello paired false; pair_until_code succeeds; the production daemon has no way to confirm it,
+       so after pairConfirm no paired notification arrives within 1 s. 10b runs the full check on bkbusd-fixture. */ }
+```
+
+- [ ] **Step 2: Run** `cargo build -p bkbus-worker && cargo test -p bkbus-core --features testing --test shutdown && cargo test -p bkbusd`. Expected: FAIL.
+- [ ] **Step 3: Implement** `Node::shutdown`, then `main` with `clap`: create the data dir with `0700`, start the node, start `ApiServer` (its `bind_unix` returns `AddrInUse` for a live endpoint → exit 1 with "already running"), wait for SIGTERM or SIGINT (`tokio::signal::unix`), call `ApiServer::shutdown`, then `Node::shutdown`, then remove the socket. Exit 0.
+- [ ] **Step 4: Run.** Expected: PASS. Also check the compile-time assertion: `cargo build -p bkbusd --features bkbus-core/dev-approval` must fail with "dev-approval in a production daemon".
+- [ ] **Step 5: Commit** `08b: Node::shutdown and the bkbusd daemon`.
+
+---
+
+
+## Section acceptance
+
+Runs only code that exists at the end of 08b. Nothing here enables `dev-approval`.
+
+```bash
+cargo build -p bkbus-worker
+cargo test -p bkbus-core --features testing --test pairing_crypto --test pairing --test session_limits --test shutdown
+cargo test -p bkbus-api --features testing
+cargo test -p bkbusd
+cargo clippy -p bkbus-api -p bkbusd --all-targets --features bkbus-api/testing -- -D warnings
+! cargo build -p bkbusd --features bkbus-core/dev-approval 2>/dev/null   # the production daemon refuses the feature
+python3 -I conformance/vectors/pairing/gen.py --check                   # transcript.json matches the generator
+```
+
+The pairing round trip with owner confirmation is covered by `bkbus-api`'s `tests/pairing.rs` (`happy_path_then_session`, using `Node::confirm_pairing` under `testing`). The same check against a running daemon needs an owner confirmation path, which only `bkbusd-fixture` has: 10b runs it.
+
+## Sol review
+
+```bash
+ART=$(mktemp -d "${TMPDIR:-/tmp}/sol-08b.XXXXXX")
+git diff <base>..HEAD > "$ART/diff"
+cat > "$ART/prompt.md" <<EOF
+Review the diff in $ART/diff, which implements docs/plans/m1-core-slice/08b-pairing-sessions.md (read it, and the "Pairing",
+"Authorization" and "Identity and consent lifecycle" contracts in 00-architecture.md) against docs/spec.md §5.1,
+§5.3, §5.4, §11.5, §13.1, §13.3, §13.7 and Appendix B. Work read-only. Look for: pairing messages accepted out of
+order or for another connection's pairingId; races between disconnect, expiry, owner decision and pairConfirm
+around the commit point; anything that lets a component tell a binding conflict, refused name, discarded join or
+recent decline from an owner decline (replies, notification, timing, close code); peer credentials checked after
+TLS or not at all; stale-socket handling that could unlink a live endpoint; TLS pinning or exporter mistakes;
+error objects that leak more than BusError::masked(); JSON-profile failures that reach authorization; sessions
+whose participant could come from params; connection-limit bypasses; dev-approval reachable from bkbusd.
+Report numbered findings with severity, file:line, the problem and the fix.
+EOF
+codex exec -m gpt-6.2-sol -s read-only -C "$PWD" -o "$ART/report.md" - < "$ART/prompt.md" > "$ART/log" 2>&1
+```
+
+Run it in the background. Verify each finding. Record it as fixed or declined, with a reason, in `docs/plans/m1-core-slice/reviews/08b-sol.md`, then commit `08b: address Sol review`.
+
+
+## Handoff
+
+Update `handoff.md` in the unit's last commit:
+- the commit range;
+- `bkbus-api` feature `testing`: `TestClient` (`connect`, `hello`, `pair_until_code`, `pair_confirm`, `call`, `next_notification`, `send_raw`, `is_closed`, `close_code`) and `tests/common::client_paired`, for 09, 10b and 11;
+- `bkbus_api::peer::{Admission, bind_unix, CredSource, OsCreds}` and `testing::FixedCreds` are the peer admission path 10b reuses for the owner socket (10b adds the executable lookup for `PeerInfo.exe`);
+- `conformance/vectors/pairing/transcript.json` and its format, for 11;
+- 09 adds `Wakes::shutdown` at the marked hook in `Node::shutdown`, and runs the real wake over the wire (08 tests only the `wake` frame mapping);
+- 10b adds `--owner-socket`, extends the `DEV_APPROVAL` assertion with `bkbus_owner`, and runs pairing confirmation against `bkbusd-fixture`;
+- any change made to 00's signatures in this unit.
+
