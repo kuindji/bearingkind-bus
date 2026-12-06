@@ -12,6 +12,7 @@
 
 - One actor owns all mutable node state. Every command runs to completion, with its store writes in one `store.write` transaction. The actor never awaits the pool or the preparation pool (00, "Actor work boundary").
 - A handler returns `TurnResult<T>` (00 "Command outcomes"). `Ok` and `Refusal::Keep` commit; `Refusal::Discard` rolls back. A handler names each refusal's kind with `.keep()?` or `.discard()?`; there is no `From<BusError> for Refusal`, so a bare `?` on a `BusError` does not compile.
+- Every hook that can write returns `TurnResult` (00 "Router parts and hooks", round 3 #1). The router calls each hook with `?` and drains `wake_finals` with `?`, so the first `Refusal` from any part ends the handler; a storage failure between two writes of one hook rolls the whole turn back. 07a's own writing helpers (`reevaluate_waiting`, `write_revision`, `write_allocation`, `revoke`, `install_topics`, `install_entries`) return `TurnResult<()>` too.
 - Effects that leave the node (snapshot publication, notifications to sessions, worker retirement, cache eviction, invocation spawns, owner notices) are queued during the transaction and run only after it commits. A rolled-back transaction produces none.
 - Every part that keeps in-memory state stages it per turn (00 "Router parts and hooks", Staging). 07a's own in-memory state (`StateCow`, `Sessions`) follows the same rule.
 - Owner approvals are bound to the hashes the client was shown (00, "Approval binding"). A grant is never written for a row whose recomputed `ShownHashes` differ.
@@ -20,12 +21,13 @@
 
 ## Review focus
 
-1. **Stale approvals.** A target change between `dev_requests` and `dev_decide` (entry `doc`, field schema, policy, grantee version, wake share) writes nothing for that row; in an automation group, nothing for any member. Tests in Tasks 5 and 7.
+1. **Stale approvals.** A target change between `dev_requests` and `dev_decide` (entry `doc`, field schema, policy, grantee version, wake share, row state, a removed target) writes nothing for that row; in an automation group, nothing for any member. The deciding turn compares first, so such a row is `stale`, never `not-permitted`. Tests in Tasks 5 and 7.
 2. **Actor boundary and refusals.** Byte charge before decoding (proposal files reach the actor still base64-encoded), preparation outside the actor, recheck in the commit turn, effects only after commit. `Keep` refusals commit their bookkeeping; `Discard` refusals leave nothing. Tests in Tasks 1, 4 and 7.
 3. **Contract immutability.** Same topic version with another contract hash, or an entry change other than narrowing without a new version, is `schema-version-conflict` (−32025); suspended grants stay suspended across versions; a `wake` request whose listed versions no longer share the schema hash is `Incompatible`, never approvable. Tests in Tasks 4 and 5.
 4. **Identity and names.** Mismatched `manifest.id` (its byte charge kept), the approved name kept until a rename is confirmed. Tests in Tasks 4 and 5.
-5. **Wake shares.** The shown `wakeShares` are the whole allocation the commit writes; shares never rise; coupled `wake` rows are approved together. Tests in Tasks 3, 5 and 7.
+5. **Wake shares.** The shown `wakeShares` are the whole allocation the commit writes, over the decision's projected grant set (grants the decision removes excluded); shares never rise; coupled `wake` rows are approved together. Tests in Tasks 3, 5, 6 and 7.
 6. **Group activation.** Per member version: a member activates when all its rows are approved; a decline declines one member; any stale row writes nothing for any member; supersession removes only the named member. Act authority of the old version ends in the activation transaction. Tests in Task 7.
+7. **Fallible hooks and hook order.** Every writing hook returns `TurnResult`; a `Refusal` from a hook or from the `wake_finals` drain rolls the whole turn back. `on_contract_change` runs before the grant suspensions it causes. Tests in Tasks 1 and 4.
 
 ## Module layout (07a's files, 00 "Module and table ownership")
 
@@ -96,6 +98,9 @@ impl FakeBackend {
     pub fn script_dry_run(&self, steps: Vec<FakeStep>);   // the steps every dry_run plays against its recorder
     pub fn on_compile(&self, f: impl Fn(&CompileRequest) -> Result<CompiledModule, CompileError> + Send + Sync + 'static);
     pub fn set_engine_build(&self, build: Result<String, CompileError>);   // what engine_build() returns next (default Ok("fake-1"))
+    pub fn hold_compiles(&self);                 // from now on compile() waits (async) until release_compiles()
+    pub async fn compile_waiting(&self);         // resolves once a compile() is waiting on the hold
+    pub fn release_compiles(&self);              // lets every waiting and later compile() run
     pub fn requests(&self) -> Vec<InvocationRequest>;
     pub fn replies(&self, invocation_id: &str) -> Vec<Result<HostReply, BusErrorWire>>;
     pub fn calls(&self) -> Vec<FakeCall>;        // Compile, Cached, Evict, Retire, Forget, DryRun, in order
@@ -134,7 +139,10 @@ pub(crate) struct RouterCtx<'a> {          // what every part receives; built pe
 impl RouterCtx<'_> {
     pub fn on_wake_final(&mut self, wake_id: &str, f: &WakeFinal);  // queued; Router drains it into RouterPart::on_wake_final
     pub fn grants_changed(&mut self, grantee: &Grantee);              // queues one grantsChanged per grantee per turn
+    pub fn poison(&mut self, e: StoreError);                          // a write inside an infallible helper failed (00 "Command outcomes"):
+                                                                      // the turn ends as Discard(overloaded "storage unavailable") whatever the handler returned
 }
+// test: poisoned_turn_rolls_back (a RecordingPart hook calls ctx.poison and returns Ok: the turn rolls back and the reply is overloaded)
 pub(crate) enum Effect {
     PublishSnapshot,
     Send { conn: ConnId, n: ServerNotification },
@@ -149,39 +157,45 @@ pub(crate) enum Effect {
 }
 pub(crate) struct Effects { /* Vec<Effect>; cleared on rollback, run in order after commit */ }
 
-/// Lifecycle hooks. Every method has a no-op default. Router calls the parts in the one order of 00:
-/// 07b Dispatch, 08b Pairings, 09 Wakes, 07c Actions (then RecordingPart, in tests). on_ack tries Wakes, then Actions,
-/// and stops at the first `true`; on_serve and on_action_admit stop at the first Err.
+/// Lifecycle hooks. Every method has a no-op default (`Ok(())`, `Ok(false)`, `Ok(Ok(()))`). Router calls the parts in the
+/// one order of 00: 07b Dispatch, 08b Pairings, 09 Wakes, 07c Actions (then RecordingPart, in tests). on_ack tries Wakes,
+/// then Actions, and stops at the first `Ok(true)`; on_action_admit stops at the first inner `Err`.
 /// After each command every part gets finish_turn(committed).
+///
+/// Fallible hooks (00, round 3 #1): every hook that can write returns TurnResult. The router calls each one with `?`, and
+/// drains ctx.wake_finals into every part's on_wake_final with `?` after each part call, so the first Refusal from any hook
+/// (Keep or Discard, as the part chose; a StoreError becomes Discard(Overloaded) through From<StoreError>) ends the handler.
+/// on_action_admit's inner Err is a business refusal that commits; a Refusal from it aborts the turn.
 ///
 /// Staging (00): a part that keeps in-memory state (07b queues, slots and invocation records; 08b pairings; 09 held and
 /// in-flight wakes and timers; 07c action offers and attempts) changes it only through a per-turn stage. finish_turn(true)
 /// applies the stage, finish_turn(false) drops it. Nothing a part does in a rolled-back turn is visible afterwards.
 pub(crate) trait RouterPart: Send {
     // Serve, three steps in one turn (00): (1) on_serve on each part, validation only, no delivery; the first Err is the
-    // reply (Refusal::Discard). (2) 07a stages the connection's new entries and notificationActions flag in ctx.sessions.
-    // (3) on_served on each part: 09 delivers held wakes, 07c offers waiting actions, both reading the new flags.
-    fn on_serve(&mut self, ctx: &mut RouterCtx, conn: ConnId, participant: &str, p: &ServeParams) -> Result<(), BusError> { Ok(()) }
-    fn on_served(&mut self, ctx: &mut RouterCtx, conn: ConnId) {}
-    fn on_ack(&mut self, ctx: &mut RouterCtx, conn: ConnId, p: &AckParams) -> bool { false }
-    fn on_conn_closed(&mut self, ctx: &mut RouterCtx, conn: ConnId) {}
-    fn on_tick(&mut self, ctx: &mut RouterCtx) {}
-    fn on_paused(&mut self, ctx: &mut RouterCtx) {}                                   // §5.4, §11.6
-    fn on_grantee_blocked(&mut self, ctx: &mut RouterCtx, g: &Grantee) {}             // the grantee's own state only: disabled, suspended, removed, deleted; never for one grant
-    fn on_target_inactive(&mut self, ctx: &mut RouterCtx, participant: &str) {}
-    fn on_grants_changed(&mut self, ctx: &mut RouterCtx, ch: &GrantChange) {}         // the only hook for one grant's revocation, expiry, suspension, deletion or carry-over
-    fn on_key_retired(&mut self, ctx: &mut RouterCtx, participant: &str, key_spki: &[u8]) {}  // unregister or test-only removal; 07c discards the key's action records and pending actions
-    fn on_topic_version(&mut self, ctx: &mut RouterCtx, topic: &str, active: Option<u32>) {}  // new active version or removal
-    fn on_contract_change(&mut self, ctx: &mut RouterCtx, participant: &str, entry: &str) {}
-    fn on_automation_activated(&mut self, ctx: &mut RouterCtx, id: &str, old: Option<Hash>, new: Hash) {}
-    fn on_resume_listener(&mut self, ctx: &mut RouterCtx, g: &Grantee, listener_id: &str) {}
-    fn on_action_admit(&mut self, ctx: &mut RouterCtx, execution_id: &str, version: &Hash) -> Result<(), AdmitRefusal> { Ok(()) } // 07b's admission of an action invocation; only 07c answers (persists Running)
-    fn on_wake_started(&mut self, ctx: &mut RouterCtx, w: &WakeStarted) {}           // 07b, after a hosted wake is accepted; 07c records the per-wake intent
-    fn on_wake_final(&mut self, ctx: &mut RouterCtx, wake_id: &str, f: &WakeFinal) {}
-    fn on_action_ended(&mut self, ctx: &mut RouterCtx, execution_id: &str, end: &EndClass, code: Option<&str>) {}  // 07b, when an action invocation ends; 07c may close the execution
-    fn reconcile_at_start(&mut self, ctx: &mut RouterCtx) {}
-    fn shutdown(&mut self, ctx: &mut RouterCtx) {}
-    fn finish_turn(&mut self, committed: bool) {}   // apply (true) or drop (false) the turn's stage
+    // reply (a validation failure is returned with .discard()). (2) 07a stages the connection's new entries and
+    // notificationActions flag in ctx.sessions. (3) on_served on each part: 09 delivers held wakes, 07c offers waiting
+    // actions, both reading the new flags.
+    fn on_serve(&mut self, ctx: &mut RouterCtx, conn: ConnId, participant: &str, p: &ServeParams) -> TurnResult<()> { Ok(()) }
+    fn on_served(&mut self, ctx: &mut RouterCtx, conn: ConnId) -> TurnResult<()> { Ok(()) }
+    fn on_ack(&mut self, ctx: &mut RouterCtx, conn: ConnId, p: &AckParams) -> TurnResult<bool> { Ok(false) }
+    fn on_conn_closed(&mut self, ctx: &mut RouterCtx, conn: ConnId) -> TurnResult<()> { Ok(()) }
+    fn on_tick(&mut self, ctx: &mut RouterCtx) -> TurnResult<()> { Ok(()) }
+    fn on_paused(&mut self, ctx: &mut RouterCtx) -> TurnResult<()> { Ok(()) }                    // §5.4, §11.6
+    fn on_grantee_blocked(&mut self, ctx: &mut RouterCtx, g: &Grantee) -> TurnResult<()> { Ok(()) }  // the grantee's own state only: disabled, suspended, removed, deleted; never for one grant
+    fn on_target_inactive(&mut self, ctx: &mut RouterCtx, participant: &str) -> TurnResult<()> { Ok(()) }
+    fn on_grants_changed(&mut self, ctx: &mut RouterCtx, ch: &GrantChange) -> TurnResult<()> { Ok(()) }  // the only hook for one grant's revocation, expiry, suspension, deletion or carry-over
+    fn on_key_retired(&mut self, ctx: &mut RouterCtx, participant: &str, key_spki: &[u8]) -> TurnResult<()> { Ok(()) }  // unregister or test-only removal; 07c discards the key's action records and pending actions
+    fn on_topic_version(&mut self, ctx: &mut RouterCtx, topic: &str, active: Option<u32>) -> TurnResult<()> { Ok(()) }  // new active version or removal
+    fn on_contract_change(&mut self, ctx: &mut RouterCtx, participant: &str, entry: &str) -> TurnResult<()> { Ok(()) }  // always before the grant hooks the same change causes (round 3 #10)
+    fn on_automation_activated(&mut self, ctx: &mut RouterCtx, id: &str, old: Option<Hash>, new: Hash) -> TurnResult<()> { Ok(()) }
+    fn on_resume_listener(&mut self, ctx: &mut RouterCtx, g: &Grantee, listener_id: &str) -> TurnResult<()> { Ok(()) }
+    fn on_action_admit(&mut self, ctx: &mut RouterCtx, execution_id: &str, version: &Hash) -> TurnResult<Result<(), AdmitRefusal>> { Ok(Ok(())) } // 07b's admission of an action invocation; only 07c answers (persists Running)
+    fn on_wake_started(&mut self, ctx: &mut RouterCtx, w: &WakeStarted) -> TurnResult<()> { Ok(()) }  // 07b, only for a new wake (!acc.repeated); 07c records the per-wake intent
+    fn on_wake_final(&mut self, ctx: &mut RouterCtx, wake_id: &str, f: &WakeFinal) -> TurnResult<()> { Ok(()) }
+    fn on_action_ended(&mut self, ctx: &mut RouterCtx, execution_id: &str, end: &EndClass, code: Option<&str>) -> TurnResult<()> { Ok(()) }  // 07b, when an action invocation ends; 07c may close the execution
+    fn reconcile_at_start(&mut self, ctx: &mut RouterCtx) -> TurnResult<()> { Ok(()) }
+    fn shutdown(&mut self, ctx: &mut RouterCtx) -> TurnResult<()> { Ok(()) }
+    fn finish_turn(&mut self, committed: bool) {}   // apply (true) or drop (false) the turn's stage; infallible, in memory only
 }
 pub(crate) struct GrantChange { pub grant: GrantView, pub kind: GrantChangeKind /* Revoked | Expired | Suspended(reason) | Deleted | Carried */ }
 
@@ -197,11 +211,12 @@ pub enum KeySpec { Explicit(String), Default { cause_id: String, listener_id: St
 pub struct WakeAccepted { pub wake_id: String, pub repeated: bool, pub delivered_now: bool, pub trace_warning: Option<TraceWarning> }
 pub struct WakeStarted<'a> { pub invocation_id: &'a str, pub execution: Option<(&'a str, u32)>, pub req: &'a WakeRequest, pub acc: &'a WakeAccepted }
 pub enum WakeFinal { Acked, AckedError(String), AckTimeout, HoldExpired, ContractChanged, Revoked, ConnectionLost, LostInRestart, NotRunning }
-pub enum EndClass { Ok, Error, Trap, Timeout, Expired, RefusedDownstream, NotAdmitted, StartFailed, LoadFailed, Crashed }  // 07b classifies; 04's OutcomeKind is what gets stored
-pub(crate) trait WakePort: RouterPart { fn accept(&mut self, ctx: &mut RouterCtx, req: WakeRequest) -> Result<WakeAccepted, BusError>; }
+pub enum EndClass { Ok, Error, Trap, Timeout, Expired, RefusedDownstream, NotAdmitted, StartFailed, LoadFailed, Crashed, Collateral }  // 07b classifies (00's EndClass table); 04's OutcomeKind is what gets stored
+pub(crate) trait WakePort: RouterPart { fn accept(&mut self, ctx: &mut RouterCtx, req: WakeRequest) -> TurnResult<WakeAccepted>; }
 pub struct StubWakes;   // records each WakeRequest; returns scripted results in order, then a fresh WakeAccepted (delivered_now: false); feature "testing"
-impl StubWakes { pub fn script(&self, results: Vec<Result<WakeAccepted, BusError>>); pub fn requests(&self) -> Vec<WakeRequest>;
-                 pub fn finish(&self, wake_id: &str, f: WakeFinal); /* reports through ctx.on_wake_final in the next Tick */ }
+impl StubWakes { pub fn script(&self, results: Vec<Result<WakeAccepted, BusError>>); /* a scripted Err(e) is returned as Refusal::Keep(e), as 09's refusals are */
+                 pub fn requests(&self) -> Vec<WakeRequest>;
+                 pub fn finish(&self, wake_id: &str, f: WakeFinal); /* reports through ctx.on_wake_final in the next Tick; staged: a rolled-back Tick reports it again in the next one */ }
 ```
 
 **Extension points.** Later units add to 07a's files only at marked lines: `// ext(07b)`, `// ext(07c)`, `// ext(08b)`, `// ext(09)`. They are: the `RouterCtx` field above; one field per part in `Router`, held and called in the one part order (`dispatch: Dispatch` 07b, `pairing: Pairings` 08b, `wakes: Box<dyn WakePort>` (exists from 07a with `StubWakes`; 09 sets the real `Wakes` in `Node::start`), `actions: Actions` 07c); the `Command` match arms; `testing.rs` helpers (07b: `enqueue_action_work`; 07c: `activate_action` and its own test helpers; 09: `with_wakes`, `on_disk_with_wakes`); `limits.rs` (08b: the session and pairing fields); `session.rs` (08b: the limit checks inside `admit_in_actor`); and for 08b: the variant `Command::Pairing(pairing::PairingCmd)`, its pairing and conflict rows in `Node::dev_requests` (the one merge point; `OwnerOps::dev_requests` is a pass-through), and the `StoreReader` the `Node` keeps for `is_paired`. 07a defines **every** `Command` variant 00 implies (one per `Session` method, per `Node` router command, plus `Admit`, `HostCall`, `Ended`, `Tick`, `RegisterPrepared`, `ProposePrepared`, `DecidePrepared`, `Shutdown`, and the `testing`-only `Probe`). An arm whose handler belongs to a later unit calls a named stub in `router/mod.rs`'s `stubs` section, which the later unit deletes when it routes the arm to its own file:
@@ -227,12 +242,17 @@ pub fn request_key(grantee: &Grantee, r: &RequestKeyInput) -> String; // hex SHA
 // prepare.rs; re-exported as bkbus_core::decode_files (10a reuses it for check and test)
 pub fn decode_files(files: &BTreeMap<String, String /* standard base64 */>) -> Result<BTreeMap<String, Vec<u8>>, BusError>;
 // standard base64 only; a bad value → invalid-bundle whose message names the entry; keys come back unchanged and are never opened as paths
+pub(crate) fn check_grantee_code(modules: &[&CompiledModule]) -> Result<(), BusError>;
+// §9.2, round 3 #14: the sum of `code.len()` over a grantee's modules above MAX_GRANTEE_CODE_BYTES (bkbus-types) → invalid-bundle
+// with LoadError::CodeTooLarge(total)'s text. 07a calls it on every compile result it would bind (Task 7: preflight and activation);
+// 07b calls it before building a WorkerSpec from a module compiled after a restart. No other code cap.
 
 // consent.rs
 pub fn share_for(max_per_hour: u32, n: u32) -> u32;            // max(1, floor(max_per_hour / n)), §13.7
-pub(crate) fn wake_allocation(existing: &[GrantView] /* wake grants on the entry */, max_per_hour: u32, approving: &[Grantee])
-    -> BTreeMap<String /* grantee */, u32>;                     // Task 3: the whole allocation for the entry after a decision
-pub(crate) fn wake_request_compatible(s: &NodeSnapshot, grant: &GrantView, req: &Request) -> bool;  // Task 5: §10.1; 07b's step 8 exception uses the same function
+pub(crate) fn wake_allocation(existing: &[GrantView] /* wake grants on the entry */, removed: &BTreeSet<String /* grant IDs this decision deletes */>,
+    max_per_hour: u32, approving: &[Grantee]) -> BTreeMap<String /* grantee */, u32>;   // Task 3: the whole allocation for the entry over the decision's projected grant set
+pub(crate) fn wake_request_compatible(s: &NodeSnapshot, grant: &GrantView, current_request: &Request) -> bool;  // Task 5: §10.1; 07b's authorize calls it (step 8 exception)
+                                                               // with the waker's current request for the entry, resolved from s.requests_of(waker)
 pub(crate) enum Coverage { Covered, CoveredNewRevision /* entry narrowing */, Suspend(&'static str /* reason */) }
 pub(crate) fn contract_check(grant: &GrantView, current: &ContractRef) -> Coverage;  // 00 "Contracts and versions"
 
@@ -280,7 +300,8 @@ impl TestNode {
     pub fn clock(&self) -> &TestClock;                      // advance(d) moves both clocks; TestClock::jump_wall(±d) moves only the wall clock
     pub fn fake(&self) -> &FakeBackend;
     pub fn wakes_stub(&self) -> &StubWakes;
-    pub fn recording_part(&self) -> &RecordingPart;         // a RouterPart called last; records each hook call and what ctx.sessions showed; fail_serve(e) makes its on_serve return Err(e)
+    pub fn recording_part(&self) -> &RecordingPart;         // a RouterPart called last; records each hook call and what ctx.sessions showed; fail_serve(e) makes its
+                                                            // on_serve return Err(Refusal::Discard(e)); fail_after_write(hook) injects a store failure inside a hook
     pub fn fail_next_commit(&self);                         // the next commit returns Err after its writes (rollback tests); skips a Register or Propose Turn A,
                                                             // so a register or propose call fails in its Turn C and keeps its charge
     pub async fn participant(&self, manifest_json: &str) -> TestParticipant;  // seeds participant + primary component rows (stub for pairing: replaced by 08b, which pairs over the wire), opens the session, registers
@@ -291,7 +312,8 @@ impl TestNode {
     pub async fn proposal_origin(&self, proposal_id: &str) -> Value;                     // the stored origin hint (10a's peer tests)
     #[cfg(feature = "dev-approval")]
     pub async fn approve_all(&self, grantee: &Grantee);     // dev_requests, then dev_decide on every approvable row of the grantee with the shown hashes
-    pub async fn hosted_wake(&self, automation: &str, req: WakeRequest) -> Result<WakeAccepted, BusError>;  // wakes.accept in an actor turn
+    pub async fn hosted_wake(&self, automation: &str, req: WakeRequest) -> Result<WakeAccepted, BusError>;  // wakes.accept in an actor turn; a Keep
+                                                            // refusal commits, a Discard rolls back; either is returned as its BusError
     pub async fn restart(&mut self);                        // same store, new actor, without shutdown (crash)
     pub async fn restart_graceful(&mut self);               // stop_actor(true), then restart
     // ext(07b): enqueue_action_work(w: ActionWork), which runs Dispatch::enqueue_action in a testing command (07b's action tests before 07c's activation exists)
@@ -300,9 +322,17 @@ impl TestNode {
 }
 impl RecordingPart {
     pub fn calls(&self) -> Vec<String>;                     // each hook call in order, as "<hook>(<args>)", e.g. "on_grantee_blocked(owner/a1)"
-    pub fn wake_finals(&self) -> Vec<(String, WakeFinal)>;  // every on_wake_final it received, in order (restart turns included)
+    pub fn wake_finals(&self) -> Vec<(String, WakeFinal)>;  // every on_wake_final it received, in order (restart turns and rolled-back turns included)
     pub fn fail_serve(&self, e: BusError);
+    pub fn refuse_admit(&self, r: AdmitRefusal);             // one-shot: the next on_action_admit returns Ok(Err(r)) (a business refusal that commits)
+    pub fn fail_after_write(&self, hook: &'static str);     // one-shot: the next call of that hook (e.g. "on_paused", "on_wake_final") writes one entry to
+                                                            // the rolling window "recording" through ctx.tx (the first write), then returns
+                                                            // Err(Refusal::from(StoreError::Sqlite(rusqlite::Error::SqliteFailure(SQLITE_IOERR, ..))))
+                                                            // where its second write would be, i.e. Discard(Overloaded) through From<StoreError>;
+                                                            // tests read the "recording" window through TestNode::store()
 }
+// Every RecordingPart hook has 00's return type: TurnResult<()>, on_ack TurnResult<bool> (always Ok(false)), on_action_admit
+// TurnResult<Result<(), AdmitRefusal>> (always Ok(Ok(()))); without a failpoint it records the call and returns Ok.
 impl TestParticipant {
     pub fn session(&self) -> &Session;
     pub async fn open_session(&self) -> Session;            // another connection of the same component key
@@ -310,7 +340,7 @@ impl TestParticipant {
     pub fn key_pkcs8(&self) -> &[u8];                       // the seeded component key (08b and 11 reuse it)
 }
 ```
-`approve_all` exists only with `dev-approval`. A test target built with `testing` alone (07b, 07c, 08b, 09, 10a) uses `seed_grant`, which is enough: in one actor turn it writes the grant `dev_decide` would write for that request approved alone (`build_grant`, `wakeLimitPerHour` from `wake_allocation` with this grantee approving, revisions for the existing shares it lowers, audit `grant.approved`, `on_grants_changed(Carried)` if it replaces a suspended grant, `GrantsChanged` and `PublishSnapshot` after commit). The grantee need not have stored the request, and no approval binding is checked. The request's object need not have an active version: a grant on a topic or entry name with none (removed, or never registered) is written as given, for 07b's authorization matrix.
+`approve_all` exists only with `dev-approval`. A test target built with `testing` alone (07b, 07c, 08b, 09, 10a) uses `seed_grant`, which is enough: in one actor turn it writes the grant `dev_decide` would write for that request approved alone (`build_grant`, `wakeLimitPerHour` from `wake_allocation` with this grantee approving and an empty `removed`, revisions for the existing shares it lowers, audit `grant.approved`, `on_grants_changed(Carried)` if it replaces a suspended grant, `GrantsChanged` and `PublishSnapshot` after commit). The grantee need not have stored the request, and no approval binding is checked. The request's object need not have an active version: a grant on a topic or entry name with none (removed, or never registered) is written as given, for 07b's authorization matrix.
 
 ## Limits (exact slice defaults, `limits.rs`)
 
@@ -391,6 +421,8 @@ pub struct Limits {
   - `commit_failure_replies_overloaded` (`fail_next_commit`, then `pause()`: `Overloaded` "storage unavailable", not paused, `finish_turn(false)`; spec-gaps #64);
   - `pause_persists` (`pause()` → `snapshot().paused()`; after `restart` still paused; `recording_part` saw `on_paused` once; resuming is Task 5's `dev_resume_bus_clears_pause`);
   - `finish_turn_reports_commit_and_rollback` (`recording_part` sees `finish_turn(true)` after a committed command and `finish_turn(false)` after one run with `fail_next_commit`);
+  - `hook_store_failure_between_writes_rolls_back_turn` (round 3 #1; uses `RecordingPart`'s failpoint, not a store failpoint: `recording_part().fail_after_write("on_paused")`, then `pause()`: the reply is `Overloaded` "storage unavailable"; `snapshot().paused()` is false, also after `restart`; the `recording` window is empty, so the hook's first write rolled back with the handler's own; `finish_turn(false)`; no `PublishSnapshot` ran (the snapshot `Arc` is the same pointer); a second `pause()` succeeds and the window then holds 1);
+  - `wake_final_drain_refusal_rolls_back_tick` (round 3 #1: `hold_ticks()`; `wakes_stub().finish("w1", Acked)`; `recording_part().fail_after_write("on_wake_final")`; `tick()`: `recording_part` saw `on_wake_final(w1)` and then `finish_turn(false)`, and the `recording` window is empty; the next `tick()` reports `w1` again and commits: `wake_finals()` lists `w1` twice (rolled-back turn included), the window holds 1);
   - `serve_stops_at_first_part_error` (`recording_part().fail_serve(e)`: the reply is `e`, no part's `on_served` ran, and `Sessions` records no served entry or `notificationActions` flag);
   - `serve_stages_flags_before_on_served` (a seeded session serves `notificationActions: true`: `recording_part` saw `on_served` and, inside it, `ctx.sessions.serves_actions(conn) == true`; the same serve under `fail_next_commit` replies `Overloaded` and leaves `serves_actions(conn) == false` afterwards);
   - `effects_run_only_after_commit` (with a seeded session open, `probe(1, None)`: the session's `grantsChanged` arrives only after the reply; with `fail_next_commit` the same command produces neither, and the snapshot `Arc` is the same pointer as before);
@@ -405,12 +437,12 @@ pub struct Limits {
   - `grantee_to_id` (`owner/x` → `GranteeId::Automation("x")`, `com.a` → `Participant`);
   - `stub_arms_answer` (`Session::publish` on a seeded session → `not-permitted` "not in this build"; the test is deleted by 07b Task 3).
 - [ ] **Step 2:** `cargo test -p bkbus-core --features testing --test actor` → fails.
-- [ ] **Step 3:** implement. Actor loop: `select!` over the command channel (which also carries `Admit`, `HostCall` and `Ended` from `RouterHostCalls` and spawned tasks, and `*Prepared` from the preparation pool) and a 100 ms `Tick` interval. Each command: read `now`, `now_ms`, `wnow_ms` once; open `store.write`; build `RouterCtx`; run the handler, which returns `TurnResult<T>`; after each part call drain `wake_finals` into `RouterPart::on_wake_final` of every part. Then, by outcome:
+- [ ] **Step 3:** implement. Actor loop: `select!` over the command channel (which also carries `Admit`, `HostCall` and `Ended` from `RouterHostCalls` and spawned tasks, and `*Prepared` from the preparation pool) and a 100 ms `Tick` interval. Each command: read `now`, `now_ms`, `wnow_ms` once; open `store.write`; build `RouterCtx`; run the handler, which returns `TurnResult<T>`. The handler calls every hook with `?` (each returns `TurnResult`, Interfaces), and after each part call drains `wake_finals` into `RouterPart::on_wake_final` of every part, also with `?`; the first `Refusal` from a hook or from the drain is the handler's result. Then, by outcome:
   - `Ok(v)` or `Err(Refusal::Keep(e))`: the `store.write` closure returns `Ok`, the transaction commits; `Sessions` applies its stage; every part gets `finish_turn(true)`; `Effects` run in order; the reply is `Ok(v)` or `Err(e)`.
   - `Err(Refusal::Discard(e))`: the closure keeps `e` aside and returns `Err` (any `StoreError`), so the transaction rolls back; the reply is `e`.
   - a failed commit (`fail_next_commit`, or SQLite): the reply is `Overloaded` "storage unavailable".
   On both rollback paths `Effects` are dropped, the `StateCow` is reset to the pre-turn `Arc`, `Sessions` drops its stage, and every part gets `finish_turn(false)`, so nothing any part staged in the turn survives. A store `Conflict` that means a contract conflict is mapped to its `ErrorCode` by the handler before `?`; any other `StoreError` reaching `?` becomes `Discard(Overloaded)` through `From<StoreError>`.
-  - `serve` runs 00's three steps: `on_serve` on each part in order (the first `Err` is the reply, `.discard()`); `ctx.sessions.stage_serve(conn, entries, notification_actions)`; `on_served` on each part in order. `ack` runs the `on_ack` chain (an unclaimed ack returns `Ok(())` and does nothing, B.2); `close` stages the connection's removal and calls `on_conn_closed`. `Tick` runs grant expiry (added in Task 6: `grants_expired(now_ms)`, and `next_grant_expiry` to skip work) and window pruning (`window_prune` before `wnow - 60 min`), then `RouterPart::on_tick`. It does not expire notifications or action records: that is 07c's `on_tick` (`expire_notifications`). `load.rs` rebuilds the snapshot from the store at start and, in one start turn, calls `reconcile_at_start` on each part in the part order, draining `wake_finals` into every part's `on_wake_final` after each part's call, so the finals 09 reports at start reach 07c before 07c's own reconciliation runs.
+  - `serve` runs 00's three steps: `on_serve` on each part in order (the first `Err` is the reply; parts return validation failures with `.discard()`); `ctx.sessions.stage_serve(conn, entries, notification_actions)`; `on_served` on each part in order. `ack` runs the `on_ack` chain until the first `Ok(true)` (an unclaimed ack returns `Ok(())` and does nothing, B.2); `close` stages the connection's removal and calls `on_conn_closed`. `Tick` runs grant expiry (added in Task 6: `grants_expired(now_ms)`, and `next_grant_expiry` to skip work) and window pruning (`window_prune` before `wnow - 60 min`), then `RouterPart::on_tick`; a `Refusal` there rolls the Tick turn back, and the next Tick tries again. It does not expire notifications or action records: that is 07c's `on_tick` (`expire_notifications`). `load.rs` rebuilds the snapshot from the store at start and, in one start turn, calls `reconcile_at_start` on each part in the part order, draining `wake_finals` into every part's `on_wake_final` after each part's call, so the finals 09 reports at start reach 07c before 07c's own reconciliation runs. A `Refusal` in the start turn rolls it back and `Node::start` fails with that error.
 - [ ] **Step 4:** pass, clippy clean. **Step 5:** commit `07a: router actor skeleton, limits, clock, identity`.
 
 ### Task 2: requests, request keys, dispositions, Pending view
@@ -422,7 +454,7 @@ pub struct Limits {
 pub(crate) enum DerivedRequest { Subscription { listener_id: String, topic: String, view: String, fields: Option<Vec<String>> }, Explicit(Request) }
 pub(crate) enum RequestDisposition { Implicit, Pending, WaitingObject, Forbidden, Declined, AutoApproved /* never in v1 */ }
 pub(crate) fn derive_requests(s: &NodeSnapshot, grantee: &Grantee, subs: &[SubscriptionRow], explicit: &[Request], declined: &dyn Fn(&str) -> bool) -> Vec<(DerivedRequest, RequestDisposition)>;
-pub(crate) fn reevaluate_waiting(ctx: &mut RouterCtx, object: &str);   // every grantee's requests naming `object`, in the caller's transaction
+pub(crate) fn reevaluate_waiting(ctx: &mut RouterCtx, object: &str) -> TurnResult<()>;   // every grantee's requests naming `object`, in the caller's transaction
 pub(crate) fn pending_view(s: &NodeSnapshot, grantee: &Grantee) -> Vec<Pending>;   // what grants() and register return
 pub(crate) fn listener_statuses(s: &NodeSnapshot, grantee: &Grantee) -> Vec<ListenerStatus>;
 ```
@@ -454,17 +486,17 @@ Rules:
 pub(crate) fn build_grant(s: &NodeSnapshot, grantee: &Grantee, req: &DerivedRequest, wake_share: Option<u32> /* from wake_allocation */,
     approval_id: &str, approved_for_version: &str, now_ms: i64) -> Result<GrantRow, BusError>;
 pub(crate) fn contract_check(grant: &GrantView, current: &ContractRef) -> Coverage;
-pub(crate) fn write_revision(ctx: &mut RouterCtx, grant: &GrantView, current: &ContractRef, wake_share: Option<u32>, reason: &str);  // revision + 1, same originalApprovalId
+pub(crate) fn write_revision(ctx: &mut RouterCtx, grant: &GrantView, current: &ContractRef, wake_share: Option<u32>, reason: &str) -> TurnResult<()>;  // revision + 1, same originalApprovalId
 pub fn share_for(max_per_hour: u32, n: u32) -> u32;
-pub(crate) fn wake_allocation(existing: &[GrantView], max_per_hour: u32, approving: &[Grantee]) -> BTreeMap<String /* grantee */, u32>;
-pub(crate) fn write_allocation(ctx: &mut RouterCtx, participant: &str, entry: &str, alloc: &BTreeMap<String, u32>);  // a revision for each existing grant whose share it lowers
+pub(crate) fn wake_allocation(existing: &[GrantView], removed: &BTreeSet<String>, max_per_hour: u32, approving: &[Grantee]) -> BTreeMap<String /* grantee */, u32>;
+pub(crate) fn write_allocation(ctx: &mut RouterCtx, participant: &str, entry: &str, alloc: &BTreeMap<String, u32>) -> TurnResult<()>;  // a revision for each surviving grant whose share it lowers
 ```
-`wake_allocation` is the one share computation (00 "Approval binding"). Given the entry's existing `wake` grants (suspended ones included), its `maxPerHour` and the grantees approving a `wake` row on it in this decision, it returns the share of every grantee in the union:
-- `n` = the number of distinct grantees among the existing grants and the approving ones; `f = share_for(maxPerHour, n)`;
-- a grantee without a grant gets `f`;
-- a grantee with a grant gets `min(its current share, f)`: a share is never raised, by a decision, a narrowing or anything else (§13.7);
+`wake_allocation` is the one share computation (00 "Approval binding", "Wake shares are computed for the whole decision"). It works on the decision's **projected grant set** (round 3 #3): the entry's existing `wake` grants (suspended ones included) minus those whose IDs are in `removed` (the grants this decision deletes: an activating automation member's grants that no row of its new version uses, Task 7), plus the grantees approving a `wake` row on the entry in this decision. It returns the share of every grantee in that set, and no entry for a removed grant's grantee unless it is also approving:
+- `n` = the number of distinct grantees among the surviving grants and the approving ones; `f = share_for(maxPerHour, n)`;
+- a grantee without a surviving grant gets `f`;
+- a grantee with a surviving grant gets `min(its current share, f)`: a share is never raised, by a decision, a narrowing, a removal or anything else (§13.7);
 - owner-set limits: the slice has no method that sets one; when the Owner UI plan adds them, such a share is kept, capped at `maxPerHour`.
-Uses: the `wakeShares` a row shows and the recomputation at decision time (Task 5); the shares `build_grant` and `write_allocation` write (approval and `seed_grant`); a narrowing calls it with `approving = []` and the new `maxPerHour`, so it lowers a share only where the formula is lower. Revocation, suspension and expiry never call it.
+Uses: the `wakeShares` a row shows and the recomputation at decision time (Task 5, Task 7), both with the same `removed` set; the shares `build_grant` and `write_allocation` write (approval and `seed_grant`, which passes an empty `removed`); a narrowing calls it with `approving = []`, an empty `removed` and the new `maxPerHour`, so it lowers a share only where the formula is lower. Revocation, suspension and expiry never call it.
 `build_grant` fills every §11.2 field:
 - `schemaVersion`; `viewFields` (the effective field set, sorted); `fieldSchemaHashes` (`CompiledSchema::field_hashes` restricted to those fields); `payloadSchemaHash` (trigger); the topic or entry `contract_hash` it was approved against (00, gap #9);
 - `entryContract` and `wakeLimitPerHour` (wake: this grantee's value in the decision's `wake_allocation`; the same transaction writes the others' lowered shares with `write_allocation`);
@@ -475,7 +507,7 @@ Uses: the `wakeShares` a row shows and the recomputation at decision time (Task 
 `contract_check(grant, current)` (one function for participant installs and automation activation, 00 "Contracts and versions"):
 - a suspended grant → `Suspend(its existing reason)`: it stays suspended across versions and rollbacks until the owner reviews it (§6.5);
 - topics: the same contract hash → `Covered`; any other → `Suspend("schema-version")` (M1: any change suspends, §20);
-- entries: `EntryContract::change_from(grant's recorded contract)`: `Same` → `Covered`; `Narrowing` → `CoveredNewRevision` (the revision records the lowered `maxPerHour` or `activates: false`, and the share from `wake_allocation(existing, new maxPerHour, [])`); `Changed` → `Suspend("entry-contract")`.
+- entries: `EntryContract::change_from(grant's recorded contract)`: `Same` → `Covered`; `Narrowing` → `CoveredNewRevision` (the revision records the lowered `maxPerHour` or `activates: false`, and the share from `wake_allocation(existing, {}, new maxPerHour, [])`); `Changed` → `Suspend("entry-contract")`.
 
 - [ ] **Step 1: tests:**
   - `grant_record_fields_for_observe` (C.1 `task.created` view `summary`: `viewFields == ["attributes","revision","taskId","title"]`, `fieldSchemaHashes` has those 4 keys, the topic contract hash is recorded);
@@ -486,6 +518,7 @@ Uses: the `wakeShares` a row shows and the recomputation at decision time (Task 
   - `allocation_lowers_existing` (x holds 20; approving `[y]` → `{x: 10, y: 10}`);
   - `allocation_never_raises` (x holds 6 and is the only grant left after two revocations, max 20; approving `[z]` → `{x: 6, z: 10}`; approving `[]` → `{x: 6}`);
   - `allocation_narrowing_lowers_only_where_lower` (x 6, z 10, max 20 → 12: `{x: 6, z: 6}`; max 20 → 18 instead: `{x: 6, z: 9}`);
+  - `allocation_uses_projected_set` (round 3 #3: x holds 20, the only grant, max 20; `removed = {x's grant}`, approving `[y]` → `{y: 20}`, no entry for x; x 10 and z 10, `removed = {x's grant}`, approving `[]` → `{z: 10}`, never raised);
   - `contract_check_topic_same_hash_covered`, `contract_check_topic_new_version_suspends`;
   - `contract_check_entry_narrowing_new_revision` (lower `maxPerHour`: revision 2, same `originalApprovalId`, share from the allocation with `approving = []`);
   - `contract_check_entry_doc_change_suspends`;
@@ -522,13 +555,13 @@ Uses: the `wakeShares` a row shows and the recomputation at decision time (Task 
 9. `launch`: stored with `set_launch_target` as an **unapproved** launch target (00 slice rule, #16); a changed `launch` replaces the stored unapproved one. Never refused for being present.
 10. Install: `put_manifest_version`, `set_active_manifest`; `put_bundle` (idempotent); `install_topics` (`upsert_topic`, `put_topic_version`) and `install_entries` (`upsert_entry`, `put_entry_contract`, which also records a narrowing under the same version):
     - a new active topic version: for every grant on the topic, `contract_check` (Task 3), and suspend or carry over, with `on_grants_changed(Suspended(reason))` or `on_grants_changed(Carried)` for each; call `on_topic_version`, which 07b uses to discard queued events of the superseded version (recorded as drops);
-    - an entry whose contract changed: suspend or revise its `wake` grants per `contract_check` (`on_grants_changed` for each; a narrowing's revision takes its share from `wake_allocation(existing, new maxPerHour, [])`); call `on_contract_change` (09 fails or discards held and in-flight wakes);
-    - dropped topics and entries: `active_version = NULL`, `removed_at`; suspend the grants others hold on them for 30 days (reason `removed`, `on_grants_changed(Suspended)` for each); call `on_topic_version(topic, None)` or `on_contract_change`. Re-declared within 30 days: restored only as *suspended for owner review*, never active (gap #16). Mode and highest version are remembered permanently;
+    - an entry whose contract changed: **first** call `on_contract_change(participant, entry)` (09 finals affected held and re-offer-pending wakes as `ContractChanged` and releases their keys), **then** suspend or revise its `wake` grants per `contract_check` (`on_grants_changed` for each; a narrowing's revision takes its share from `wake_allocation(existing, {}, new maxPerHour, [])`). This order is fixed (00 "Contract changes come first", round 3 #10): the later `on_grants_changed(Suspended("entry-contract"))` finds nothing left to final for those wakes;
+    - dropped topics and entries: `active_version = NULL`, `removed_at`; for a dropped entry call `on_contract_change` first, as above; then suspend the grants others hold on them for 30 days (reason `removed`, `on_grants_changed(Suspended)` for each); for a dropped topic call `on_topic_version(topic, None)`. Re-declared within 30 days: restored only as *suspended for owner review*, never active (gap #16). Mode and highest version are remembered permanently;
     - the previous active bundle is released with `release_bundle(hash)`, which deletes the row only if `bundle_referenced(hash)` is false (no participant's active manifest version and no active or proposed automation version uses it).
 11. Re-derive requests (Task 2); revoke the grants the participant holds that no request of the new version uses (Task 6's `revoke`, kind `Revoked`, no decline); store the requests; `reevaluate_waiting` for every topic and entry that appeared, changed or was removed.
 12. Audit `manifest.installed {participant, label, contentHash, bundleHash}`. Queue `GrantsChanged` for the participant and for every grantee whose grants changed, and `PublishSnapshot`.
 
-**`unregister`:** remove the participant's topics (mode and highest version kept), entries, KV namespace, requests and the grants it holds; suspend for 30 days the grants others hold on its topics and entries (`on_grants_changed` for each, `on_topic_version(_, None)`, `on_contract_change`); `on_grantee_blocked` and `on_target_inactive`; retire its component keys (`on_key_retired` for each); queue `CloseConn` for its sessions (`not-paired` afterwards); keep the binding 30 days (`removed_at_ms`).
+**`unregister`:** remove the participant's topics (mode and highest version kept), entries, KV namespace, requests and the grants it holds; for each of its entries call `on_contract_change` first, then suspend for 30 days the grants others hold on its topics and entries (`on_grants_changed` for each) and call `on_topic_version(_, None)` for each topic; `on_grantee_blocked` and `on_target_inactive`; retire its component keys (`on_key_retired` for each); queue `CloseConn` for its sessions (`not-paired` afterwards); keep the binding 30 days (`removed_at_ms`).
 
 **`setEnabled(false)`:** set `enabled_by_participant = false`; call `on_grantee_blocked` (07b discards the queued events of listeners whose grantee is this participant, none in the slice; 09 discards its held wakes) and `on_target_inactive` (refuses triggers on its topics and wakes to its entries through `authorize` step 3). Grants are kept. `setEnabled(true)` re-enables.
 
@@ -544,7 +577,8 @@ Uses: the `wakeShares` a row shows and the recomputation at decision time (Task 
   - `new_version_suspends_all_grants_on_topic` (an observe grant held by `owner/x`, written with `seed_grant` → suspended, reason `schema-version`; `recording_part` saw `on_topic_version`);
   - `entry_same_version_contract_change_conflicts` (`doc` of `task.update` changes with version 1 kept → `ErrorCode::SchemaVersionConflict`, whose `rpc_code()` is −32025; nothing installed);
   - `entry_narrowing_keeps_version_and_revises_grants` (`maxPerHour` 20 → 10, version kept: Ok; a `wake` grant written with `seed_grant` stays unsuspended, with revision 2 and share 10);
-  - `entry_new_version_suspends_wake_grants` (`doc` changed with version 2: grant suspended `entry-contract`; `on_contract_change` called);
+  - `entry_new_version_suspends_wake_grants` (`doc` changed with version 2: grant suspended `entry-contract`; `recording_part().calls()` has `on_contract_change(<participant>, task.update)` **before** `on_grants_changed(Suspended("entry-contract"))` for that grant; round 3 #10);
+  - `dropped_entry_calls_contract_change_before_suspension` (the entry left out of a new label: `on_contract_change` comes before `on_grants_changed(Suspended("removed"))` for the `wake` grant on it);
   - `dropped_topic_suspends_others_grants_30_days`;
   - `redeclare_keeps_grants_suspended_for_review` (topics and entries; re-declaring a removed entry with a changed contract and its old version → `SchemaVersionConflict`);
   - `approved_name_kept_until_rename_confirmed` (register with a new `name`: `approved_name` unchanged, `pending_name` set);
@@ -565,7 +599,7 @@ Uses: the `wakeShares` a row shows and the recomputation at decision time (Task 
 
 **Owner wire types (00 "Owner wire types").** `owner.rs` holds 07a's part of 00's dev set, exactly as 00 writes it: `DevRequest`, `DevRequestKind`, `DevRow`, `RowState`, `ShownHashes` (`#[serde(transparent)]` over a `Value`), `DevDecision`, `DevRowDecision`, `DevDecideResult` and `Resume` (`#[serde(tag = "what")]`), every struct `#[serde(rename_all = "camelCase", deny_unknown_fields)]`, enums kebab-case. No unit defines a second copy: 07c adds `InboxEntry`, `TraceNodeInfo` and `StaleParent` to this module, 10a the non-dev owner types, 10b the `dev.*` params structs.
 
-`conformance/fixtures/owner/dev-wire.json` is `{ "version": 1, "requests": [DevRequest…], "decision": DevDecision, "decideResult": DevDecideResult }`. `requests` holds one request of each `DevRequestKind`, and their rows together hold every `RowState` (a consent request with `open`, `suspended-for-review` and `incompatible` rows; a group with `member` set and `open`, `waiting-object`, `forbidden` and `declined` rows; `informational` rows in the launch-target and pairing-conflict requests). Each `shown` has 00's shape for its kind (grant, rename, launch, pairing, pairing-conflict with only `kind` and `rowKey`; 08b may add fields to its two). The values are hand-written examples with placeholder hex hashes: the file pins the wire shape, not computed hashes. 10b's CLI and 11's fixture driver read it.
+`conformance/fixtures/owner/dev-wire.json` is `{ "version": 1, "requests": [DevRequest…], "decision": DevDecision, "decideResult": DevDecideResult }`. `requests` holds one request of each `DevRequestKind`, and their rows together hold every `RowState` (a consent request with `open`, `suspended-for-review` and `incompatible` rows; a group with `member` set and `open`, `waiting-object`, `forbidden` and `declined` rows; `informational` rows in the launch-target and pairing-conflict requests). Each `shown` has 00's shape for its kind, with `kind`, `rowKey` and `state` (grant, rename, launch, pairing, pairing-conflict with only those three; 08b may add fields to its two); the `waiting-object` grant row has `contractHash: null` and no `view`, `entryContract` or `wakeShares`. The values are hand-written examples with placeholder hex hashes: the file pins the wire shape, not computed hashes. 10b's CLI and 11's fixture driver read it.
 
 **Row states.** Every row `dev_requests` lists carries its real `state`, `approvable` and `reason` (the owner channel hides nothing):
 - `Open`: a `Pending` disposition (Task 2); a rename row. Approvable.
@@ -575,20 +609,20 @@ Uses: the `wakeShares` a row shows and the recomputation at decision time (Task 
 - `Declined`: rows of a declined group member (Task 7). Consent declines are remembered (30 days) and not listed.
 - `Informational`: launch-target rows; 08b's conflict rows. Not approvable.
 
-`wake_request_compatible(s, grant, req)` is true when the request's `entryVersions` (when omitted, the version the grant recorded) include an entry version whose schema hash equals the active version's (§10.1). 07b's step 8 exception uses the same function. When the waker revises its request (re-registers with `entryVersions` naming the new version, or a new automation version), the next `dev_requests` shows the row `SuspendedForReview`.
+`wake_request_compatible(s, grant, current_request)` is true when the request's `entryVersions` (when omitted, the version the grant recorded) include an entry version whose schema hash equals the active version's (§10.1). `current_request` is the waker's **current** request for the entry: `dev_requests` passes the row's stored request, and 07b's `authorize` (step 8 exception, which takes the turn's `now_ms`; 00 "Authorization") resolves it from `s.requests_of(waker)` before calling this function. 07a owns only this test. When the waker revises its request (re-registers with `entryVersions` naming the new version, or a new automation version), the next `dev_requests` shows the row `SuspendedForReview`.
 
-**`shown_for(row, approving)`** builds 00's `ShownHashes` shapes from **current** state:
-- grant row (consent and group): `{ kind: "grant", rowKey: <request key>, granteeVersion: <grantee's content hash>, capability, object, view?: { name, fields: { <field>: <field schema hash> } }, contractHash: <topic or entry contract hash>, entryContract?, policy: <the §6.5 fields relevant to the capability, as declared>, wakeShares? }`. `wakeShares` = `wake_allocation(existing wake grants on the entry, maxPerHour, approving)`, where `approving` is the grantee of every approvable `wake` row on that entry in the same request. In `dev_requests` that is every such row; in `dev_decide` it is the decided rows, which the coupling rule below makes the same set.
-- rename row: `{ kind: "rename", rowKey: sha256(canonical {kind, participant, pendingName}), granteeVersion, approvedName, pendingName }`.
-- launch-target row: `{ kind: "launch", rowKey: sha256(canonical {kind, participant, launch}), granteeVersion, launch }`.
+**`shown_for(row, projection)`** builds 00's `ShownHashes` shapes from **current** state. Every shape carries `kind`, `rowKey` and `state` (the row's `RowState` now, kebab-case; round 3 #2), so a row declined, superseded or made `WaitingObject` after display compares unequal. `projection` is the decision's projected grant set (00 "Wake shares are computed for the whole decision"): per entry, the `approving` grantees and the `removed` grant IDs passed to `wake_allocation`.
+- grant row (consent and group): `{ kind: "grant", rowKey: <request key>, state, granteeVersion: <grantee's content hash>, capability, object, view?: { name, fields: { <field>: <field schema hash> } }, contractHash: <topic or entry contract hash> | null, entryContract?, policy: <the §6.5 fields relevant to the capability, as declared>, wakeShares? }`. **Missing target:** when the topic or entry has no active version (never registered, or removed), `contractHash` is `null` and `view`, `entryContract` and `wakeShares` are absent; the row's state is `WaitingObject`. Otherwise `wakeShares` = `wake_allocation(existing wake grants on the entry, removed, maxPerHour, approving)`. `approving` is the grantee of every approvable `wake` row on that entry in the same request; `removed` is empty for a consent request, and for a group the grants of every member that would activate that no row of its new version uses (Task 7). In `dev_requests` the projection assumes the whole request approved (every pending member activates); in `dev_decide` it is the decision as submitted, which the coupling and completeness rules below make the same set.
+- rename row: `{ kind: "rename", rowKey: sha256(canonical {kind, participant, pendingName}), state, granteeVersion, approvedName, pendingName }`.
+- launch-target row: `{ kind: "launch", rowKey: sha256(canonical {kind, participant, launch}), state, granteeVersion, launch }`.
 - pairing and conflict rows: 08b's, merged at `ext(08b)`.
 
 **`dev_requests()`** (`Node::dev_requests`, the one merge point) returns, sorted by request ID: 08b's `Pairing` and `PairingConflict` requests (at `ext(08b)`; none before 08b), one `Consent` request per participant grantee with listed rows, one `AutomationGroup` request per open proposal (Task 7), one `LaunchTarget` request per participant with a stored unapproved `launch`, and one `Rename` request per participant with a `pending_name`.
 
-**`dev_decide(DevDecision { request_id, approve, rows })`**, in one actor turn and one transaction (a group approval adds a preparation step, Task 7):
-1. Unknown request → every named row in `stale`, nothing written.
-2. Checks for an approval, before anything is written (`NotPermitted`, `.discard()`): every named row must be approvable (the message names the row and its state); a `LaunchTarget` request → "launch approval arrives with the launch plan"; a `Pairing` or `PairingConflict` request → "decided by dev_confirm_pairing"; **coupled `wake` rows**: an approval naming a `wake` row on an entry must name every approvable `wake` row on that entry in the request, else the message names the missing rows (to approve one alone, decline the others first; the next `dev_requests` shows the new shares); group completeness (Task 7). A decline of a `LaunchTarget` or pairing request is `NotPermitted` too.
-3. For each `(index, shown)`: recompute `shown_for` for the decision as submitted and compare canonical forms. A decline compares only `rowKey`.
+**`dev_decide(DevDecision { request_id, approve, rows })`**, in one actor turn and one transaction (a group approval adds a preparation step, Task 7). **Compare first, then re-check** (00 "Row state and missing targets", round 3 #2): a row whose shown value no longer matches is `stale`, never `not-permitted`.
+1. Unknown request → every named row in `stale`, nothing written. A `LaunchTarget` request → `NotPermitted` "launch approval arrives with the launch plan"; a `Pairing` or `PairingConflict` request → `NotPermitted` "decided by dev_confirm_pairing" (approve or decline; `.discard()`). A row index the request does not hold (a superseded member's row, Task 7) is `stale`.
+2. For each `(index, shown)`: recompute `shown_for` for the decision as submitted and compare canonical forms. An approval compares the whole object; a decline compares `rowKey` and `state`. A mismatch puts the row in `stale`.
+3. Checks for an approval, after the compare and before anything is written (`NotPermitted`, `.discard()`), over the current state and the rows that matched: membership (the row still belongs to this request and, for a group, to a member still pending); eligibility (every named row is approvable; the message names the row and its state); **coupled `wake` rows** (an approval naming a `wake` row on an entry must name every approvable `wake` row on that entry in the request, else the message names the missing rows; to approve one alone, decline the others first, and the next `dev_requests` shows the new shares); group completeness (Task 7).
 4. `Consent` requests: matching rows are applied (grant written with `build_grant` and its share from the decision's `wake_allocation`, the lowered existing shares written with `write_allocation`; or a decline recorded for 30 days); mismatches are `stale` and write nothing. A consent request holds at most one `wake` row per entry (request keys are unique per grantee), so a stale row never leaves half an allocation written. Each applied row: audit `grant.approved` or `grant.declined`, `on_grants_changed(Carried)` where a revision replaced a suspended grant; after commit, `GrantsChanged` for the grantee and for every grantee whose share was lowered.
 5. `AutomationGroup` requests: Task 7.
 6. `Rename` requests: approve runs `confirm_rename` (after `name_skeleton` uniqueness is re-checked); decline clears it with `set_pending_name(id, None)`.
@@ -598,7 +632,7 @@ Returns `DevDecideResult { applied, stale, activated }` (`activated` is non-empt
 
 - [ ] **Step 1: wire tests** (`crates/bkbus-proto/tests/owner_wire.rs`):
   - `dev_wire_round_trips` (every value in the fixture: `bkbus_json::parse`, deserialize into its type, serialize, and the canonical forms are equal);
-  - `dev_wire_covers_every_kind_and_state` (the fixture holds each `DevRequestKind` and each `RowState` at least once, and every `shown` has `kind` and `rowKey`);
+  - `dev_wire_covers_every_kind_and_state` (the fixture holds each `DevRequestKind` and each `RowState` at least once, every `shown` has `kind`, `rowKey` and a `state` equal to its row's `state`, and one grant row has `contractHash: null`);
   - `dev_wire_rejects_unknown_member` (`"extra": 1` added to a `DevRow`, a `DevDecision` and a `DevRowDecision` → each fails to deserialize);
   - `resume_tagged_by_what` (`{"what":"listener","grantee":"owner/x","listenerId":"x"}` round-trips; `{"what":"bus"}` is `Resume::Bus`).
 - [ ] **Step 2: approval tests** (`crates/bkbus-core/tests/approval.rs`). The stale tests change state between `dev_requests` and `dev_decide`, then check that nothing was written for the stale row and that a second round with fresh hashes applies it:
@@ -608,15 +642,15 @@ Returns `DevDecideResult { applied, stale, activated }` (`activated` is non-empt
   - `consent_row_stale_after_grantee_manifest_change` (the grantee registers a new label with the same request);
   - `wake_row_stale_after_other_share_change` (a second grantee's `wake` grant is approved in between, so this row's `wakeShares` differ);
   - `wake_row_shows_whole_allocation` (x holds a `wake` grant on `do.it`, `maxPerHour` 20, share 20; participant y requests it: y's row shows `wakeShares == {x: 10, y: 10}`; approving writes y's grant with 10 and x's revision 2 with 10, exactly the shown values; x's session receives `grantsChanged`);
-  - `existing_share_only_falls` (continuing: `revoke_grant(y's grant)`: x's share stays 10; a new participant z requests: z's row shows `{x: 10, z: 10}`);
   - `unchanged_rows_apply_alongside_stale_ones` (two rows, one target changed: `applied == [0]`, `stale == [1]`);
-  - `decline_needs_only_row_key` (target changed in between: the decline still applies);
+  - `decline_compares_row_key_and_state` (target changed in between, row still `Open`: the decline still applies; a row whose target was removed in between, now `WaitingObject`: the decline is `stale`);
+  - `target_removed_after_display_is_stale` (round 3 #2: y requests `observe` on Taskflow's topic; `dev_requests` shows it `Open`; Taskflow re-registers without that topic; `dev_decide` approving with the old hashes → `stale == [i]`, **not** `NotPermitted`, no grant; the next `dev_requests` shows the row `WaitingObject`, `approvable == false`, its `shown` with `contractHash: null` and no `view`);
   - `incompatible_wake_row_listed_not_approvable` (the waker holds a `wake` grant on `do.it` v1; the target registers v2 with a changed schema: the grant is suspended `entry-contract`, its row is `Incompatible`, `approvable == false`, with the reason; approving it → `NotPermitted`, nothing written; the waker re-registers with `entryVersions: [2]`: the row is `SuspendedForReview`, and approving it writes revision 2 against v2);
   - `same_schema_new_version_row_reapprovable` (v2 changes only `doc`: the row is `SuspendedForReview` and approvable);
   - `launch_target_listed_but_not_approvable` (C.1 TaskTray: a `LaunchTarget` request with an `Informational` row; `dev_decide` → `NotPermitted`; it stays listed);
   - `rename_row_applies_only_when_confirmed`;
   - `forbidden_row_not_approvable` (state `Forbidden`, a reason, `approvable == false`; approving it → `NotPermitted`);
-  - `dev_requests_match_wire_types` (every `DevRequest` from `dev_requests` serializes and deserializes again through `bkbus_proto::owner` with `deny_unknown_fields`, and every `shown` has `kind` and `rowKey`);
+  - `dev_requests_match_wire_types` (every `DevRequest` from `dev_requests` serializes and deserializes again through `bkbus_proto::owner` with `deny_unknown_fields`, and every `shown` has `kind`, `rowKey` and `state`);
   - `dev_resume_bus_clears_pause` (`pause()`, then `dev_resume(Resume::Bus)`: not paused, also after `restart`);
   - `approve_all_helper_grants_everything_open`.
 - [ ] **Step 3:** `cargo test -p bkbus-proto --features dev-approval --test owner_wire` and `cargo test -p bkbus-core --features testing,dev-approval --test approval` → fail. **Step 4:** implement; both pass, clippy clean. **Step 5:** commit `07a: owner wire types and approval binding`.
@@ -625,7 +659,7 @@ Returns `DevDecideResult { applied, stale, activated }` (`activated` is non-empt
 
 **Files:** `router/consent.rs` (lifecycle functions), `router/mod.rs` (Tick calls expiry), test `tests/lifecycle.rs` (feature `dev-approval` for the re-approval case).
 
-**Interfaces (produces):** `pub(crate) fn revoke(ctx, grant_id, kind: GrantChangeKind)`, used by `revoke_grant`, expiry and the register path; `suspend_participant`; `set_grant_expiry`.
+**Interfaces (produces):** `pub(crate) fn revoke(ctx, grant_id, kind: GrantChangeKind) -> TurnResult<()>`, used by `revoke_grant`, expiry and the register path; `suspend_participant`; `set_grant_expiry`. Every hook these call is called with `?`.
 
 Rules (00 "Identity and consent lifecycle", "Router parts and hooks"):
 - **A change to one grant reaches the parts only through `on_grants_changed`**, with that grant and its kind (`Revoked`, `Expired`, `Suspended(reason)`, `Deleted`, `Carried`). It never calls `on_grantee_blocked`, which is reserved for the grantee's own state.
@@ -637,6 +671,7 @@ Rules (00 "Identity and consent lifecycle", "Router parts and hooks"):
 
 - [ ] **Step 1: tests:**
   - `owner_revoke_calls_hooks_and_notifies_after_commit` (`recording_part` saw `on_grants_changed(Revoked)` with that grant in the revoking turn, and no `on_grantee_blocked`; the grantee session receives one `grantsChanged`; with `fail_next_commit` neither the hook's effects nor the notification appear);
+  - `existing_share_only_falls` (moved from Task 5, round 3 #16: x and y hold `wake` grants on `do.it` at 10 each, approved with `dev_decide` as in Task 5's `wake_row_shows_whole_allocation`; `revoke_grant(y's grant)`: x's share stays 10; a new participant z requests `wake` on `do.it`: z's row shows `{x: 10, z: 10}`);
   - `revoked_request_offered_again` (after `revoke_grant` the request is `Pending` at once, its row is `Open` in `dev_requests`, and no decline is stored for its request key; spec-gaps #44);
   - `grant_expiry_is_revocation` (`set_grant_expiry(now + 1 h)`, `clock().advance(1h + 100ms)`: after the next Tick the grant is gone, the hook saw `Expired`, the request is `Pending` again, the grantee got `grantsChanged`);
   - `expired_wake_grant_reaches_parts_as_grant_change` (the waker holds `wake` grants on two entries; one expires: `recording_part` saw `on_grants_changed(Expired)` naming exactly that grant and no `on_grantee_blocked`; the other grant is untouched; stub: `StubWakes` holds nothing, replaced by 09, whose expiry test asserts that only that (waker, entry)'s held wakes are discarded);
@@ -653,7 +688,7 @@ Rules (00 "Identity and consent lifecycle", "Router parts and hooks"):
 
 *Turn A (actor), committed on its own, before any file is decoded or any `Bundle` exists:* group size ≤ 10 (`InvalidManifest`, `.discard()`: nothing written); one token from the rolling `proposals` window (10/h, one per call whatever the group size) and the submitted bytes (the sum of the base64 text lengths of every file of every member, as received) charged to the rolling `proposal-bytes` window (64 MiB/h, weighted), both committed even if the proposal later fails (`RateLimited`, `.keep()`); `Effect::Prepare(PrepareJob::Propose)`.
 
-*Preparation:* each member's file map through `decode_files` (a bad value → `InvalidBundle` naming the entry), then `Bundle::from_files` (§9.5 limits) and `validate_automation` (03); then a **preflight compile** through `backend.compile(CompileRequest { grantee: GranteeId::Automation(id), kind, files, entry, cache_key, wall_timeout })`, `cache_key` = `CacheKey::Js { grantee: "owner/<id>", bundle_hash, entry, engine_build }` or `CacheKey::Component { grantee, module_hash, engine_build }` with `engine_build` from `backend.engine_build().await` (never `PoolStats`). A compile error rejects the proposal, which never enters the consent queue (amendment of Task 0, gap #12): `CompileError::Load(e)` → `InvalidBundle` with `e`'s text; `CpuBackstop`/`WallTimeout` → `InvalidBundle` ("compile limit"); `NoCompileSlot` → `Overloaded`; `Worker(_)` → `InvalidBundle` with the reason. The preflight only predicts; activation binds (below).
+*Preparation:* each member's file map through `decode_files` (a bad value → `InvalidBundle` naming the entry), then `Bundle::from_files` (§9.5 limits) and `validate_automation` (03); then a **preflight compile** through `backend.compile(CompileRequest { grantee: GranteeId::Automation(id), kind, files, entry, cache_key, wall_timeout })`, `cache_key` = `CacheKey::Js { grantee: "owner/<id>", bundle_hash, entry, engine_build }` or `CacheKey::Component { grantee, module_hash, engine_build }` with `engine_build` from `backend.engine_build().await` (never `PoolStats`). A compile error rejects the proposal, which never enters the consent queue (amendment of Task 0, gap #12): `CompileError::Load(e)` → `InvalidBundle` with `e`'s text; `CpuBackstop`/`WallTimeout` → `InvalidBundle` ("compile limit"); `NoCompileSlot` → `Overloaded`; `Worker(_)` → `InvalidBundle` with the reason. A compile result that `check_grantee_code` refuses (its code above `MAX_GRANTEE_CODE_BYTES`, §9.2; round 3 #14) rejects the proposal the same way, with `InvalidBundle`. The preflight only predicts; activation binds (below).
 
 *Turn C (actor), one transaction, re-checking (every refusal `.discard()`; Turn A's charges are already committed):*
 1. Each name unique among participants and automations by skeleton (`InvalidManifest`).
@@ -666,9 +701,10 @@ Rules (00 "Identity and consent lifecycle", "Router parts and hooks"):
 **Group decisions (00 "Approval binding", automation groups; §9.6, §13.6).** A group's rows belong to members (`DevRow.member`), and activation is **per member version**.
 - **Decline** (`approve: false`, one turn, no preparation): each named row's member is declined as a whole version (its prior version keeps running with its grants; status reports the declined rows; the content hash only is discarded, §11.3). Its rows become `Declined`. The other members stay pending.
 - **Approval** is three steps:
-  - *Turn A:* the request exists; the Task 5 checks (approvable rows, coupled `wake` rows, which run first so their message names the coupled rows); the row list names **every** not-yet-declined row of every member still pending in the group (the group is one consent screen), else `NotPermitted`. `Effect::Prepare(PrepareJob::Activate)`.
-  - *Preparation:* for each pending member, `backend.cached(key)` with the **current** `backend.engine_build().await`; a miss (evicted, restarted, or the engine build changed since the preflight) → `backend.compile` again. A compile failure → the decision fails with `InvalidBundle` and nothing is written; the versions stay proposed.
-  - *Turn C, one transaction:* recompute every decided row's `ShownHashes` (`wakeShares` from `wake_allocation` over the decided `wake` rows). **Any** stale row → nothing written for any member, the group stays inactive, `DevDecideResult { applied: [], stale: [those rows], activated: [] }` (the owner's recorded rule). Otherwise every member whose rows are now all approved activates in this transaction: set the version approved and the previous one superseded; write grants (`approvedForVersion` = content hash; `wake` shares from the decision's allocation, lowered existing shares with `write_allocation`) and delete the automation's grants no row uses; `install_topics` for its own topics (`owner/<id>/…`, dispatch only, `contract_check` for grants others hold on them); store its listener and subscriptions; keep KV and placements; call `reset_outcomes_since_approval(grantee)`; set `active_content_hash` and bind the `ModuleRef` (cache key with content hash and `engine_build`) the grantee's `WorkerSpec` will use; call `on_automation_activated(id, old, new)`, in which 07b ends the act authority of in-flight invocations of the old hash (§9.6) and 07c discards the old version's action records; queue `Retire { grantee, keep: Some(new) }`; audit `automation.approved`. `DevDecideResult.activated` lists the activated automation IDs. After a restart the in-memory cache is empty: 07b compiles the active version on first use (`LoadFailed` then suspends the listener, 07b).
+  - **Projected grant set** (00 "Wake shares are computed for the whole decision", round 3 #3): the decision's `removed` set is, for every member that activates (in an approval, every pending member, by completeness), the IDs of the grants it holds that no row of its new version uses. Both the rows' `wakeShares` and the commit call `wake_allocation` with this `removed` set and the decided `wake` rows as `approving`, so the shown allocation is the committed one.
+  - *Turn A:* the request exists; Task 5's steps in their order: compare every named row's `ShownHashes` first (any mismatch → `DevDecideResult { applied: [], stale: [those rows], activated: [] }` at once, no preparation, nothing written); then membership, approvable rows and coupled `wake` rows (so their message names the coupled rows); then the row list names **every** not-yet-declined row of every member still pending in the group (the group is one consent screen), else `NotPermitted`. `Effect::Prepare(PrepareJob::Activate)`.
+  - *Preparation:* for each pending member, `backend.cached(key)` with the **current** `backend.engine_build().await`; a miss (evicted, restarted, or the engine build changed since the preflight) → `backend.compile` again. A compile failure, or a module `check_grantee_code` refuses, → the decision fails with `InvalidBundle` and nothing is written; the versions stay proposed.
+  - *Turn C, one transaction:* the deciding turn. **First** recompute every decided row's `ShownHashes` over the current state (`state` included, `wakeShares` over the projected set) and compare. **Any** stale row → nothing written for any member, the group stays inactive, `DevDecideResult { applied: [], stale: [those rows], activated: [] }` (the owner's recorded rule). A member declined or superseded while preparation ran therefore makes its rows stale (their `state` changed), never `not-permitted`. **Then** re-check membership, eligibility, coupling and completeness against the current state, as Turn A did (`NotPermitted`, `.discard()`, nothing written). Otherwise every member whose rows are now all approved activates in this transaction: set the version approved and the previous one superseded; write grants (`approvedForVersion` = content hash; `wake` shares from the decision's allocation, lowered surviving shares with `write_allocation`) and delete the grants in `removed` (`on_grants_changed(Deleted)` for each); `install_topics` for its own topics (`owner/<id>/…`, dispatch only, `contract_check` for grants others hold on them); store its listener and subscriptions; keep KV and placements; call `reset_outcomes_since_approval(grantee)`; set `active_content_hash` and bind the `ModuleRef` (cache key with content hash and `engine_build`) the grantee's `WorkerSpec` will use; call `on_automation_activated(id, old, new)`, in which 07b ends the act authority of in-flight invocations of the old hash (§9.6) and 07c discards the old version's action records; queue `Retire { grantee, keep: Some(new) }`; audit `automation.approved`. `DevDecideResult.activated` lists the activated automation IDs. After a restart the in-memory cache is empty: 07b compiles the active version on first use (`LoadFailed` then suspends the listener, 07b).
 
 **Status ownership.** 07a owns `automation_versions.state` and row states and assembles `AutomationStatus` (Appendix E): `state`, `contentHash`, `rows` (approved, declined, pending), subscriptions and requests with `active`/`reason` from the snapshot, and `refusedDownstream` and `recent` read from 04's `outcome_counts(.., OutcomeKind::RefusedDownstream, now_ms)` and `recent_outcomes`, which 07b writes. A superseded member version is reported `declined` (Appendix E has no other state). 10a only renders it.
 
@@ -686,11 +722,15 @@ Rules (00 "Identity and consent lifecycle", "Router parts and hooks"):
   - `proposal_bytes_charged_before_bundle` (a member whose files break the §9.5 limits: refused `InvalidBundle`, and the `proposal-bytes` window already holds its encoded size);
   - `proposal_malformed_base64_refused_after_charge` (one file's value is not base64: `InvalidBundle` naming that file, and the `proposals` window holds 1 and `proposal-bytes` the encoded length of every file, also after `restart`);
   - `preflight_compile_error_rejects_with_invalid_bundle` (and nothing appears in `dev_requests`);
+  - `preflight_rejects_code_above_grantee_cap` (round 3 #14, §9.2: `on_compile` returns a `CompiledModule` whose `code` is `MAX_GRANTEE_CODE_BYTES + 1` bytes → `InvalidBundle`, nothing in `dev_requests`; with exactly `MAX_GRANTEE_CODE_BYTES` bytes the proposal is accepted);
+  - `activation_rejects_code_above_grantee_cap` (the preflight returns a small module; then `set_engine_build(Ok("fake-2"))` and `on_compile` returns `MAX_GRANTEE_CODE_BYTES + 1` bytes: the approval fails with `InvalidBundle`, nothing is written, the version stays proposed);
   - `approval_names_every_pending_row` (after approval both grants exist and `active_content_hash` is set; a partial row list → `NotPermitted`);
   - `group_two_new_wake_rows_show_and_commit_10_each` (automations `a` and `b` in one group both request `wake dev.taskflow/agent.run`, `maxPerHour` 20, no existing grantee: each `wake` row shows `wakeShares == {owner/a: 10, owner/b: 10}`; approving the group writes 10 and 10; `activated == ["a", "b"]`);
   - `approving_one_coupled_wake_row_not_permitted` (same group: an approval naming `a`'s rows only → `NotPermitted` whose message names `b`'s `wake` row; nothing written);
   - `decline_one_coupled_row_then_approve_other_writes_20` (decline `a`'s `wake` row: `a` is declined; the next `dev_requests` shows `b`'s row with `wakeShares == {owner/b: 20}`; approving `b`'s rows writes 20; `activated == ["b"]`);
   - `group_decline_one_member_others_activate` (group of `lupe-mail-js` and `agent-tasks`: decline one row of `lupe-mail-js`, then approve every row of `agent-tasks`: `lupe-mail-js` is declined in status, `agent-tasks` is active, `activated == ["agent-tasks"]`);
+  - `group_replacement_uses_projected_shares` (round 3 #3: automation `a` v1 is active and holds the only `wake` grant on `dev.taskflow/agent.run`, `maxPerHour` 20, share 20; one group proposes `a` v2 (built inline: v1's bundle without the `wake` request) and a new automation `b` that requests `wake dev.taskflow/agent.run`: `b`'s row shows `wakeShares == {owner/b: 20}`, with no entry for `owner/a`; approving the group deletes `a`'s grant (`recording_part` saw `on_grants_changed(Deleted)` for it) and writes `b`'s with 20, exactly the shown value; `activated == ["a", "b"]`);
+  - `decline_during_group_compile_makes_group_stale` (round 3 #2: group of `lupe-mail-js` and `agent-tasks`; `dev_requests`; `fake().set_engine_build(Ok("fake-2"))` so activation compiles again, and `fake().hold_compiles()`; the approval of every row runs in a spawned task; after `fake().compile_waiting()`, `dev_decide` declines one row of `lupe-mail-js` with its shown hashes (applied); `release_compiles()`: the approval returns `applied == []`, `stale` naming `lupe-mail-js`'s rows (their `state` is now `declined`), `activated == []`, never `NotPermitted`; neither automation is active and no grant exists; the next `dev_requests` shows `lupe-mail-js`'s rows `Declined` and approving every row of `agent-tasks` activates it alone);
   - `stale_row_leaves_whole_group_inactive` (group of `lupe-mail-js` and `agent-tasks`; between `dev_requests` and `dev_decide`, Taskflow registers `agent.run` v2 with a new `doc`: `applied == []`, `stale` names the row, `activated == []`; neither automation is active, no grant exists for either; the next `dev_requests` shows the refreshed row and approving it activates both);
   - `activation_recompiles_when_engine_build_changed` (after the preflight, `fake().set_engine_build(Ok("fake-2"))`: activation calls `compile` again with a key holding `fake-2` and binds it);
   - `activation_compile_failure_writes_nothing`;
@@ -737,7 +777,10 @@ byte charge or inside the actor that should be prepared outside it; a refusal wh
 back, or a Discard that leaves writes or staged part state behind; effects that run before commit or survive a rollback;
 one grant's change routed through on_grantee_blocked; topic or entry contracts that change without the right version rule;
 suspended or incompatible grants that become active without review; identity taken from params; bundle rows deleted while
-referenced; owner wire types that differ from 00 or the fixture.
+referenced; owner wire types that differ from 00 or the fixture; a hook that writes but cannot return a Refusal, or a
+hook or wake_finals drain whose Refusal does not roll the turn back; a stale row reported as not-permitted; wake shares
+that count a grant the same decision deletes; on_contract_change called after the grant suspension it causes; a bound
+module set whose code exceeds MAX_GRANTEE_CODE_BYTES.
 Report numbered findings with severity, file:line, the problem and the fix.
 EOF
 codex exec -m gpt-6.2-sol -s read-only -C "$PWD" -o "$ART/report.md" - < "$ART/prompt.md" > "$ART/log" 2>&1

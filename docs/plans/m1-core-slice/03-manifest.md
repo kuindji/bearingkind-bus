@@ -45,11 +45,15 @@
 
 ### Task 0: Amendment for the text form of hashes (spec-gaps #66)
 
-**Files:** create `docs/amendments/NNNN-hash-text-form.md` (the next free number, following `docs/amendments/README.md`).
+**Files:** create `docs/amendments/NNNN-hash-text-form.md` (the next free number, following `docs/amendments/README.md`; 0007 if 0004–0006 are the latest); modify `docs/spec.md` (Appendix B "Encodings", and the status line's applied list).
 
-Appendix B says binary values in JSON are base64, but every SHA-256 hash the bus shows or records in JSON (content and bundle hashes, grant `fieldSchemaHashes`, `entryContract.schemaHash` and `docHash`, contract hashes, `ShownHashes`, `contentHash` in Appendix E) is written by this plan as 64 lowercase hex characters (`bkbus_json::Hash`). The amendment states that rule for hashes in Appendix B "Encodings", leaves base64 for other binary values (keys, nonces, tokens), and lists the fields it covers. Sol reviews it with the unit. No hash is frozen in a fixture before this commit.
+Appendix B says binary values in JSON are base64, but every SHA-256 hash the bus shows or records in JSON (content and bundle hashes, grant `fieldSchemaHashes`, `entryContract.schemaHash` and `docHash`, contract hashes, `ShownHashes`, `contentHash` in Appendix E) is written by this plan as 64 lowercase hex characters (`bkbus_json::Hash`). The amendment states that rule for hashes in Appendix B "Encodings", leaves base64 for other binary values (keys, nonces, tokens), and lists the fields it covers. Sol reviews it with the unit.
 
-- [ ] **Step 1:** write the amendment. **Step 2:** commit `03: amendment for the text form of hashes`.
+**Gate scope.** No hash in **03's own fixtures** (Task 1's `expected.json` files under `conformance/fixtures/`) is frozen before this commit. 02's fixtures already exist and are not re-frozen: `conformance/vectors/schema/c1/` (`task.json`, `task.update.json`, `payloads.json`, `README.md`) holds schemas and payloads and no hash; `conformance/vectors/schema/bundle-uri/expected.json` holds schema hashes, already written as 64 lowercase hex characters, the form this amendment states, so it stays as it is. The amendment names it as conforming.
+
+- [ ] **Step 1:** write the amendment.
+- [ ] **Step 2:** edit `docs/spec.md` with the same text: the hash rule in Appendix B "Encodings" (keep the edit to the sentences it touches), and the status line's applied list gains the new number and keeps every entry already there (after 02 it reads `Applied: 0001–0006.`; with 0007 it becomes `Applied: 0001–0007.`).
+- [ ] **Step 3:** commit `03: amendment for the text form of hashes`.
 
 ### Task 1: Conformance fixtures and frozen hashes
 
@@ -76,6 +80,7 @@ Content the spec leaves to us, fixed here:
 - **Taskflow**: `id: "dev.taskflow"`, `"version": "1.0.0"`. Entry `agent.run` (version 1, `{ project, prompt, label }`, all required strings, `maxPerHour: 20`, `activates: false`, `wakeableBy: "automations"`, doc as §10.1).
 - `expected.json`: `{"bundleHash": "<hex>", "contentHash": "<hex>"}` for participants; `{"contentHash": "<hex>"}` for automations (the bundle hash, §9.6).
 
+- [ ] **Step 0: Gate.** The amendment file from Task 0 exists, and the status line of `docs/spec.md` lists its number. If not, stop: Task 0 is not done, and no `expected.json` is written.
 - [ ] **Step 1: Write the fixture inputs and `hash.py`.** Run `python3 -I conformance/fixtures/hash.py --self-test`. Expected: exit 0.
 - [ ] **Step 2: Freeze hashes.** Run `python3 -I conformance/fixtures/hash.py --write`, then `python3 -I conformance/fixtures/hash.py --check`. Expected: exit 0. Task 5's `fixture_hashes_frozen` later compares the Rust values with these files; a mismatch there means one implementation is wrong, and the fix is never to rewrite `expected.json` from the Rust output.
 - [ ] **Step 3: Extend the `vectors` glob and run** `cargo xtask vectors`. Expected: exit 0 (every fixture JSON file is profile-valid).

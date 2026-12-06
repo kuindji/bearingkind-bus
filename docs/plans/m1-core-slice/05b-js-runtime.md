@@ -160,9 +160,9 @@ Behaviour (§9.3, D.3), each pinned by a test:
 1. **Compile phase.** A fresh `Store` with fuel `budget` and a jsrt instance. Call `js-load.compile(files, entry)`. Inside, after initialization, the jsrt compiles the entry with `JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY` and calls `JS_ResolveModule`, whose loader (`loader.rs`) compiles each imported module compile-only (the same sequence `qjsc` uses to emit bytecode without running anything). It writes each module's bytecode with `JS_WriteObject` and returns the map. No module code runs. `left = store.get_fuel()`.
 2. **Evaluation phase.** A **new** `Store` with fuel `left` and a new jsrt instance (nothing is carried over but the map). Bus host calls are refused: `kv-*` and `act` return `not-permitted`, `remaining-ms` returns 0, `log` is dropped; WASI clocks and randomness work. Call `js-load.inspect(map, entry)`, which initializes, loads the map, evaluates the entry and returns the default export's own enumerable function-valued properties among `dispatch`, `collect`, `pipe` and `notificationAction`.
 
-Errors: running out of fuel in either phase → `FuelExhausted`; `js-error.syntax` → `JsSyntax`; `import` → `JsImport`; `evaluation` (the top level threw) → `JsEvaluation` (requested for 00); `no-handler` or no default export → `NoHandler`; a trap, including entropy failure, → `Engine(message)`. The result is `CompiledModule { kind: JavaScript, code: postcard(map), entry: Some(entry), handlers, engine_build }`. Before returning, the encoded map goes through 05a's `limits::check_code_size` (the one code limit, `MAX_CODE_BYTES`): more → `CodeTooLarge`, so a compiled JavaScript module always fits the worker frame (00, 06).
+Errors: running out of fuel in either phase → `FuelExhausted`; `js-error.syntax` → `JsSyntax`; `import` → `JsImport`; `evaluation` (the top level threw) → `JsEvaluation` (requested for 00); `no-handler` or no default export → `NoHandler`; a trap, including entropy failure, → `Engine(message)`. The result is built by `js::package(map, entry, handlers) -> Result<CompiledModule, LoadError>`: `CompiledModule { kind: JavaScript, code: postcard(map), entry: Some(entry), handlers, engine_build }`, after the encoded map goes through 05a's `limits::check_grantee_code_size`. More than `MAX_GRANTEE_CODE_BYTES` (32 MiB) → `CodeTooLarge`. §9.2 caps a component at 16 MiB but sets no per-module JavaScript cap, only the grantee's 32 MiB total, so `compile_js` refuses a bytecode map only above that total (00, spec-gaps #67). 06's `MAX_FRAME` is sized for it, so a compiled JavaScript module always fits the worker frame.
 
-The test helpers `js::compile_phase(files, entry, fuel) -> Result<(map, fuel_left), LoadError>` and `js::inspect_phase(map, entry, fuel) -> Result<(HandlerSet, fuel_left), LoadError>` are `#[doc(hidden)] pub`, used by tests only; `compile_js` is exactly `compile_phase` followed by `inspect_phase`.
+The test helpers `js::compile_phase(files, entry, fuel) -> Result<(map, fuel_left), LoadError>` and `js::inspect_phase(map, entry, fuel) -> Result<(HandlerSet, fuel_left), LoadError>` are `#[doc(hidden)] pub`, used by tests only; `compile_js` is exactly `compile_phase`, then `inspect_phase`, then `package` (`pub(crate)`).
 
 - [ ] **Step 1: tests**
   - `compile_records_graph`: `index.js` imports `./lib/a.js` → the map's keys are `["index.js","lib/a.js"]`, handlers are `{dispatch}`, and `entry == Some("index.js")`.
@@ -171,7 +171,7 @@ The test helpers `js::compile_phase(files, entry, fuel) -> Result<(map, fuel_lef
   - `compile_uses_two_instances` (feature `test-entropy`): with a `Script` source, `compile_js` draws exactly 2 × K entropy bytes, where K is the bytes one initialization draws (measured by `load` + one invocation of an empty handler with no `Math.random` or `crypto` use). Two initializations mean two instances.
   - `phases_share_one_budget`: with `f1` = fuel used by `compile_phase` and `f2` = fuel used by `inspect_phase` for one module, `compile_js` with `js_compile_fuel = f1 + f2` → `Ok`, and with `f1 + f2 - 1` → `FuelExhausted`.
   - `top_level_randomness_allowed`: a module calling `crypto.randomUUID()` and `Date.now()` at top level compiles.
-  - `js_code_size_checked`: `compile_js` calls `check_code_size` on the encoded map (unit test of the call site with a stubbed limit of 1 KiB and a module whose bytecode exceeds it → `CodeTooLarge`).
+  - `js_code_size_checked` (unit test in `js.rs`, since a real 32 MiB bytecode map is impractical to compile): `package` with a one-entry map whose bytes are sized so the postcard-encoded map is exactly `MAX_GRANTEE_CODE_BYTES + 1` bytes → `CodeTooLarge(MAX_GRANTEE_CODE_BYTES + 1)`; exactly `MAX_GRANTEE_CODE_BYTES` → `Ok`; exactly `MAX_CODE_BYTES + 1` → `Ok` (the 16 MiB component limit does not apply to JavaScript).
   - `syntax_error_reported`: → `JsSyntax(msg)` with the line number in `msg`.
   - `import_error_reported`: an import of `./missing.js` and one of `lodash` → `JsImport` naming the specifier.
   - `top_level_throw_reported`: `throw new Error("x")` at top level → `JsEvaluation` containing `x`.
@@ -249,7 +249,7 @@ drawn; any seed-derived or build-environment state in the artifact or the prelud
 evaluates module code before the evaluation phase, or reuses an instance between phases, or gives the second phase
 a fresh budget; conformance checks that bypass the release initialization path; JS binding semantics that differ
 from §9.3 (invocation end, rejection tracking, strict serialization, private references); imports of the artifact
-outside D.2. Report numbered findings with severity, file:line, the problem and the fix.
+outside D.2; a bytecode-map size check other than the grantee's 32 MiB total (MAX_GRANTEE_CODE_BYTES, no 16 MiB JS cap). Report numbered findings with severity, file:line, the problem and the fix.
 EOF
 codex exec -m gpt-6.2-sol -s read-only -C "$PWD" -o "$ART/report.md" - < "$ART/prompt.md" > "$ART/log" 2>&1
 ```

@@ -4,7 +4,7 @@
 
 **Crates:** `crates/bkbus-api` (new), `crates/bkbus-proto` (`paths`), `crates/bkbus-core` (`Node::is_paired` in `node.rs`), `conformance/vectors/paths/`, `docs/amendments/` (Task 0).
 
-**Spec:** §13.1, §13.3, §13.7 (pending handshakes, unpaired connections), §14.2, §11.5 (masking), Appendix B (JSON profile, B.1, B.4); §5.1 and §5.3 for the amendment of Task 0. Amendment: one, for gaps #48 and #53, written in Task 0 with the next free number and Sol-reviewed before Task 1.
+**Spec:** §13.1, §13.3, §13.7 (pending handshakes, unpaired connections), §14.2, §11.5 (masking), Appendix B (JSON profile, B.1, B.4); §5.1, §5.3 and §13.6 (the owner socket's tiers) for the amendment of Task 0. Amendment: one, for gaps #48 and #53, written in Task 0 with the next free number and Sol-reviewed before Task 1.
 
 **Prerequisites:** 07c is merged (index). Read `handoff.md`, `00-architecture.md` (in particular "Router, Node and Session", "Processes", "Feature policy", and the contracts "Authorization" and "Identity and consent lifecycle") and this file. Note the unit's base commit with `git rev-parse HEAD`, for the review diff.
 
@@ -32,13 +32,13 @@ The pairing constraints above are implemented in 08b; 08a only enforces the unpa
 ## Review focus
 
 1. **Peer admission happens before TLS.** A foreign or unreadable peer credential never reaches the TLS or WebSocket upgrade, in the real accept loop. Test in Task 5.
-2. **Stale sockets and directories.** `bind_unix` never unlinks a live endpoint and refuses a squatted directory. `check_socket_dirs` holds the tier's own directories to `0700` and only checks the ancestors, exactly as 00 "Processes" says, and the tier choice matches the shared vector. Tests in Task 1.
+2. **Stale sockets and directories.** `bind_unix` never unlinks a live endpoint and refuses a squatted directory. `check_socket_dirs` holds the tier's own directories to `0700` and only checks the ancestors, exactly as 00 "Processes" says: every component by `lstat` from `/`, ancestors before `Create` makes anything, and no symlink but the root-owned system aliases, whatever it points to. The tier choice and the policy match the shared vector. Tests in Task 1.
 3. **Error mapping.** A masked denial is exactly `BusError::masked()` on the wire (code, message and data). A JSON-profile failure is rejected at decoding, before authorization, distinct from a schema failure. Test in Task 4 (08b Task 9 repeats it through sessions).
 
 ## Interfaces this unit produces (summary; 00 lists the shared ones)
 
-- `bkbus_proto::paths` (re-exported as `bkbus_api::paths`): `SocketNames`, `API`, `Tier`, `SocketPath` (with `SocketPath::explicit`), the tier function `socket_path`, `short_root`, `api_socket_path(home, uid)`, `check_socket_dirs(&SocketPath, DirMode)`, `data_dir(home)`, `fits_sun_path`. It lives in `bkbus-proto` so that `bkbus-cli`, which does not link `bkbus-api`, uses the same rule; 10b adds `OWNER` and `owner_socket_path` over the same tier function.
-- `conformance/vectors/paths/socket-paths.json` (format in Task 1; read by `bkbus-proto`'s test and by 11).
+- `bkbus_proto::paths` (re-exported as `bkbus_api::paths`): `SocketNames`, `API`, `Tier`, `SocketPath` (with `SocketPath::explicit`), the tier function `socket_path`, `short_root`, `api_socket_path(home, uid)`, `check_socket_dirs(&SocketPath, DirMode)`, `TRUSTED_ALIASES`, `data_dir(home)`, `fits_sun_path`. It lives in `bkbus-proto` so that `bkbus-cli`, which does not link `bkbus-api`, uses the same rule; 10b adds `OWNER` and `owner_socket_path` over the same tier function.
+- `conformance/vectors/paths/socket-paths.json` (format in Task 1: tier `cases` and directory-policy `dirCases`; read by `bkbus-proto`'s test, 10b's and 11's).
 - `docs/amendments/NNNN-socket-fallback-and-decline-delay.md` (Task 0).
 - `bkbus_api::peer` (the one peer admission path; 10b reuses it for the owner socket): `PeerCred`, `CredSource`, `OsCreds`, `Admission`, `Refused`, `bind_unix`; `testing::FixedCreds`.
 - `bkbus_api::{tls, rpc, server}`: `ApiConfig`, `ApiServer`, the TLS and JSON-RPC functions below.
@@ -58,14 +58,14 @@ Of these, 08a produces the amendment, `bkbus_proto::paths` and its vector, `bkbu
 
 **Files:**
 - Create: `docs/amendments/NNNN-socket-fallback-and-decline-delay.md`. `NNNN` is the next free number at the time: list `docs/amendments/` and search `spec-gaps.md` and the plan for numbers already reserved (0004 is reserved for 02's amendment even if its file does not exist yet; 0005 and 0006 exist; 07a, 07c, 09 and 10a take theirs the same way). Follow `docs/amendments/README.md`.
-- Modify: `docs/spec.md` (§13.1 macOS bullet; the §5.3 sentence on the 20–60 s delay; the status line's applied list), `docs/plans/m1-core-slice/spec-gaps.md` (rows #48 and #53: "amendment NNNN, written in 08a Task 0")
+- Modify: `docs/spec.md` (§13.1 macOS bullet; the §13.6 sentence that lists the owner socket's paths; the §5.3 sentence on the 20–60 s delay; the status line's applied list), `docs/plans/m1-core-slice/spec-gaps.md` (rows #48 and #53: "amendment NNNN, written in 08a Task 0")
 
 The amendment states two rules.
-- **Third socket tier and directory policy (gap #48).** If neither §13.1 macOS path fits `sun_path` (byte length + 1 ≤ 104), the socket is `/tmp/bkbus-<uid>/api/api.sock` (the owner socket uses the same tiers, §13.2). The tier is chosen by length only. The tier's own directories (tier 1 `bearingkind-bus-api/`; tier 2 `.bearingkind-bus/` and `api/`; tier 3 `bkbus-<uid>/` and `api/`; for a path set explicitly, the socket's parent) are real directories (no symlink), owned by the bus's UID, mode exactly `0700`; the bus creates a missing one, a client never does. The socket's directory holds nothing but the socket. Ancestors above them are checked, never changed: one owned by the UID must be a real directory not writable by group or others; the first not owned by the UID, after resolving links, must be root-owned and sticky if others may write it. Bus and clients refuse anything else before binding or connecting. Text is 00 "Processes", "Directory policy".
+- **Third socket tier and directory policy (gap #48).** If neither §13.1 macOS path fits `sun_path` (byte length + 1 ≤ 104), the socket is `/tmp/bkbus-<uid>/api/api.sock`. The owner socket uses the same three tiers with its own names (§13.6: `~/Library/Application Support/bearingkind-bus-owner/owner.sock`, `~/.bearingkind-bus/owner/owner.sock`, `/tmp/bkbus-<uid>/owner/owner.sock`), so the §13.6 sentence that lists its two macOS paths gains the third. The tier is chosen by length only. The tier's own directories (tier 1 `bearingkind-bus-api/`; tier 2 `.bearingkind-bus/` and `api/`; tier 3 `bkbus-<uid>/` and `api/`; the owner names likewise; for a path set explicitly, the socket's parent) are real directories (no symlink), owned by the bus's UID, mode exactly `0700`; the bus creates a missing one, a client never does. The socket's directory holds nothing but the socket. Ancestors above them are checked before the bus creates anything, and never changed. Every component of the path is examined without following it (`lstat`), from `/` down: a directory owned by the UID must not be writable by group or others; a directory owned by another UID must be root-owned and, if others may write it, sticky; a symlink is accepted only if it is one of the system aliases `/tmp`, `/var` and `/etc` (to `private/tmp`, `private/var`, `private/etc`), is owned by root and sits in a root-owned directory not writable by others, and its target is then checked by the same rules. Any other symlink in the path is refused, whatever it points to. Bus and clients refuse anything else before binding or connecting. Text is 00 "Processes", "Directory policy" (round 3 #13).
 - **Decline delay capped by the five-minute limit (gap #53).** The random 20–60 s delay before `paired { approved: false }` runs from the decision, but never past the pairing's five-minute limit (measured from the connection's TLS completion): at the limit the decline is delivered and the connection closed. A pairing with an undelivered decline does not expire silently.
 
-- [ ] **Step 1: Write the amendment** in the README format: **Finding** (§13.1 has no path for a home whose fallback is too long; the plan review, Sol round 2 #18 and #19: three diverging directory policies, and gap #53's open-ended delay outliving §5.1's five-minute limit); **Change** (the two rules above as spec text, with the section of each edit); **Why** (a fixed root under `/tmp` keeps every home usable and is checked like any other tier; rejected: refusing to start, `$TMPDIR` (per-login, not stable for clients), an unchecked `/tmp` path; for the delay, rejected: delivering after the limit, which keeps an unpaired connection beyond §5.1's bound); **Review** ("pending Sol" until Step 3).
-- [ ] **Step 2: Edit `docs/spec.md`** with the same text, keeping each edit to the sentences it touches, and add `NNNN` to the status line's applied list. Update rows #48 and #53 of `spec-gaps.md`.
+- [ ] **Step 1: Write the amendment** in the README format: **Finding** (§13.1 has no path for a home whose fallback is too long; the plan review, Sol round 2 #18 and #19: three diverging directory policies; Sol round 3 #13: a symlink judged by its target; and gap #53's open-ended delay outliving §5.1's five-minute limit); **Change** (the two rules above as spec text, with the section of each edit); **Why** (a fixed root under `/tmp` keeps every home usable and is checked like any other tier; rejected: refusing to start, `$TMPDIR` (per-login, not stable for clients), an unchecked `/tmp` path; a symlink is refused rather than judged by its target, because whoever controls the link chooses the target: only root-owned system aliases in a root-owned directory are trusted; for the delay, rejected: delivering after the limit, which keeps an unpaired connection beyond §5.1's bound); **Review** ("pending Sol" until Step 3).
+- [ ] **Step 2: Edit `docs/spec.md`** with the same text, keeping each edit to the sentences it touches (§13.1 for the API socket and the directory policy, §13.6 for the owner socket's third tier, §5.3 for the delay), and add `NNNN` to the status line's applied list. Update rows #48 and #53 of `spec-gaps.md`.
 - [ ] **Step 3: Sol review of the amendment.** Run it in the background.
 
 ```bash
@@ -73,10 +73,11 @@ ART=$(mktemp -d "${TMPDIR:-/tmp}/sol-NNNN.XXXXXX")
 git diff -- docs/spec.md docs/amendments > "$ART/diff"; cat docs/amendments/NNNN-socket-fallback-and-decline-delay.md >> "$ART/diff"
 cat > "$ART/prompt.md" <<EOT
 Review amendment NNNN (docs/amendments/NNNN-socket-fallback-and-decline-delay.md) and its spec edits in $ART/diff
-against docs/spec.md §5.1, §5.3, §13.1, §13.2 and §13.7, and docs/plans/m1-core-slice/00-architecture.md "Processes"
+against docs/spec.md §5.1, §5.3, §13.1, §13.2, §13.6 and §13.7, and docs/plans/m1-core-slice/00-architecture.md "Processes"
 and "Pairing". Work read-only. Check that the tier choice gives one answer for every home (byte lengths, non-ASCII
-homes), that the directory policy cannot be satisfied by a directory another UID controls or by a symlink, that
-a client and the bus apply the same rule, and that the capped decline delay keeps declines indistinguishable from
+homes), and is the same for the owner socket in §13.6; that the directory policy cannot be satisfied by a directory another
+UID controls, or by a symlink judged by its target (only the root-owned /tmp, /var and /etc aliases may be symlinks); that
+ancestors are checked before anything is created; that a client and the bus apply the same rule; and that the capped decline delay keeps declines indistinguishable from
 conflicts, refused names and discarded joins. Report numbered findings with severity, the spec text, the problem and the fix.
 EOT
 codex exec -m gpt-6.2-sol -s read-only -C "$PWD" -o "$ART/report.md" - < "$ART/prompt.md" > "$ART/log" 2>&1
@@ -112,13 +113,18 @@ pub fn api_socket_path(home: &Path, uid: u32) -> SocketPath;            // socke
 pub fn fits_sun_path(p: &Path) -> bool;                                 // p.as_os_str().len() + 1 <= 104 (bytes, not characters)
 pub fn data_dir(home: &Path) -> PathBuf;
 pub enum DirMode { Create, Verify }
+pub const TRUSTED_ALIASES: &[(&str, &str)] = &[("/tmp", "private/tmp"), ("/var", "private/var"), ("/etc", "private/etc")];
 /// 00 "Processes", "Directory policy", for the bus's UID (geteuid). Own directories (sp.own_dirs): each must be a real
 /// directory by lstat, owned by the UID, mode exactly 0700; Create makes a missing one with 0700 (mkdir, then lstat
 /// again), Verify never creates (missing → NotFound). The socket's directory holds nothing but sp.path's file name
-/// (Verify: at most the socket; Create: empty, or only a socket of that name). Ancestors of the outermost own directory,
-/// walking up: one owned by the UID must be a real directory (lstat) not writable by group or others; the first not
-/// owned by the UID is stat'ed through links and must be root-owned, and sticky if others may write it; the walk stops
-/// there. A missing ancestor is NotFound. Never changes an ancestor. Every error names the failing path.
+/// (Verify: at most the socket; Create: empty, or only a socket of that name). Ancestors of the outermost own directory
+/// are checked first, before Create makes anything: every component from "/" down is lstat'ed, never followed blindly.
+/// A directory owned by the UID must not be writable by group or others; a directory owned by another UID must be
+/// root-owned, and sticky if others may write it; a symlink is accepted only if it is in TRUSTED_ALIASES ("/tmp",
+/// "/var", "/etc", each to "private/<name>"), is root-owned and its parent is a root-owned directory not writable by
+/// others; its target is then walked by the same rules. Any other symlink is refused, whatever its target (round 3 #13).
+/// A missing ancestor is NotFound. Never changes an ancestor. Every error names the failing component as it is written
+/// in sp.path (e.g. /tmp/x/link, not /private/tmp/x/link).
 pub fn check_socket_dirs(sp: &SocketPath, mode: DirMode) -> io::Result<()>;
 // peer.rs
 pub struct PeerCred { pub uid: u32, pub pid: Option<i32> }
@@ -140,6 +146,12 @@ pub fn bind_unix(sp: &SocketPath) -> io::Result<tokio::net::UnixListener>;
 ```
 
 **Vector format** (normative for 08a, 10b and 11): `{ "version": 1, "cases": [ { "name", "socket": "api", "home", "uid", "path", "tier": 1 | 2 | 3, "ownDirs": [ … ] } ] }`. `path` and `ownDirs` are what `socket_path` with `short_root(uid)` gives; `ownDirs` outermost first. 10b may append cases with `"socket": "owner"`. Cases, with lengths in UTF-8 bytes: `tier1-typical` (`/Users/a`), `tier1-boundary` (a 46-byte home: the tier-1 path is exactly 103 bytes), `tier2-boundary-low` (47 bytes), `tier2-boundary-high` (73 bytes: tier-2 path exactly 103), `tier3-boundary` (74 bytes), `tier3-long` (200 bytes), `tier2-non-ascii` (a home of 47 bytes but fewer characters, using `é`: tier 2, not tier 1), `uid-zero` (uid 0, tier 3: `/tmp/bkbus-0/api/api.sock`). The file is written by hand in this task; the Rust test checks every case, so a wrong hand-computed length fails here first.
+
+The same file holds the **directory-policy cases** (round 3 #13), in a second array `"dirCases": [ { "name", "socket": "api" | "owner", "setup": [ … ], "check": "<path>", "expect": "ok" | { "refused": "<path>" } } ]`. Every path is relative to the case root `R`, a fresh `0700` directory made with `mkdtemp` under the literal `/tmp` (so every walk passes the `/tmp` alias). `setup` steps run in order: `{ "mkdir": <path>, "mode": "0700" }`, `{ "symlink": <path>, "to": <target> }` and `{ "bind": <path> }` (a Unix socket listening until the case ends). In `to` and `check`, `{root}` is `R`'s absolute path and `{rootName}` its last component. The runner then calls the Verify check on `check` as an explicit socket path (`SocketPath::explicit`; in TS, `ownFrom` is its parent): `"ok"` must pass; `{ "refused": p }` must fail with an error that names `R/p` as written (under `/tmp`, not `/private/tmp`) and is not NotFound. `socket` only records which socket the layout models; every runner (08a's, 10b's, 11's) runs every case, since the rule is the same. Cases written here:
+- `tmp-alias-accepted`: `mkdir s 0700`, `bind s/api.sock`; check `s/api.sock` → `"ok"` (the walk crosses the `/tmp` → `private/tmp` alias).
+- `user-symlink-to-sticky-root-dir`: `mkdir s 0700`, `bind s/api.sock`, `symlink link → /private/tmp`; check `link/{rootName}/s/api.sock` (it resolves to `s/api.sock` inside `R`) → `{ "refused": "link" }`. The link is the user's, so its target being root-owned and sticky proves nothing.
+- `symlink-in-home`: `mkdir h 0755`, `mkdir real 0700`, `mkdir real/s 0700`, `bind real/s/api.sock`, `symlink h/Library → {root}/real`; check `h/Library/s/api.sock` → `{ "refused": "h/Library" }`.
+- `symlinked-own-dir`: `mkdir real 0700`, `bind real/api.sock`, `symlink s → {root}/real`; check `s/api.sock` → `{ "refused": "s" }`.
 
 - [ ] **Step 1: Write failing tests**
 
@@ -170,7 +182,18 @@ pub fn bind_unix(sp: &SocketPath) -> io::Result<tokio::net::UnixListener>;
 #[test] fn tier2_both_own_dirs_checked() { /* tier-2 home: .bearingkind-bus 0700 but api/ 0711 → refused; .bearingkind-bus 0755 → refused */ }
 #[test] fn tier3_root_is_own_dir() { /* socket_path with a long home and root <tmp>/r: own_dirs [<tmp>/r, <tmp>/r/api]; <tmp>/r pre-created 0755 → refused */ }
 #[test] fn extra_entry_in_socket_dir_refused() { /* socket dir 0700 holding "other": Create and Verify fail */ }
-#[test] fn tmp_symlink_ancestor_resolved() { /* the walk passes /tmp → /private/tmp (root, sticky, o+w) for a tier-3 root under /tmp */ }
+#[test] fn dir_policy_matches_shared_vector() { // round 3 #13; shared with 10b and 11
+    for c in load("conformance/vectors/paths/socket-paths.json")["dirCases"].as_array().unwrap() {
+        let r = tempfile::Builder::new().prefix("bk").tempdir_in("/tmp").unwrap(); let _l = run_setup(r.path(), &c["setup"]);
+        let res = check_socket_dirs(&SocketPath::explicit(r.path().join(subst(s(c, "check"), r.path()))), DirMode::Verify);
+        match &c["expect"] { e if e == "ok" => res.unwrap(),
+            e => { let err = res.unwrap_err(); assert_ne!(err.kind(), io::ErrorKind::NotFound, "{}", s(c, "name"));
+                   assert!(err.to_string().contains(r.path().join(s(e, "refused")).to_str().unwrap()), "{}", s(c, "name")); } } } }
+#[test] fn vector_has_the_symlink_cases() { /* dirCases holds tmp-alias-accepted, user-symlink-to-sticky-root-dir and symlink-in-home */ }
+#[test] fn ancestors_checked_before_create() { // round 3 #13
+    /* R/link → /private/tmp; Create on explicit R/link/<R's name>/new/api.sock fails naming R/link, and R/new does not exist afterwards;
+       the same for a tier-3 SocketPath whose short root is R/link/<R's name>/r: R/r is not created */ }
+#[test] fn untrusted_symlink_refused_whatever_its_target() { /* R/t → /tmp (a user-owned link to the alias): refused naming R/t */ }
 // crates/bkbus-api/tests/peer.rs (real sockets in a short temp dir, same helpers)
 #[tokio::test] async fn spec_fallback_binds_and_accepts() {
     let t = short_tmp(); let home = t.path().join(pad_to(t.path(), 60)); mkdir_home(&home);   // a real home of exactly 60 bytes
@@ -205,7 +228,7 @@ pub fn bind_unix(sp: &SocketPath) -> io::Result<tokio::net::UnixListener>;
     assert_eq!(c.uid, unsafe { libc::geteuid() }); assert_eq!(c.pid, Some(std::process::id() as i32)); }
 ```
 
-`sock_in(t)` is `SocketPath::explicit(t.path().join("s/api.sock"))`. `FixedCreds` (a `CredSource` returning a fixed `PeerCred` or an error) lives in `bkbus_api::testing`, so 10b's accept-loop test uses the same one.
+`sock_in(t)` is `SocketPath::explicit(t.path().join("s/api.sock"))`. `run_setup(root, steps)` performs a `dirCases` setup and returns the bound listeners, kept alive until dropped; `subst(p, root)` replaces `{root}` and `{rootName}`. `FixedCreds` (a `CredSource` returning a fixed `PeerCred` or an error) lives in `bkbus_api::testing`, so 10b's accept-loop test uses the same one.
 
 - [ ] **Step 2: Run** `cargo test -p bkbus-proto --test paths && cargo test -p bkbus-api --features testing --test peer`. Expected: FAIL (items missing).
 - [ ] **Step 3: Implement** `paths.rs` (the vector file too), `peer.rs` and `testing::FixedCreds`. `bind_unix` calls `check_socket_dirs(sp, DirMode::Create)` first, then probes an existing socket with a blocking `std::os::unix::net::UnixStream::connect`: success means live (`AddrInUse`), `ECONNREFUSED` means stale (unlink), any other error is returned. Declare `pub mod paths; pub mod peer;` (and `#[cfg(feature = "testing")] pub mod testing;`) in `lib.rs` in this commit.
@@ -426,8 +449,8 @@ cargo clippy -p bkbus-proto -p bkbus-api --all-targets --features bkbus-api/test
 
 ## Sol review
 
-Same command shape as 08b's (below in `08b-pairing-sessions.md`), with this file as the brief and the focus: peer credentials checked after TLS or not at all; stale-socket handling that could unlink a live endpoint; a directory policy that differs from 00 "Processes" (own directories vs ancestors, symlinks, Create vs Verify) or a tier choice that differs from the vector; TLS pinning or exporter mistakes; error objects that leak more than `BusError::masked()`; JSON-profile failures that reach authorization; handshake and unpaired-connection limit bypasses. Record findings in `docs/plans/m1-core-slice/reviews/08a-sol.md`.
+Same command shape as 08b's (below in `08b-pairing-sessions.md`), with this file as the brief and the focus: peer credentials checked after TLS or not at all; stale-socket handling that could unlink a live endpoint; a directory policy that differs from 00 "Processes" (own directories vs ancestors, a symlink judged by its target instead of refused unless it is a root-owned system alias, Create making a directory before the ancestors are checked, Create vs Verify) or a tier choice that differs from the vector; TLS pinning or exporter mistakes; error objects that leak more than `BusError::masked()`; JSON-profile failures that reach authorization; handshake and unpaired-connection limit bypasses. Record findings in `docs/plans/m1-core-slice/reviews/08a-sol.md`.
 
 ## Handoff
 
-Update `handoff.md` in the unit's last commit: the commit range; the amendment number from Task 0; `bkbus_proto::paths` (`SocketPath`, `socket_path`, `check_socket_dirs`) and the vector `socket-paths.json` (10b adds `OWNER` and owner cases, 11 reads the file); `bkbus_api::peer::{Admission, bind_unix, CredSource, OsCreds}` and `testing::FixedCreds` (the peer admission path 08b and 10b reuse); `pairing_slot.rs`, the one file 08b Task 8 replaces; the `TestClient` WebSocket API; any change made to 00's signatures in this unit.
+Update `handoff.md` in the unit's last commit: the commit range; the amendment number from Task 0; `bkbus_proto::paths` (`SocketPath`, `socket_path`, `check_socket_dirs`, `TRUSTED_ALIASES`) and the vector `socket-paths.json` with its `cases` and `dirCases` (10b adds `OWNER` and owner cases of both kinds, 11 reads the file and runs every `dirCases` entry); `bkbus_api::peer::{Admission, bind_unix, CredSource, OsCreds}` and `testing::FixedCreds` (the peer admission path 08b and 10b reuse); `pairing_slot.rs`, the one file 08b Task 8 replaces; the `TestClient` WebSocket API; any change made to 00's signatures in this unit.

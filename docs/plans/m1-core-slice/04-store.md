@@ -186,6 +186,8 @@ CREATE TABLE pending_actions (                                            -- one
   conn_id INTEGER,                                                        -- delivered: the ConnId it went to (process-local; cleared at start)
   attempts INTEGER NOT NULL DEFAULT 0,
   execution_id TEXT,                                                      -- hosted: the execution started for it
+  hold_until_ms INTEGER,                                                  -- primary hold boundary (activation + 60 s, §10.4); NULL for none,
+                                                                          -- cleared by the first delivered attempt; never moved by a restart
   created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL);
 CREATE INDEX pending_actions_key ON pending_actions(component_key);
 CREATE INDEX pending_actions_notifier ON pending_actions(notifier);
@@ -211,7 +213,7 @@ CREATE TABLE action_wakes (                                               -- per
   final TEXT,                                                             -- WakeFinal kind (snake case) once final; NULL while open
   error_text BLOB,                                                        -- sealed: the recipient's ack error (≤ 1 KiB, sanitized)
   PRIMARY KEY (execution_id, ordinal));
-CREATE INDEX action_wakes_wake ON action_wakes(wake_id);
+CREATE UNIQUE INDEX action_wakes_wake ON action_wakes(wake_id);                -- one row per new wake: a repeat records no intent (round 3 #8)
 
 -- §8.6, Appendix E: breaker and outcomes
 CREATE TABLE breaker (
@@ -227,9 +229,9 @@ CREATE INDEX outcomes_by ON outcomes(grantee, listener_id, at_ms);
 CREATE TABLE outcome_counters (                                           -- never capped
   grantee TEXT NOT NULL, listener_id TEXT NOT NULL, outcome TEXT NOT NULL,
   total INTEGER NOT NULL, since_approval INTEGER NOT NULL, PRIMARY KEY (grantee, listener_id, outcome));
-CREATE TABLE outcome_minutes (                                            -- per-minute buckets for last24h (gap #38); pruned after 24 h
+CREATE TABLE outcome_minutes (                                            -- per-minute buckets for last24h (gap #38); pruned once a bucket ended 24 h ago
   grantee TEXT NOT NULL, listener_id TEXT NOT NULL, outcome TEXT NOT NULL,
-  minute INTEGER NOT NULL,                                                -- at_ms / 60_000; the bucket starts at minute * 60_000
+  minute INTEGER NOT NULL,                                                -- at_ms / 60_000; the bucket covers [minute * 60_000, (minute + 1) * 60_000)
   count INTEGER NOT NULL, PRIMARY KEY (grantee, listener_id, outcome, minute));
 
 -- §12.2, §12.4, §13.7: trace log and audit log
@@ -260,7 +262,7 @@ CREATE TABLE audit_refusals (                                             -- §1
 3. **The 24 h key boundary.** `wake_key` and `prune_wake_keys` agree that a key accepted exactly 24 h ago is expired. Test: `key_expiry_boundary_agrees_with_prune`.
 4. **A same-version change that keeps the schema hash** (a widened view, a policy or `doc` change) is a `Conflict` for topics; an entry may append a narrowing but nothing else. Tests in Task 3.
 5. **A bundle shared by two retained versions** survives the upgrade of one of them. Test: `shared_bundle_kept_until_last_reference`.
-6. **Counts that outlive the capped recent list.** `refusedDownstream.last24h` and `sinceApproval` come from counters and per-minute buckets, never from the 50-row list; `last24h` is off by less than one minute. Tests: `outcome_counts_outlive_recent_cap`, `last24h_trailing_boundary`.
+6. **Counts that outlive the capped recent list.** `refusedDownstream.last24h` and `sinceApproval` come from counters and per-minute buckets, never from the 50-row list; `last24h` never omits an outcome of the trailing 24 h and includes at most one minute of older ones (gap #38). Tests: `outcome_counts_outlive_recent_cap`, `last24h_trailing_boundary`.
 
 ---
 
@@ -549,7 +551,8 @@ fn reconcile_wakes_at_start(&mut self) -> Result<Vec<JournalRow /* before the ch
     // every open row (Accepted, Held, Delivered), keyless ones included, becomes Final(LostInRestart). For a row that was
     // never delivered (ever_delivered false), its key is released if the key row still names this wake_id; a delivered one keeps
     // its key (the wake may have arrived, §10.2). Returns the changed rows as they were. Final rows are untouched.
-    // Needs no earlier shutdown call. 09 reports each returned row once through on_wake_final
+    // Needs no earlier shutdown call. 09 reports each returned row once through on_wake_final and sets its trace node's outcome
+    // with trace_set_outcome (Task 10); this method writes no trace
 fn prune_journal(&mut self, before_ms: i64) -> Result<u32, StoreError>;
     // deletes final rows with accepted_at_ms <= before_ms; open rows stay until they are finaled
 // ReadTx
@@ -590,7 +593,8 @@ pub enum PendingState { Waiting, Delivered, Running, Done, Failed, Unknown }
     // component: Waiting (no current attempt) or Delivered (attempt_id and conn_id set); hosted: Waiting, Running, then Done, Failed or Unknown
 pub struct PendingActionRow { pub notification_id: String, pub action_id: String, pub notifier: String, pub trace_node_id: String, pub trace: Value,
     pub poster: Poster, pub data: Option<Value>, pub state: PendingState, pub attempt_id: Option<String>, pub conn_id: Option<u64>, pub attempts: u32,
-    pub execution_id: Option<String>, pub created_at_ms: i64, pub expires_at_ms: i64, pub updated_at_ms: i64 }
+    pub execution_id: Option<String>, pub hold_until_ms: Option<i64> /* primary hold boundary (07c); None: no hold */,
+    pub created_at_ms: i64, pub expires_at_ms: i64, pub updated_at_ms: i64 }
 pub enum ExecutionState { Pending, Running, Succeeded, Failed, Unknown }
     // Pending: created at activation, not yet running (runs 0); Running: a run started; the other three end a run
 pub struct ActionExecutionRow { pub execution_id: String, pub notification_id: String, pub action_id: String, pub grantee: String,
@@ -605,9 +609,11 @@ fn set_inbox_state(&mut self, id: &str, state: InboxState, failure: Option<&str>
 fn put_action_record(&mut self, r: &ActionRecordRow, per_notifier_cap: u32, total_cap: u32) -> Result<Vec<String>, StoreError>; // 50 / 1 000; returns evicted ids
 fn consume_action_record(&mut self, id: &str, action_id: &str, now_ms: i64) -> Result<Option<ActionRecordRow>, StoreError>; // None if consumed, expired or action unknown
 // WriteTx: pending actions (one per notification)
-fn put_pending_action(&mut self, p: &PendingActionRow, at_ms: i64) -> Result<(), StoreError>;    // same transaction as consume_action_record (§10.4)
+fn put_pending_action(&mut self, p: &PendingActionRow, at_ms: i64) -> Result<(), StoreError>;    // same transaction as consume_action_record (§10.4);
+    // stores p.hold_until_ms as given (07c computes it); read back through pending_action / pending_actions / pending_actions_for_key
 fn mark_action_delivered(&mut self, id: &str, attempt_id: &str, conn_id: u64, at_ms: i64) -> Result<(), StoreError>;
-    // component, from Waiting: state Delivered with attempt_id and conn_id, attempts + 1, updated_at_ms = at_ms; Conflict from any other state
+    // component, from Waiting: state Delivered with attempt_id and conn_id, attempts + 1, hold_until_ms cleared (the hold ends with the
+    // first delivered attempt, 00 "Action delivery"), updated_at_ms = at_ms; Conflict from any other state
 fn ack_pending_action(&mut self, id: &str, attempt_id: &str, conn_id: u64, at_ms: i64) -> Result<bool, StoreError>;
     // true only when the row is Delivered and both attempt_id and conn_id match the current delivery: state Done, updated_at_ms = at_ms;
     // otherwise false and no change. The 5 s deadline and record expiry are checked by 07c in the ack turn, before this call
@@ -628,7 +634,9 @@ fn record_action_handler_end(&mut self, execution_id: &str, outcome: Option<Outc
     // Conflict unless Running or if the handler end is already recorded for this run; NotFound if absent
 fn record_action_wake(&mut self, w: &ActionWakeRow) -> Result<(), StoreError>;
     // before the wakeId reaches the handler; inserts with w.delivered as given (07c passes the acceptance's delivered_now, so a wake
-    // delivered in its acceptance turn is never stored as undelivered); replaces (execution_id, ordinal)
+    // delivered in its acceptance turn is never stored as undelivered); replaces (execution_id, ordinal). 07c calls it only for a new
+    // wake (a repeat records no intent), so a wake_id is in at most one row: a wake_id already stored under another
+    // (execution_id, ordinal) is a Conflict (never a silent REPLACE of that row)
 fn mark_action_wake_delivered(&mut self, wake_id: &str) -> Result<bool, StoreError>;      // false if no row has that wake_id
 fn finish_action_wake(&mut self, wake_id: &str, final_kind: &str, error_text: Option<&str>) -> Result<bool, StoreError>;   // false if absent or final
 fn end_action_execution(&mut self, execution_id: &str, state: ExecutionState, outcome: Option<OutcomeKind>, code: Option<&str>, at_ms: i64) -> Result<(), StoreError>;
@@ -645,8 +653,8 @@ fn expire_notifications(&mut self, now_ms: i64) -> Result<Vec<String>, StoreErro
     // inbox rows and records past expiry, and the pending actions whose record expired (their action ends, §10.4); returns the notification ids
 fn reconcile_actions_at_start(&mut self) -> Result<ActionReconcile, StoreError>;
     // Delivered → Waiting with attempt_id and conn_id cleared (connections died with the process) and returned in `resume`, with every
-    // other Waiting row (a hosted one keeps its Pending execution); Running → Unknown, its execution Unknown, its inbox row OutcomeUnknown,
-    // returned in `unknown`. No shutdown call needed.
+    // other Waiting row (a hosted one keeps its Pending execution; hold_until_ms is kept unchanged: 07c fails a passed hold at start);
+    // Running → Unknown, its execution Unknown, its inbox row OutcomeUnknown, returned in `unknown`. No shutdown call needed.
 // ReadTx
 fn inbox(&self, limit: u32) -> Result<Vec<InboxRow>, StoreError>;
 fn inbox_entry(&self, id: &str) -> Result<Option<InboxRow>, StoreError>;
@@ -655,7 +663,7 @@ fn pending_action(&self, id: &str) -> Result<Option<PendingActionRow>, StoreErro
 fn pending_actions(&self) -> Result<Vec<PendingActionRow>, StoreError>;
 fn pending_actions_for_key(&self, key_spki: &[u8]) -> Result<Vec<PendingActionRow>, StoreError>;
 fn action_execution(&self, execution_id: &str) -> Result<Option<(ActionExecutionRow, Vec<ActionWakeRow>)>, StoreError>;
-fn action_wake_by_wake_id(&self, wake_id: &str) -> Result<Option<ActionWakeRow>, StoreError>;
+fn action_wake_by_wake_id(&self, wake_id: &str) -> Result<Option<ActionWakeRow>, StoreError>;   // at most one row (unique wake_id)
 ```
 This task creates `src/outcomes.rs` holding only `OutcomeKind` (Task 9), because `ActionExecutionRow` uses it; Task 9 adds the rest of that file. `OutcomeKind` is the stored Appendix E outcome; the router's classification of an invocation end is `EndClass` in `bkbus-core` (00), which never reaches the store.
 
@@ -668,16 +676,16 @@ This task creates `src/outcomes.rs` holding only `OutcomeKind` (Task 9), because
   - `inbox_content_and_failure_sealed` (`XorSealer` sees `inbox`; raw bytes differ);
   - `inbox_states_roundtrip` (`set_inbox_state` to each of `Shown`, `Acted`, `Dismissed`, `Stale`, `FailedAction` with a failure text, and `OutcomeUnknown`; `inbox_entry` reads each back, the failure only with `FailedAction`);
   - `record_keeps_poster_and_context` (a `Poster::Hosted { listener_id, code_hash }` record and a `Poster::Component { component_key }` record read back with their `Poster` and `context` equal; the pending action created from each copies the poster);
-  - `component_delivery_bound_to_attempt_and_connection` (a `Component` pending action, `Waiting`, created at t0; `mark_action_delivered(id, "a1", 7, t1)` → `Delivered`, attempts 1, `updated_at_ms == t1`; a second `mark_action_delivered` → Conflict; `ack_pending_action(id, "a0", 7, t2)` → `false`; `ack_pending_action(id, "a1", 8, t2)` (right attempt, other connection) → `false`, still `Delivered` with `updated_at_ms == t1`; `withdraw_action_delivery(id, "a1", t3)` → `Waiting`, attempt and conn cleared; `ack_pending_action(id, "a1", 7, t3)` on the `Waiting` row → `false`; `mark_action_delivered(id, "a2", 8, t4)`, `ack_pending_action(id, "a2", 8, t5)` → `true`, `Done`, `updated_at_ms == t5`);
+  - `component_delivery_bound_to_attempt_and_connection` (a `Component` pending action, `Waiting`, created at t0 with `hold_until_ms: Some(t0 + 60_000)`, which `pending_action` reads back; `mark_action_delivered(id, "a1", 7, t1)` → `Delivered`, attempts 1, `updated_at_ms == t1`, `hold_until_ms == None`; a second `mark_action_delivered` → Conflict; `ack_pending_action(id, "a0", 7, t2)` → `false`; `ack_pending_action(id, "a1", 8, t2)` (right attempt, other connection) → `false`, still `Delivered` with `updated_at_ms == t1`; `withdraw_action_delivery(id, "a1", t3)` → `Waiting`, attempt and conn cleared; `ack_pending_action(id, "a1", 7, t3)` on the `Waiting` row → `false`; `mark_action_delivered(id, "a2", 8, t4)`, `ack_pending_action(id, "a2", 8, t5)` → `true`, `Done`, `updated_at_ms == t5`);
   - `execution_pending_until_run` (`start_action_execution` → `Pending`, runs 0, no outcome; a second `start_action_execution` with the same ID → Conflict; `run_action_execution(id, t1)` → 1, `Running`; again while `Running` → Conflict; `end_action_execution(id, Failed, Some(Error), Some("not-running"), t2)` stores the outcome and code; `end_action_execution(id, Pending, ..)` → Conflict; `run_action_execution` on an unknown ID → NotFound);
   - `handler_end_recorded_while_running` (start and run an execution; `record_action_handler_end(id, Some(Ok), None, t2)` → state still `Running`, `handler_outcome == Some(Ok)`, `handler_ended_at_ms == Some(t2)`; a second call → Conflict; `end_action_execution(id, Succeeded, Some(Ok), None, t3)` ends it; on a `Pending` execution → Conflict; `run_action_execution` again (a rerun) clears `handler_ended_at_ms`; `record_action_handler_end(id, None, Some("expired"), t4)` stores no outcome and the code);
-  - `execution_records_wake_intent` (start and run an execution; `record_action_wake` ordinal 0 with a default key, a payload and `delivered: false`, ordinal 1 with an explicit key and `delivered: true`; `mark_action_wake_delivered` on the first and `finish_action_wake` with `acked_error` and text "conflict"; a second `finish_action_wake` → `false`; `action_execution` returns both rows with their keys, targets, payloads and `delivered` true; `action_wake_by_wake_id` finds each; the payload and error text are sealed);
+  - `execution_records_wake_intent` (start and run an execution; `record_action_wake` ordinal 0 with a default key, a payload and `delivered: false`, ordinal 1 with an explicit key and `delivered: true`; `mark_action_wake_delivered` on the first and `finish_action_wake` with `acked_error` and text "conflict"; a second `finish_action_wake` → `false`; `action_execution` returns both rows with their keys, targets, payloads and `delivered` true; `action_wake_by_wake_id` finds each; the payload and error text are sealed; `record_action_wake` at ordinal 2 with ordinal 0's `wake_id` → Conflict, and ordinal 0's row is unchanged);
   - `action_wake_delivered_flag_persists` (on `disk_store(tempdir)`: `record_action_wake` w1 with `delivered: true` (delivered in its acceptance turn) and w2 with `delivered: false`, no `mark_action_wake_delivered` call; drop and reopen; `action_wake_by_wake_id` gives w1 `delivered` true and w2 false);
   - `rerun_reuses_execution_id` (after run 1 ends `Succeeded` with one recorded wake, `run_action_execution` with the same ID returns 2, state `Running`, outcome and code cleared; the wake of run 1 is still there);
   - `retired_key_discards_its_actions` (records and pending actions of key K go, those of key L stay);
   - `old_version_records_discarded_at_activation` (automation `a` has records posted by code hash h1 and h2: `discard_action_records_of_version("a", &h1)` returns and removes only h1's; another automation's records with h1 stay);
   - `revoked_notify_discards_records_and_pending`;
-  - `reconcile_actions_after_reopen_without_shutdown` (on `disk_store(tempdir)`: one `Delivered` component action, one `Waiting` hosted action with a `Pending` execution, one `Running` hosted action with its `Running` execution; drop and reopen; `reconcile_actions_at_start` puts the first two in `resume` (the first now `Waiting` with `attempt_id` and `conn_id` `None`; the second's execution still `Pending`), the third in `unknown`, with its execution `Unknown` and its inbox row `OutcomeUnknown`).
+  - `reconcile_actions_after_reopen_without_shutdown` (on `disk_store(tempdir)`: one `Delivered` component action, one `Waiting` component action with `hold_until_ms: Some(h)`, one `Waiting` hosted action with a `Pending` execution, one `Running` hosted action with its `Running` execution; drop and reopen; `reconcile_actions_at_start` puts the first three in `resume` (the first now `Waiting` with `attempt_id` and `conn_id` `None`; the second still with `hold_until_ms == Some(h)`; the third's execution still `Pending`), the fourth in `unknown`, with its execution `Unknown` and its inbox row `OutcomeUnknown`).
 - [ ] **Steps 2–5**, commit `04: inbox, action records, pending actions, executions`.
 
 ### Task 9: rolling windows, breaker, outcomes
@@ -716,15 +724,15 @@ fn add_outcome(&mut self, grantee: &str, listener_id: &str, at_ms: i64, kind: Ou
     // RefusedDownstream kind's counters: outcome_counts(.., RefusedDownstream, ..)
 fn reset_outcomes_since_approval(&mut self, grantee: &str) -> Result<(), StoreError>;          // 07a calls it when a new automation version is approved
 fn prune_outcome_minutes(&mut self, before_ms: i64) -> Result<u32, StoreError>;
-    // deletes buckets whose minute start (minute * 60_000) <= before_ms; called with now_ms - 86_400_000, the same rule last24h uses
+    // deletes buckets whose minute end ((minute + 1) * 60_000) <= before_ms; called with now_ms - 86_400_000, the same rule last24h uses
 fn put_breaker(&mut self, b: &BreakerRow) -> Result<(), StoreError>;
 fn delete_breaker(&mut self, grantee: &str, listener_id: &str) -> Result<(), StoreError>;
 // ReadTx
 fn recent_outcomes(&self, grantee: &str, listener_id: Option<&str>, limit: u32) -> Result<Vec<OutcomeRow>, StoreError>; // newest first
 fn outcome_counts(&self, grantee: &str, listener_id: Option<&str>, kind: OutcomeKind, now_ms: i64) -> Result<OutcomeCounts, StoreError>;
-    // listener_id None sums the grantee's listeners (Appendix E is per automation). last24h = the sum of the minute buckets whose
-    // start (minute * 60_000) is > now_ms - 86_400_000: the outcomes of the trailing 24 h, minus at most the first minute's
-    // (error under one minute, gap #38)
+    // listener_id None sums the grantee's listeners (Appendix E is per automation). last24h = the sum of every minute bucket whose
+    // end ((minute + 1) * 60_000) is > now_ms - 86_400_000: it never omits an outcome of the trailing 24 h and may include up to
+    // one minute of older ones (gap #38: an approximation of at most one minute, on the inclusive side)
 fn breaker(&self, grantee: &str, listener_id: &str) -> Result<Option<BreakerRow>, StoreError>;
 fn breakers(&self) -> Result<Vec<BreakerRow>, StoreError>;                                     // loaded at start
 ```
@@ -738,8 +746,8 @@ The breaker row has no "last act" field. Whether a failed invocation is refused 
   - `window_free_at_after_narrowed_cap` (20 weight-1 events at t0 + i min, i = 0..19; now = t0 + 20 min; the cap was narrowed to 10, so one more needs `need = 20 + 1 - 10 = 11`: `window_free_at(b, now - 3_600_000, 11) == Some(t0 + 10 min)`, the 11th oldest, while `window_oldest` is t0; at now' = t0 + 70 min, `window_sum(b, now' - 3_600_000)` is 9, so 9 + 1 ≤ 10 admits; at now' - 1 ms the sum is still 10);
   - `window_charge_survives_failed_later_write` (`write` 1 adds 1 000 and commits; `write` 2 adds 5 000 then returns `Err`; the sum is 1 000: a charge made before decoding stays even when a later step fails, 00 "Actor work boundary");
   - `backward_clock_jump_keeps_events_counted` (events at t0 + 30 min; query with now = t0, so since = t0 − 60 min: the future-dated events are counted and `window_prune(t0 - 3_600_000)` keeps them);
-  - `outcome_counts_outlive_recent_cap` (t0 a multiple of 60 000; 60 `RefusedDownstream` outcomes for one listener at t0 + i × 30 min, i = 0..59, plus 5 `Ok`; at now = t0 + 30 h: `recent_outcomes(.., 100)` has 50 rows; `total == 60`; `last24h == 47` (i = 13..59: minute start > t0 + 6 h); `since_approval == 60`; after `reset_outcomes_since_approval`, `since_approval == 0` and `total == 60`; `Ok` counts are separate);
-  - `last24h_trailing_boundary` (t a multiple of 60 000; `RefusedDownstream` outcomes at t, t + 30 s and t + 23 h 59 min, one listener: at now = t + 24 h − 1 ms, `last24h == 3`; at now = t + 24 h, `last24h == 1` (the minute starting at t has left, taking t + 30 s with it: the under-a-minute error); at now = t + 24 h + 1 min, `last24h == 1`; at now = t + 48 h, `last24h == 0`; `prune_outcome_minutes(t)` deletes the bucket of minute t only (returns 1) and `last24h` at t + 24 h is still 1; `total == 3` throughout);
+  - `outcome_counts_outlive_recent_cap` (t0 a multiple of 60 000; 60 `RefusedDownstream` outcomes for one listener at t0 + i × 30 min, i = 0..59, plus 5 `Ok`; at now = t0 + 30 h: `recent_outcomes(.., 100)` has 50 rows; `total == 60`; `last24h == 48` (i = 12..59: minute end > t0 + 6 h); `since_approval == 60`; after `reset_outcomes_since_approval`, `since_approval == 0` and `total == 60`; `Ok` counts are separate);
+  - `last24h_trailing_boundary` (t a multiple of 60 000; `RefusedDownstream` outcomes at t, t + 30 s and t + 23 h 59 min, one listener: at now = t + 24 h + 30 s, `last24h == 3` (t + 30 s is exactly 24 h old and is never omitted; t, 30 s older, rides with it: the inclusive error); at now = t + 24 h + 1 min − 1 ms, `last24h == 3`; at now = t + 24 h + 1 min, `last24h == 1` (minute t has ended 24 h ago); at now = t + 48 h − 1 ms, `last24h == 1`; at now = t + 48 h, `last24h == 0`; `prune_outcome_minutes(t + 1 min − 1 ms)` deletes nothing (returns 0); `prune_outcome_minutes(t + 1 min)` deletes the bucket of minute t only (returns 1) and `last24h` at t + 24 h + 1 min is still 1; `total == 3` throughout);
   - `outcome_row_keeps_delivery_id` (an outcome with `delivery_id: Some("d1")` comes back in `recent_outcomes` with it);
   - `outcome_counts_per_automation_sum_listeners` (two listeners of one grantee: `listener_id: None` sums them);
   - `outcomes_keep_no_text` (the `code` column holds only an error code string; the API takes no message);
@@ -755,7 +763,7 @@ The breaker row has no "last act" field. Whether a failed invocation is refused 
 pub struct TraceCaps { pub total: u32 /* 100 000 */, pub per_topic: u32 /* 20 000 */, pub per_publisher: u32 /* 30 000 */, pub max_age_ms: i64 /* 7 days */ }
 pub enum TokenStatus { Valid, Stale, Forged, Unverifiable, Ignored }
 pub struct ChainNode { pub key: bkbus_proto::ChainKey, pub grantee: String, pub listener_id: String }   // names stored next to each key (§12.2, #9)
-pub struct TraceRow { pub at_ms: i64, pub trace_id: String, pub node_id: String, pub kind: String /* event | wake | wake-final | notification | action | invocation | drop | denial | token */,
+pub struct TraceRow { pub at_ms: i64, pub trace_id: String, pub node_id: String, pub kind: String /* event | wake | notification | action | invocation | drop | denial | token */,
     pub generation: Option<String>, pub caused_by: Option<String>, pub hops: Option<u32>, pub chain: Vec<ChainNode>,
     pub topic: Option<String>, pub publisher: Option<String>, pub presenter: Option<String>, pub token_status: Option<TokenStatus>,
     pub linked_trace_id: Option<String>, pub record: Value }
@@ -764,6 +772,11 @@ fn trace_append(&mut self, row: &TraceRow, caps: &TraceCaps) -> Result<(), Store
 fn trace_set_token(&mut self, node_id: &str, presenter: &str, status: TokenStatus, stale_parent: Option<(&str /* trace ID */, &str /* node ID */)>)
     -> Result<bool, StoreError>;   // 07b's log_token_use with Node(id): sets presenter and token_status on that node's row and, for a stale
                                    // parent, linked_trace_id and record.staleParent {traceId, nodeId}; false if no row has node_id (evicted)
+fn trace_set_outcome(&mut self, node_id: &str, outcome: &str) -> Result<(), StoreError>;
+    // sets record.outcome on the existing row of node_id, in place: same seq, at_ms and every other column and record key. A wake's
+    // final outcome (09's kebab-case WakeFinal string), at normal finality and after reconcile_wakes_at_start; never a second row
+    // with the same node_id (00 "Trace codec", round 3 #11). No row (evicted by the caps) changes nothing and is not an error, so a
+    // wake final never fails its turn over a trimmed trace
 fn audit_append(&mut self, at_ms: i64, kind: &str, record: &Value) -> Result<(), StoreError>;
 fn audit_count_refusal(&mut self, at_ms: i64, grantee: &str, limit_name: &str) -> Result<(), StoreError>;   // +1 on (grantee, limit, at_ms / 60_000)
 // ReadTx
@@ -776,9 +789,11 @@ fn audit_refusals(&self, since_ms: i64) -> Result<Vec<(String, String, i64, u64)
 ```
 Audit kinds are plain strings chosen by their writers; the ones fixed so far: `pairing-request`, `pairing-conflict` and `pairing-approved` (08b, read back with `audit_by_kind`; 08b finds bindings past their 30 days with `removed_participants_before`), `manifest.installed` and `automation.approved` (07a).
 
+A node is appended once with `trace_append`; later facts about it (`trace_set_token`, `trace_set_outcome`) update that row in place. `reconcile_wakes_at_start` (Task 7) writes no trace: 09 calls `trace_set_outcome(wake_id, "lost-in-restart")` for each row it returns, in the same transaction, as it does at normal finality.
+
 Cap enforcement order on append: first the per-topic cap (delete that topic's oldest entries beyond it), then the per-publisher cap, then the total cap, then age. That way one busy topic or publisher evicts only its own entries first (§12.4). The caller guarantees that `record` holds no payload-like content. The store also rejects (`Corrupt`) any record with a top-level `payload`, `message`, `error`, `title`, `body` or `data` key, as a guard.
 
-- [ ] **Step 1: tests:** `busy_topic_evicts_only_itself` (caps total 10, per-topic 4: 8 entries on topic A and 2 on B → A has 4, B has 2), `per_publisher_cap`, `age_cap`, `trace_rejects_payload_like_keys`, `trace_row_keeps_chain_names_and_presenter` (a row with two `ChainNode`s, `presenter: "com.bearingkind.tasktray"` and `token_status: Forged` reads back equal), `stale_token_links_old_trace` (`token_status: Stale` with `linked_trace_id`; `trace(new)` returns it), `trace_set_token_marks_node` (append a node without token fields; `trace_set_token(node, "com.a", Stale, Some(("T0", "W1")))` → `true`, the row reads back with `presenter`, `token_status: Stale`, `linked_trace_id: "T0"` and `record.staleParent == {traceId: "T0", nodeId: "W1"}`; an unknown node ID → `false`), `trace_of_node_returns_whole_trace` (three nodes of trace T and one of trace U: `trace_of_node(<T's second node>)` returns T's three in order), `refusals_aggregate_per_minute` (three refusals in one minute and one in the next → two rows with counts 3 and 1), `audit_by_kind_filters` (two `pairing-conflict` entries and one `pairing-approved`: `audit_by_kind("pairing-conflict", 0)` returns the two, oldest first), and in `tests/open.rs` `sealed_columns_only_through_sealer` (Section acceptance).
+- [ ] **Step 1: tests:** `busy_topic_evicts_only_itself` (caps total 10, per-topic 4: 8 entries on topic A and 2 on B → A has 4, B has 2), `per_publisher_cap`, `age_cap`, `trace_rejects_payload_like_keys`, `trace_row_keeps_chain_names_and_presenter` (a row with two `ChainNode`s, `presenter: "com.bearingkind.tasktray"` and `token_status: Forged` reads back equal), `stale_token_links_old_trace` (`token_status: Stale` with `linked_trace_id`; `trace(new)` returns it), `trace_set_token_marks_node` (append a node without token fields; `trace_set_token(node, "com.a", Stale, Some(("T0", "W1")))` → `true`, the row reads back with `presenter`, `token_status: Stale`, `linked_trace_id: "T0"` and `record.staleParent == {traceId: "T0", nodeId: "W1"}`; an unknown node ID → `false`), `trace_set_outcome_updates_in_place` (append wake node `W1` with `caused_by`, hops 2, two `ChainNode`s and record `{ target: "p/e" }`, then `trace_set_token(W1, "com.a", Valid, None)`; `trace_set_outcome("W1", "acked")`; `trace_of_node("W1")` holds exactly one row with node ID `W1`, its original `seq`, `at_ms`, `caused_by`, hops, chain, presenter and token status, and `record == { target: "p/e", outcome: "acked" }`; `trace_set_outcome("W1", "lost-in-restart")` replaces the outcome on the same row; `trace_set_outcome("nope", "acked")` → `Ok`, no row added), `trace_of_node_returns_whole_trace` (three nodes of trace T and one of trace U: `trace_of_node(<T's second node>)` returns T's three in order), `refusals_aggregate_per_minute` (three refusals in one minute and one in the next → two rows with counts 3 and 1), `audit_by_kind_filters` (two `pairing-conflict` entries and one `pairing-approved`: `audit_by_kind("pairing-conflict", 0)` returns the two, oldest first), and in `tests/open.rs` `sealed_columns_only_through_sealer` (Section acceptance).
 - [ ] **Steps 2–5**, commit `04: trace and audit logs`.
 
 ---
@@ -805,7 +820,8 @@ a wake-key or action-delivery update that can change a row belonging to another 
 whose journal row is lost or finaled twice; wake_key and prune_wake_keys disagreeing at exactly 24 h; restart
 reconciliation that depends on a graceful shutdown or misses a keyless wake; a same-version topic or entry
 change the store accepts; a bundle deleted while a retained version still names it; counters derived from the
-capped recent list; a last24h off by more than one minute; window_free_at wrong for need > 1;
+capped recent list; a last24h that omits an outcome of the trailing 24 h or includes more than one minute of older ones;
+a trace node appended twice instead of updated in place; an action_wakes row for a repeated wake_id; window_free_at wrong for need > 1;
 payload-like content written outside the sealer or into the trace log; SQL that is wrong under NULLs or
 concurrent readers. Report numbered findings with severity, file:line, the problem and the fix.
 EOF

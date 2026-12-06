@@ -33,7 +33,8 @@
 - Additions owned by this unit (no change to 00's signatures):
   - `bkbus-runtime` cargo feature `test-entropy`: `EntropySource::Script` (00), implemented in Task 4.
   - `bkbus-runtime` cargo feature `entry-marker` (used only by 06's signed-worker measurement): at the first `remaining-ms` call of each invocation the runtime calls `host.log(LogLevel::Debug, "bkbus-entry-marker <ns>")`, where `<ns>` is `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`, a system-wide monotonic clock the bus side can compare against. This is the spike's corrected marker (handler entry = first `remaining-ms`). Never enabled in a production worker.
-  - `limits::check_code_size(len: u64) -> Result<(), LoadError>` (`pub(crate)`): `CodeTooLarge(len)` when `len > MAX_CODE_BYTES`. `compile_component` calls it here; 05b's `compile_js` calls it on the encoded map, so both kinds share one limit (00: `MAX_CODE_BYTES`).
+  - `limits::check_code_size(len: u64) -> Result<(), LoadError>` (`pub(crate)`): `CodeTooLarge(len)` when `len > MAX_CODE_BYTES` (16 MiB, the §9.2 component limit). Only `compile_component` calls it.
+  - `limits::check_grantee_code_size(total: u64) -> Result<(), LoadError>` (`pub(crate)`): `CodeTooLarge(total)` when `total > MAX_GRANTEE_CODE_BYTES` (32 MiB, §9.2 "a grantee's compiled code is limited to 32 MiB in total"). 05b's `compile_js` calls it on the encoded bytecode map: §9.2 sets no per-module JavaScript cap, so a single JavaScript module is refused only when it alone exceeds the grantee total (00, spec-gaps #67). 07a/07b check the sum of a `WorkerSpec`'s modules against the same constant in `bkbus-core`.
   - `engine_build()` (00): `"<wasmtime version>/<config digest>/<jsrt part>"`. The config digest is the first 16 hex digits of the SHA-256 of the run engine's settings written as sorted `key=value` lines (`engine_config.rs`, Task 3). The jsrt part is `"nojsrt"` in this unit; 05b Task 1 replaces it with the first 16 hex digits of the jsrt artifact's SHA-256.
 
 `Host` is as in 00. `remaining_ms`, `time_zone` and `utc_offset_minutes` are answered from `InvokeOptions` inside the runtime, so the worker's `Host` implementation receives only KV, log and act calls. Those three methods stay on the trait for dry runs.
@@ -42,7 +43,7 @@
 
 **Files:** create `crates/bkbus-types/{Cargo.toml,src/lib.rs}` and `crates/bkbus-types/tests/types.rs`; add the crate to the workspace.
 
-The crate holds exactly the types and constants of 00's **bkbus-types** block (including `MAX_CODE_BYTES` and `FRAME_OVERHEAD`, which 06's `MAX_FRAME` adds up), with `serde` derives, `Debug, Clone, PartialEq, Eq`, and `thiserror::Error` on `LoadError`. Dependencies: `serde` and `thiserror` only (`postcard` as a dev-dependency). Rules, so every type stays postcard-compatible: no `serde_json::Value` (JSON crosses as text), no `#[serde(untagged)]`, `flatten` or `skip_serializing_if` (postcard is not self-describing and cannot skip fields). Methods: `HandlerMode::may_act` (`Dispatch` and `Action` true, `Collect` and `Pipe` false) and `Handler::mode`.
+The crate holds exactly the types and constants of 00's **bkbus-types** block (including `MAX_CODE_BYTES`, `MAX_GRANTEE_CODE_BYTES` and `FRAME_OVERHEAD`; 06's `MAX_FRAME` is `MAX_GRANTEE_CODE_BYTES + FRAME_OVERHEAD`), with `serde` derives, `Debug, Clone, PartialEq, Eq`, and `thiserror::Error` on `LoadError`. Dependencies: `serde` and `thiserror` only (`postcard` as a dev-dependency). Rules, so every type stays postcard-compatible: no `serde_json::Value` (JSON crosses as text), no `#[serde(untagged)]`, `flatten` or `skip_serializing_if` (postcard is not self-describing and cannot skip fields). Methods: `HandlerMode::may_act` (`Dispatch` and `Action` true, `Collect` and `Pipe` false) and `Handler::mode`.
 
 `LoadError`'s `Display` is the reason text that `register` and proposals report (§9.2: "naming the module and the reason"). Pinned texts:
 
@@ -53,14 +54,14 @@ The crate holds exactly the types and constants of 00's **bkbus-types** block (i
 | `NoHandler` | `exports no handler interface` |
 | `TooManyFunctions(n)` | `has {n} functions (limit 10000)` |
 | `FunctionTooLarge { index, bytes }` | `function {index} has a body of {bytes} bytes (limit 262144)` |
-| `CodeTooLarge(n)` | `compiles to {n} bytes of code (limit {MAX_CODE_BYTES})`, that is `… (limit 16777216)` |
+| `CodeTooLarge(n)` | `compiles to {n} bytes of code (limit {MAX_CODE_BYTES} for a component, {MAX_GRANTEE_CODE_BYTES} for a grantee's code in total)`, that is `… (limit 16777216 for a component, 33554432 for a grantee's code in total)`. One text for both limits, since `CodeTooLarge` carries only the size. |
 | `JsSyntax(m)` | `syntax error: {m}` |
 | `JsImport(m)` | `import error: {m}` |
 | `JsEvaluation(m)` | `top-level evaluation failed: {m}` (variant requested for 00 by 05b Task 4: a module that throws while its top level is evaluated) |
 | `FuelExhausted` | `compile fuel budget exhausted` |
 | `Engine(m)` | `engine error: {m}` |
 
-- [ ] **Step 1: tests** `postcard_roundtrip_every_type` (one value of every type and every enum variant, `postcard::to_stdvec` then `from_bytes`, equal); `may_act_by_mode`; `handler_mode_matches_variant` (each `Handler` variant gives its `HandlerMode`); `load_error_display` (the table above, one assertion per row); `code_limits` (`MAX_CODE_BYTES == 16 << 20`, `FRAME_OVERHEAD == 1 << 20`).
+- [ ] **Step 1: tests** `postcard_roundtrip_every_type` (one value of every type and every enum variant, `postcard::to_stdvec` then `from_bytes`, equal); `may_act_by_mode`; `handler_mode_matches_variant` (each `Handler` variant gives its `HandlerMode`); `load_error_display` (the table above, one assertion per row); `code_limits` (`MAX_CODE_BYTES == 16 << 20`, `MAX_GRANTEE_CODE_BYTES == 32 << 20`, `FRAME_OVERHEAD == 1 << 20`).
 - [ ] **Step 2:** `cargo test -p bkbus-types` → FAIL (crate missing).
 - [ ] **Step 3:** implement.
 - [ ] **Step 4:** PASS, and `cargo clippy -p bkbus-types -- -D warnings` clean. **Step 5:** commit `05a: bkbus-types`.
@@ -138,6 +139,7 @@ The worker implements every D.2 interface itself, through `wasmtime::component::
   - `no_handler`: a component exporting only `wasi:cli/run` → `NoHandler`.
   - `handlers_detected`: `lupe-mail-rust` → `HandlerSet { dispatch: true, collect: false, pipe: false, action: false }`. `probe-rust` → all four true. A WAT component that exports all four plus `wasi:cli/run` → all four true, and `run` is ignored.
   - `code_too_large`: covered by a unit test of `limits::check_code_size`, because a real 16 MiB fixture is impractical: `MAX_CODE_BYTES + 1` → `CodeTooLarge(MAX_CODE_BYTES + 1)`, `MAX_CODE_BYTES` → `Ok`.
+  - `grantee_code_too_large` (unit test of `limits::check_grantee_code_size`): `MAX_GRANTEE_CODE_BYTES + 1` → `CodeTooLarge(MAX_GRANTEE_CODE_BYTES + 1)`; `MAX_GRANTEE_CODE_BYTES` → `Ok`; `MAX_CODE_BYTES + 1` → `Ok` (the component limit does not apply here).
   - `compiled_module_fields`: `compile_component(lupe)` gives `kind == Component`, `entry == None` and `engine_build == engine_build()`.
   - `load_rejects_other_engine_build`: the same `CompiledModule` with `engine_build` changed → `load` returns `LoadError::Engine("compiled for engine build …")` without calling `Component::deserialize`.
   - `no_file_deserialization`: reads every file under `crates/bkbus-runtime/src/` and asserts none contains `deserialize_file` or `std::fs` (compiled code reaches the runtime only as bytes from the bus channel, 06; there is no cache directory in the slice).
@@ -195,4 +197,4 @@ Verify each finding. Record it as fixed or declined, with a reason, in `docs/pla
 
 ## Handoff
 
-Update `handoff.md` in the last commit: the commit range; that `bkbus-types` landed (03, 06 and 07a import it); the exact `LoadError` texts if they changed; the fixture components and their ops (`probe-rust` is the test component for 06); the features `test-entropy` and `entry-marker`; that `load` of JavaScript is a stub until 05b Task 4; that 05b's `compile_js` must call `limits::check_code_size` on its encoded map.
+Update `handoff.md` in the last commit: the commit range; that `bkbus-types` landed (03, 06 and 07a import it); the exact `LoadError` texts if they changed; the fixture components and their ops (`probe-rust` is the test component for 06); the features `test-entropy` and `entry-marker`; that `load` of JavaScript is a stub until 05b Task 4; that 05b's `compile_js` must call `limits::check_grantee_code_size` (not `check_code_size`) on its encoded map.

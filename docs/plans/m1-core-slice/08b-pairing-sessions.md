@@ -132,13 +132,15 @@ pub struct PairingConflict { pub record_id: String, pub at_ms: i64, pub particip
 pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewhere }
 // Node (00): pairing_begin(req, PairingConn) -> Result<PairingHandle, BusError>;
 //   #[cfg(any(feature = "testing", feature = "dev-approval"))] pending_pairings, confirm_pairing, pairing_conflicts
-// Pairings (RouterPart, part order 07b Dispatch, 08b Pairings, 09 Wakes, 07c Actions): on_tick, on_conn_closed, shutdown, finish_turn
+// Pairings (RouterPart, part order 07b Dispatch, 08b Pairings, 09 Wakes, 07c Actions): on_tick, on_conn_closed and shutdown return
+//   TurnResult<()> (00 "Router parts and hooks", round 3 #1): a store write uses `?`, and the router rolls the whole turn back on the
+//   first Refusal; finish_turn stays infallible and only applies or drops the stage
 #[cfg(feature = "dev-approval")] pub(crate) fn dev_rows(&self) -> Vec<DevRequest>;   // merged at 07a's ext(08b) line in Node::dev_requests
 ```
 
 `dev_rows` gives, per 00 "Owner wire types": one `DevRequest { id: pairing ID, kind: Pairing, grantee: participant ID, code: Some(code), rows: [one row, shown {kind: "pairing", rowKey: pairing ID, participantId, component, name}, state Open, approvable false] }` per `Revealed` pairing with no owner decision (decided only by `confirm_pairing`; a `dev_decide` naming it is `not-permitted`), and one `DevRequest { id: audit record ID, kind: PairingConflict, rows: [one Informational row, shown {kind: "pairing-conflict", rowKey: audit record ID, participantId, component, reason}] }` per conflict record. 10b's `dev.requests` reads them through `Node::dev_requests` and adds nothing.
 
-**Staging (00 "Router parts and hooks").** `Pairings` changes its registry only through a per-turn stage: new pairings, state moves, owner and component confirmations, decline schedules, removals, and the `PairingEvent`s to send. `finish_turn(true)` applies the stage and then sends the staged events; `finish_turn(false)` drops it. A rolled-back turn leaves no pairing, no state move and no event. Session reservations are staged in `ctx.sessions` the same way.
+**Staging (00 "Router parts and hooks").** `Pairings` changes its registry only through a per-turn stage: new pairings, state moves, owner and component confirmations, decline schedules, removals, and the `PairingEvent`s to send. `finish_turn(true)` applies the stage and then sends the staged events; `finish_turn(false)` drops it. A rolled-back turn leaves no pairing, no state move and no event. Every `PairingCmd` handler returns `TurnResult<T>`, and the hooks return `TurnResult<()>` (00), so a store failure in any of them (an audit append, the commit's inserts) aborts the turn through the same rollback. Session reservations are staged in `ctx.sessions` the same way.
 
 **The state machine.** The registry is actor state (`pairing::Pairings`), keyed by pairing ID and by `ConnId`. Each pairing moves through `AwaitCommit → AwaitReveal → Revealed { owner: Option<bool>, component_confirmed: bool } → Committed | Declined { deliver_at } | Withdrawn | Expired`. Every command names the `ConnId` (from the handle) and the `pairingId` (from the message); a pairing ID that is not the active one of that connection, a second `pair` on the connection, or any message out of order is `Close`, and a `Close` fault changes nothing. Commands are handled one at a time in the actor, so the following never race:
 
@@ -315,7 +317,7 @@ The rate-limit tests close each pairing before the next (`close()`), so the 8-co
 
 **Files:**
 - Modify: `crates/bkbus-api/src/pairing_slot.rs` (08a's opaque slot: this task replaces its body; `conn.rs` is unchanged), `crates/bkbus-api/src/testing.rs` (`pair_until_code`, `pair_confirm`)
-- Create: `crates/bkbus-api/tests/common/mod.rs` (`client_paired(&tn, id) -> TestClient`, which runs the real pairing and confirms with `Node::confirm_pairing`)
+- Create: `crates/bkbus-api/tests/common/mod.rs` (`client_paired(&tn, id) -> TestClient`, which runs the real pairing, confirms with `Node::confirm_pairing`, waits for `paired: true` and returns the connection that paired, now a session)
 - Test: `crates/bkbus-api/tests/pairing.rs`
 
 **Interfaces:**
@@ -339,9 +341,8 @@ The slot, driven by 08a's connection task in `Unpaired`:
     node.confirm_pairing(&id, &code, true).await.unwrap();
     assert_eq!(c.call("pairConfirm", json!({"pairingId": id})).await.unwrap(), json!({}));
     assert_eq!(c.next_notification(1.s()).await.unwrap(), ("paired".into(), json!({"pairingId": id, "approved": true})));
-    assert!(c.call("grants", json!({})).await.is_ok());                            // same connection is a session
-    let mut c2 = TestClient::connect(&sock, &c.key_pkcs8, Some(c.bus_spki.clone())).await.unwrap();
-    assert_eq!(c2.hello().await["paired"], true); }
+    let mut c2 = TestClient::connect(&sock, &c.key_pkcs8, Some(c.bus_spki.clone())).await.unwrap();   // a reconnect is paired
+    assert_eq!(c2.hello().await["paired"], true); }   // a call on the same connection needs Task 9's routing: grants_roundtrip
 #[tokio::test] async fn confirm_before_owner_waits_then_approves() { /* pairConfirm first, then the owner; paired arrives */ }
 #[tokio::test] async fn wrong_reveal_closes_and_never_enqueues() { /* commit to A, reveal B */ assert!(c.is_closed().await);
     assert!(node.pending_pairings().await.is_empty()); }
@@ -430,7 +431,8 @@ Decline timing in wire tests uses the node's test clock: advance 60 s, tick, the
     assert!(e["error"]["message"].as_str().unwrap().contains("JSON profile")); }
 #[tokio::test] async fn schema_failure_is_step_9() {
     /* the publisher publishes {"title": 5} on its own topic: -32020 whose message is the validator's, not "JSON profile" */ }
-#[tokio::test] async fn grants_roundtrip() { assert!(client_paired(&tn, "com.example.a").await.call("grants", json!({})).await.unwrap()["grants"].is_array()); }
+#[tokio::test] async fn grants_roundtrip() { // client_paired pairs on this connection, so the call runs on the connection that paired (§5.1)
+    assert!(client_paired(&tn, "com.example.a").await.call("grants", json!({})).await.unwrap()["grants"].is_array()); }
 #[tokio::test] async fn collect_refused_in_slice() {
     assert_eq!(c.call("collect", json!({"topic":"a.b/c","schemaVersion":1,"payload":{},"strategy":"all"})).await.unwrap_err()["code"], -32011); }
 #[tokio::test] async fn unknown_method() { assert_eq!(c.call("nope", json!({})).await.unwrap_err()["code"], -32601); }
