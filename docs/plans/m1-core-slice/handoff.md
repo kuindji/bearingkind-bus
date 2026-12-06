@@ -15,11 +15,16 @@
 2. Task 0 is amendment 0004, which Sol reviews before any hash vector is frozen. 05a Task 1 (`bkbus-types`) is small and comes before 03.
 3. Follow the same loop as 01: one commit per task, the acceptance commands, a Sol review in the background, `reviews/02-sol.md`, update this file, push.
 
-Next after 01 and the plan-revision session: unit 02 starts with amendment 0004 (Task 0), Sol-reviewed before any hash vector is frozen. 05a Task 1 (`bkbus-types`) is small and should come before 03.
+Next after 01: the plan revision has landed (commits `9ed5bba`, `c450b09`, `0a144d2`, `04a154b`), so unit 02 can start with amendment 0004 (Task 0), Sol-reviewed before any hash vector is frozen. Its status line keeps 0005 and 0006 (`Applied: 0001–0006`). 05a Task 1 (`bkbus-types`, now with `MAX_GRANTEE_CODE_BYTES` and `check_grantee_code_size`) is small and should come before 03.
 
-## Open items from Sol round 2 (`reviews/plan-sol-round2.md`)
+## Open items from the Sol plan reviews (rounds 2–5)
 
-Sol's verdict: 01 can start (its finding #1 is fixed in this commit); every other unit needs changes before its own session. Round-2 findings 2–25 are open (19 high), mostly seams between units revised in parallel. **Before unit 02 starts, run a plan-revision session** (it can run in parallel with 01, since it doesn't touch 01): verify each finding, fix 00 first (one owner type set for `DevDecision`/`ShownHashes` in `bkbus-proto`, one part order, a committed `CommandOutcome` that carries a public error, the trace codec signatures, the wake-key journal, the socket directory policy), then the units, record dispositions in `reviews/plan-sol-round2-disposition.md`, and have Sol re-review the delta. Verified by Claude: #1, #6, #8, #10.
+The revision session verified round-2 findings 2–25, fixed 00 first, then the units, ran a cross-unit pass, and had Sol re-review the delta three times (rounds 3, 4 and 5; reports `reviews/plan-sol-round3.md` to `round5.md`). Dispositions are in `reviews/plan-sol-round2-disposition.md` (round 2, unit-01 items, cross-unit pass) and `reviews/plan-sol-round3-disposition.md` (rounds 3, 4 and 5). Every finding was accepted and fixed; there are no deferred items. The items handed over from unit 01 (KV depth in 00 and 07b, the vector-format sentence, 11's `noncharacter` and base64 tests, the hash text-form gap #66 with 03's new Task 0 amendment) landed in `9ed5bba`.
+
+- **Not yet re-reviewed:** the round-5 fixes (`04a154b`). Sol's round-5 verdict already cleared 02, 04, 05a, 05b, 08a, 08b, 09, 10a and 10b to start; the round-5 fixes touched 00, 03, 05a, 05b, 06, 07a, 07b, 07c, 09 and 11. Before the first of 06/07a–c starts, run one short Sol pass on `0a144d2..04a154b` (focus: `Enqueued::ListenerSuspended`, kept close and begin failures, `AdmitRefusal::Unavailable`, the admit-pending-at-worker-death row, `CompiledModule.entry` as an index). 02 does not wait for it.
+- **Shared rules units must keep** (all in 00): hooks never keep, and poison is checked before every commit; internal reports and connection closes are kept and re-run until committed; the `EndClass` table is the one mapping for breaker, outcome, code and inbox; approvals compare the display projection first; the primary hold is monotonic while running.
+- **Amendments the units write** (the next free number each): 03 hash text form (#66), 07a gaps #12/#18, 07c #30, 08a socket tiers and directory policy (§13.6 too), 09, 10a owner methods.
+- Line 8 of this file ("confirm it landed before 02") is satisfied.
 
 ## Decisions already made (still binding)
 
