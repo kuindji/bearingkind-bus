@@ -17,11 +17,17 @@
 
 Next after 01: the plan revision has landed (commits `9ed5bba`, `c450b09`, `0a144d2`, `04a154b`), so unit 02 can start with amendment 0004 (Task 0), Sol-reviewed before any hash vector is frozen. Its status line keeps 0005 and 0006 (`Applied: 0001–0006`). 05a Task 1 (`bkbus-types`, now with `MAX_GRANTEE_CODE_BYTES` and `check_grantee_code_size`) is small and should come before 03.
 
-## Open items from the Sol plan reviews (rounds 2–5)
+## Open items from the Sol plan reviews (rounds 2–7)
 
 The revision session verified round-2 findings 2–25, fixed 00 first, then the units, ran a cross-unit pass, and had Sol re-review the delta three times (rounds 3, 4 and 5; reports `reviews/plan-sol-round3.md` to `round5.md`). Dispositions are in `reviews/plan-sol-round2-disposition.md` (round 2, unit-01 items, cross-unit pass) and `reviews/plan-sol-round3-disposition.md` (rounds 3, 4 and 5). Every finding was accepted and fixed; there are no deferred items. The items handed over from unit 01 (KV depth in 00 and 07b, the vector-format sentence, 11's `noncharacter` and base64 tests, the hash text-form gap #66 with 03's new Task 0 amendment) landed in `9ed5bba`.
 
-- **Round 6** (`reviews/plan-sol-round6.md`, on `0a144d2..04a154b`) cleared 03, 05a, 05b and 11. Its 11 findings (dead-connection routing during close retries, stale-version load failures, `Enqueued` handling, compile-attempt IDs, the pre-send worker-loss window, test ordering) are fixed in 00, 06, 07a, 07b, 07c and 09 (`reviews/plan-sol-round3-disposition.md`, "Round 6"). Those fixes are not re-reviewed: before 06 or 07a–c start, run one Sol pass on the round-6 commit. 02, 04, 05a, 05b, 08a, 08b, 10a and 10b do not wait for it.
+- **Round 6** (`reviews/plan-sol-round6.md`, on `0a144d2..04a154b`) cleared 03, 05a, 05b and 11. Its 11 findings (dead-connection routing during close retries, stale-version load failures, `Enqueued` handling, compile-attempt IDs, the pre-send worker-loss window, test ordering) are fixed in 00, 06, 07a, 07b, 07c and 09 (`reviews/plan-sol-round3-disposition.md`, "Round 6"). Commit `b8b9872`.
+- **Round 7** (`reviews/plan-sol-round7.md`, on `04a154b..b8b9872`) resolved round-6 items 1, 2, 8 and 11. Its 7 findings are fixed in 00, 06, 07b and 09 ("Round 7" in the same disposition file). They are:
+  - the version guard on load failures, stated everywhere 00 describes them;
+  - one pre-send boundary, the hand-off to the worker's writer;
+  - the ack sweep skips dead connections;
+  - four test fixes.
+  These fixes are narrow and not re-reviewed yet. Before 06 or 07a–c start, run one Sol pass on the round-7 commit. 02, 04, 05a, 05b, 08a, 08b, 10a and 10b do not wait for it.
 - **Shared rules units must keep** (all in 00): hooks never keep, and poison is checked before every commit; internal reports and connection closes are kept and re-run until committed; the `EndClass` table is the one mapping for breaker, outcome, code and inbox; approvals compare the display projection first; the primary hold is monotonic while running.
 - **Amendments the units write** (the next free number each): 03 hash text form (#66), 07a gaps #12/#18, 07c #30, 08a socket tiers and directory policy (§13.6 too), 09, 10a owner methods.
 - Line 8 of this file ("confirm it landed before 02") is satisfied.

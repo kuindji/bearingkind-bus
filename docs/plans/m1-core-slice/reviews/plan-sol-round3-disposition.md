@@ -77,3 +77,17 @@ Review: `plan-sol-round6.md`. Of the round-5 items, R4-8, R4-10, R4-11 and New 3
 | 9 | 00's breaker summary refers to the cause table. 06 adds a case with two overdue invocations. | 06 |
 | 10 | `publish_replies_before_delivery` holds the listener at admission and asserts that the reply arrives while it is blocked. | 07b |
 | 11 | 09's token-log test adds a masked denial, then a token-bearing oversized payload logged `too-large`. | 09 |
+
+## Round 7 (re-review of b8b9872): dispositions
+
+Review: `plan-sol-round7.md`. Round-6 items 1, 2, 8 and 11 are resolved. The others narrowed to the seven findings below. Claude checked each one, and all are accepted.
+
+| # | Decision | Units |
+|---|---|---|
+| 1 | The version guard is stated wherever 00 describes load failures: the `EndClass` `LoadFailed` row and "Worker authority". 07b's classification summary names it too. In the stale-version test, A is held before admission, because the real pool reports a load failure there (06 step 3). | 00, 07b |
+| 2 | There is one boundary between pre-send and in flight: the hand-off to the worker's writer, inside step 6's critical section. A frame handed off counts as sent, and `invokes_sent` counts hand-offs. If the write fails or the worker dies after the hand-off, the in-flight rows end the invocation once. "Written" was replaced by "handed to the writer" in 00 and in every 06 passage. The existing send gate sits before the hand-off, so it tests that boundary. | 00, 06 |
+| 3 | 09's ack sweep skips deliveries on a dead connection (`is_dead(conn)`). The kept close owns those deliveries and judges their deadline at `closed_at`. 00 and 09 state that `info(conn)` still returns the record. The boundary test now also fails the first retry: no `AckTimeout` and no re-offer follow, then the next retry re-offers. | 00, 09 |
+| 4 | `failed_compile_report_replay_is_noop` holds the compile until the event and `w` have both committed. Then it releases the compile and waits for the report. | 07b |
+| 5 | Integration tests compare the stored reason with the inner error's `Display`. A unit test inside `router/invoke.rs` (`load_failure_display_is_inner`) checks the `LoadFailure` wrapper. | 07b |
+| 6 | `publish_replies_before_delivery` wraps `publish` in a 2 s timeout. It uses FakeBackend's request and the absence of `fake.end` as its observables, not the Task 5 invocation record. | 07b |
+| 7 | `backstop_kills_every_overdue_invocation_own_deadline` warms the worker before `t0` and waits for the three reports under one 5 s outer timeout. | 06 |
