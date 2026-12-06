@@ -1,14 +1,19 @@
 # M1 core slice: handoff
 
-**State (2026-12-06):** the plan was revised for Sol's round 1 (25 findings, all accepted; `reviews/plan-sol-round1-disposition.md`) and re-reviewed by Sol (`reviews/plan-sol-round2.md`: 25 new findings, 19 high, see below). **No code exists yet.** The revision split four sections into units: 05a/05b, 07a/07b/07c, 08a/08b, 10a/10b. The index lists 17 units with their dependencies.
+**State (2026-12-06):** unit 01 is **done**: commits `a9e51b7`..the commit that adds `reviews/01-sol.md`, base `6b9cc02`. The workspace builds, `bkbus-json` is complete, and the JSON vectors are frozen. Sol reviewed it in four rounds (`reviews/01-sol.md`). It found nothing wrong in the scanner or the canonicalizer; the fixes were spec wording and vectors. The plan revision for Sol's plan round 2 (`reviews/plan-sol-round2.md`) runs in a parallel session and has not landed yet.
 
-## Next session: implement unit 01
+## Unit 01: what later units must know
 
-1. Read the index (`../m1-core-slice.md`), `00-architecture.md` in full, and `01-json.md`. You don't need the other units.
-2. Note the base commit (`git rev-parse HEAD`) for the review diff.
-3. Implement Tasks 1–4 of 01 in order (Task 2 starts with amendment 0005, the JSON nesting limit), one commit per task (`01: <what>`). Every commit builds: declare a module only in the commit that creates its file. The vector files are a frozen contract shared with the TS SDK (unit 11). Escape cases must contain literal backslash escapes in the text under test, and the depth and byte cases are committed literally.
-4. Run the acceptance commands at the bottom of 01, then the Sol review there (in the background, `-m gpt-6.2-sol`). Record dispositions in `reviews/01-sol.md`.
-5. Update this file in the unit's last commit (at most 40 lines): units done with their commit range, anything a later unit must know, open problems. Then push.
+- **Amendments 0005 and 0006 landed.** Every JSON text is nested at most 128 levels (`MAX_DEPTH`). A KV value is capped at 64 levels on its own (`MAX_KV_DEPTH`, checked with `bkbus_json::depth`), and a deeper write is `invalid-payload`. A `compareAndSet` whose request is valid but whose `expected.value` is deeper than 64 returns `ok: false`. Number tokens are rounded to binary64 before the range checks. base64 decoding accepts only the canonical form. B.4's `invalid-payload` row covers profile and nesting violations.
+- **Handed to the plan-revision session** (confirm it landed before 02): `MAX_KV_DEPTH`/`depth()` in 00's `bkbus-json` block; KV depth checks on every write path (05a/07b host calls, 08a API) with 64/65 and deep-`expected` tests; 00's vector-format sentence (decoding the file leaves the backslash escape in `text`); 11 gets the `noncharacter` error kind and canonical-base64 SDK tests; a spec-gaps row for how hashes are written as text in JSON (the plan uses 64 lowercase hex).
+- **Deviations from 01's text:** `ulid` 3 has `Ulid::generate()`, not `Ulid::new()`. `JsonError` and `JsonErrorKind` also derive `Clone, PartialEq, Eq`. `Hash::from_str` fails with `HashParseError`. The vector files carry extra cases beyond the minimum set, which Sol checked.
+- **Editing the vectors:** the tool layer that writes files can turn a `\uXXXX` escape into its character. Write escapes from code (`chr(92) + "u..."`), then check the decoded code points. `cargo xtask vectors` guards only profile validity, not intent.
+
+## Next session: unit 02 (after the plan revision lands)
+
+1. Read the index, `00-architecture.md`, `02-schema.md`, and this file.
+2. Task 0 is amendment 0004, which Sol reviews before any hash vector is frozen. 05a Task 1 (`bkbus-types`) is small and comes before 03.
+3. Follow the same loop as 01: one commit per task, the acceptance commands, a Sol review in the background, `reviews/02-sol.md`, update this file, push.
 
 Next after 01 and the plan-revision session: unit 02 starts with amendment 0004 (Task 0), Sol-reviewed before any hash vector is frozen. 05a Task 1 (`bkbus-types`) is small and should come before 03.
 
