@@ -1,0 +1,323 @@
+{
+ "version": 1,
+ "cases": [
+  {
+   "name": "dup-plain",
+   "text": "{\"a\":1,\"a\":2}",
+   "accept": false
+  },
+  {
+   "name": "dup-escaped",
+   "text": "{\"a\":1,\"\\u0061\":2}",
+   "accept": false
+  },
+  {
+   "name": "dup-surrogate-pair",
+   "text": "{\"😀\":1,\"\\ud83d\\ude00\":2}",
+   "accept": false
+  },
+  {
+   "name": "dup-nested-ok",
+   "text": "{\"a\":{\"a\":1}}",
+   "accept": true,
+   "canonical": "{\"a\":{\"a\":1}}"
+  },
+  {
+   "name": "lone-high",
+   "text": "\"\\ud800\"",
+   "accept": false
+  },
+  {
+   "name": "lone-low",
+   "text": "\"\\udc00x\"",
+   "accept": false
+  },
+  {
+   "name": "lone-high-then-char",
+   "text": "\"\\ud800a\"",
+   "accept": false
+  },
+  {
+   "name": "lone-high-then-non-low-escape",
+   "text": "\"\\ud800\\u0041\"",
+   "accept": false
+  },
+  {
+   "name": "nonchar-escaped-fdd0",
+   "text": "\"\\ufdd0\"",
+   "accept": false
+  },
+  {
+   "name": "nonchar-escaped-fdef",
+   "text": "\"\\ufdef\"",
+   "accept": false
+  },
+  {
+   "name": "nonchar-escaped-fffe",
+   "text": "\"\\ufffe\"",
+   "accept": false
+  },
+  {
+   "name": "nonchar-escaped-ffff",
+   "text": "\"\\uFFFF\"",
+   "accept": false
+  },
+  {
+   "name": "nonchar-escaped-plane1",
+   "text": "\"\\ud83f\\udfff\"",
+   "accept": false
+  },
+  {
+   "name": "nonchar-escaped-plane16",
+   "text": "\"\\udbff\\udffe\"",
+   "accept": false
+  },
+  {
+   "name": "nonchar-escaped-key",
+   "text": "{\"\\ufdd0\":1}",
+   "accept": false
+  },
+  {
+   "name": "near-nonchar-ok",
+   "text": "\"\\ufdcf\\ufdf0\\ufffd\"",
+   "accept": true,
+   "canonical": "\"﷏ﷰ�\""
+  },
+  {
+   "name": "surrogate-pair-escaped",
+   "text": "\"\\ud83d\\ude00\"",
+   "accept": true,
+   "canonical": "\"😀\""
+  },
+  {
+   "name": "escaped-key-canonical",
+   "text": "{\"\\u0062\":1,\"a\":2}",
+   "accept": true,
+   "canonical": "{\"a\":2,\"b\":1}"
+  },
+  {
+   "name": "raw-control-in-string",
+   "text": "\"a\u0001b\"",
+   "accept": false
+  },
+  {
+   "name": "raw-newline-in-string",
+   "text": "\"a\nb\"",
+   "accept": false
+  },
+  {
+   "name": "bad-escape",
+   "text": "\"\\x41\"",
+   "accept": false
+  },
+  {
+   "name": "short-unicode-escape",
+   "text": "\"\\u004\"",
+   "accept": false
+  },
+  {
+   "name": "int-max",
+   "text": "9007199254740991",
+   "accept": true,
+   "canonical": "9007199254740991"
+  },
+  {
+   "name": "int-min",
+   "text": "-9007199254740991",
+   "accept": true,
+   "canonical": "-9007199254740991"
+  },
+  {
+   "name": "int-over",
+   "text": "9007199254740992",
+   "accept": false
+  },
+  {
+   "name": "int-under",
+   "text": "-9007199254740992",
+   "accept": false
+  },
+  {
+   "name": "int-rounds-over",
+   "text": "9007199254740991.5",
+   "accept": false
+  },
+  {
+   "name": "int-exp-1e20",
+   "text": "1e20",
+   "accept": false
+  },
+  {
+   "name": "int-exp-long",
+   "text": "100000000000000000000",
+   "accept": false
+  },
+  {
+   "name": "int-exp-fraction-spelling",
+   "text": "9.007199254740992e15",
+   "accept": false
+  },
+  {
+   "name": "int-exp-small",
+   "text": "100e-2",
+   "accept": true,
+   "canonical": "1"
+  },
+  {
+   "name": "int-fraction-zero",
+   "text": "1.0",
+   "accept": true,
+   "canonical": "1"
+  },
+  {
+   "name": "big-float-is-integer",
+   "text": "1.5e300",
+   "accept": false
+  },
+  {
+   "name": "float-ok",
+   "text": "1.5",
+   "accept": true,
+   "canonical": "1.5"
+  },
+  {
+   "name": "neg-zero",
+   "text": "-0",
+   "accept": true,
+   "canonical": "0"
+  },
+  {
+   "name": "neg-zero-float",
+   "text": "-0.0",
+   "accept": true,
+   "canonical": "0"
+  },
+  {
+   "name": "exp-upper",
+   "text": "1E2",
+   "accept": true,
+   "canonical": "100"
+  },
+  {
+   "name": "tiny",
+   "text": "5e-324",
+   "accept": true,
+   "canonical": "5e-324"
+  },
+  {
+   "name": "underflow-to-zero",
+   "text": "1e-400",
+   "accept": true,
+   "canonical": "0"
+  },
+  {
+   "name": "overflow",
+   "text": "1e400",
+   "accept": false
+  },
+  {
+   "name": "huge-float-integer",
+   "text": "1.7976931348623157e308",
+   "accept": false
+  },
+  {
+   "name": "leading-zero",
+   "text": "01",
+   "accept": false
+  },
+  {
+   "name": "leading-plus",
+   "text": "+1",
+   "accept": false
+  },
+  {
+   "name": "leading-dot",
+   "text": ".5",
+   "accept": false
+  },
+  {
+   "name": "trailing-dot",
+   "text": "1.",
+   "accept": false
+  },
+  {
+   "name": "empty-exponent",
+   "text": "1e",
+   "accept": false
+  },
+  {
+   "name": "nan",
+   "text": "NaN",
+   "accept": false
+  },
+  {
+   "name": "infinity",
+   "text": "Infinity",
+   "accept": false
+  },
+  {
+   "name": "trailing-comma",
+   "text": "[1,]",
+   "accept": false
+  },
+  {
+   "name": "trailing-text",
+   "text": "{} x",
+   "accept": false
+  },
+  {
+   "name": "empty",
+   "text": "",
+   "accept": false
+  },
+  {
+   "name": "bom",
+   "text": "\ufeff{}",
+   "accept": false
+  },
+  {
+   "name": "single-quotes",
+   "text": "{'a':1}",
+   "accept": false
+  },
+  {
+   "name": "comment",
+   "text": "[1/*x*/]",
+   "accept": false
+  },
+  {
+   "name": "top-level-scalar",
+   "text": "\"x\"",
+   "accept": true,
+   "canonical": "\"x\""
+  },
+  {
+   "name": "depth-128",
+   "text": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+   "accept": true,
+   "canonical": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"
+  },
+  {
+   "name": "depth-129",
+   "text": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+   "accept": false
+  },
+  {
+   "name": "depth-129-object",
+   "text": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[{\"a\":1}]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+   "accept": false
+  },
+  {
+   "name": "whitespace",
+   "text": " {\"a\" : [ 1 , 2 ] } ",
+   "accept": true,
+   "canonical": "{\"a\":[1,2]}"
+  },
+  {
+   "name": "whitespace-tabs-newlines",
+   "text": "\t\r\n[1]\n",
+   "accept": true,
+   "canonical": "[1]"
+  }
+ ]
+}

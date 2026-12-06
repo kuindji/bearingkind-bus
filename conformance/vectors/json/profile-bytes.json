@@ -1,0 +1,62 @@
+{
+ "version": 1,
+ "cases": [
+  {
+   "name": "bad-utf8-overlong",
+   "hex": "22c0af22",
+   "accept": false
+  },
+  {
+   "name": "bad-utf8-surrogate",
+   "hex": "22eda08022",
+   "accept": false
+  },
+  {
+   "name": "bad-utf8-truncated",
+   "hex": "22e28222",
+   "accept": false
+  },
+  {
+   "name": "bad-utf8-lone-continuation",
+   "hex": "228022",
+   "accept": false
+  },
+  {
+   "name": "bom-bytes",
+   "hex": "efbbbf7b7d",
+   "accept": false
+  },
+  {
+   "name": "nonchar-literal-fdd0",
+   "hex": "22efb79022",
+   "accept": false
+  },
+  {
+   "name": "nonchar-literal-fffe",
+   "hex": "22efbfbe22",
+   "accept": false
+  },
+  {
+   "name": "nonchar-literal-plane1",
+   "hex": "22f09fbfbf22",
+   "accept": false
+  },
+  {
+   "name": "nonchar-literal-key",
+   "hex": "7b22efb790223a317d",
+   "accept": false
+  },
+  {
+   "name": "utf8-two-byte-ok",
+   "hex": "22c3a922",
+   "accept": true,
+   "canonical": "\"é\""
+  },
+  {
+   "name": "utf8-four-byte-ok",
+   "hex": "22f09f988022",
+   "accept": true,
+   "canonical": "\"😀\""
+  }
+ ]
+}
