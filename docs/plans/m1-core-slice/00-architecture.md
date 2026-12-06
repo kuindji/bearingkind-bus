@@ -1,6 +1,6 @@
 # 00. Architecture and conventions
 
-Every other section of this plan relies on this file. A section may add private items, but it must not change a name or signature defined here without updating this file in the same commit.
+Every other section of this plan relies on this file. A section may add private items, but it must not change a name or signature defined here without updating this file in the same commit. The **cross-section contracts** below (approval binding, authorization, worker authority, trace tokens, wake keys, action delivery, pairing, the actor's work boundary) are normative for every section that touches them: a section implements its part and must not re-implement another section's part.
 
 ## Decisions
 
@@ -8,65 +8,97 @@ Every other section of this plan relies on this file. A section may add private 
 |---|---|---|
 | Implementation language | Rust for the core, the worker and the CLI. The macOS app shell (later plan) is SwiftUI and links the core through a C ABI. | Wasmtime is a Rust library. One core for macOS and Linux (M3). |
 | Toolchain | Rust 1.97, pinned in `/rust-toolchain.toml` with targets `wasm32-wasip1` (`bkbus-jsrt`, componentized with the preview1 reactor adapter, spike F5) and `wasm32-wasip2` (fixture components); wasi-sdk 34 for `bkbus-jsrt`, at the path in `WASI_SDK` (the `xtask` fetches it into `.tools/` if unset) | Wasmtime 51 needs 1.97 (spike F10) |
+| Crate layering | Shared data crosses crate boundaries only through lower crates: `bkbus-json` → `bkbus-types` (plain host-boundary data, no logic) → everything else. `bkbus-worker-proto` depends on `bkbus-types`, never on `bkbus-runtime`. See "Crate dependency graph". | Sections 05, 06 and 03 can then be built in any order after 01 and 05a Task 1. |
 | Async runtime | tokio 1 (multi-thread) | |
-| Router concurrency | One **router actor** task owns all mutable node state and handles commands from an `mpsc` channel in order. Storage writes happen inside the command's handling, in one SQLite transaction. | The spec's atomicity rules (§9.5, §9.6, §11.5 "never sees a half-applied change") then hold by construction. |
-| Storage | SQLite through `rusqlite` (bundled), WAL. One writer connection owned by the router actor, plus a read-only connection for reads outside the actor; the owner catalogue reads 07's in-memory `NodeSnapshot`. Payload-like columns pass through a `Sealer` trait; the slice ships `PlainSealer`, and the later macOS storage plan adds encryption and integrity. | |
+| Router concurrency | One **router actor** task owns all mutable node state and handles commands from an `mpsc` channel in order. Storage writes happen inside the command's handling, in one SQLite transaction. Expensive work (bundle expansion, schema compilation, code compilation) is prepared outside the actor and committed in a later actor turn that re-checks (contract "Actor work boundary"). | The spec's atomicity rules (§9.5, §9.6, §11.5 "never sees a half-applied change") then hold by construction. |
+| Storage | SQLite through `rusqlite` (bundled), WAL. One writer connection owned by the router actor, plus a read-only connection for reads outside the actor; the owner catalogue reads 07a's in-memory `NodeSnapshot`. Payload-like columns pass through a `Sealer` trait; the slice ships `PlainSealer`, and the later macOS storage plan adds encryption and integrity. **Every table is created by 04's migration `0001`**; no other section adds a table (it asks 04's owner to amend the migration before 04 is merged, or adds migration `0002` in its own section with a row in "Table ownership"). | |
 | Wasm engine | Wasmtime 51 with `pulley64`, epoch interruption, and component pre-initialization with `wasmtime-wizer` 51 | spike |
-| JavaScript engine | QuickJS-NG through rquickjs 0.15, built as the component `bkbus-jsrt`. Amendment 0001: design A (no engine state in the image; runtime and context created per instance from prelude bytecode) by default, design B (placeholder snapshot plus a vendored re-key patch) only if 05's latency gate fails (warm p95 > 8 ms or cold p95 > 60 ms) | spike F1–F4, amendment 0001 |
+| JavaScript engine | QuickJS-NG through rquickjs 0.15, built as the component `bkbus-jsrt`. Amendment 0001: design A (no engine state in the image; runtime and context created per instance from prelude bytecode) by default. Design B (placeholder snapshot plus a vendored re-key patch, 05b's separately gated task) only if the **signed-worker measurement in 06** fails the gate (warm p95 > 8 ms or cold p95 > 60 ms). Spike timings never decide it. | spike F1–F4, amendment 0001 |
+| Compiled-code cache | **In memory only** in the slice (per pool, keyed by `CacheKey`). Nothing compiled is written to disk, so nothing unauthenticated is ever deserialized. Persistence and its integrity key come with the macOS storage plan. | §9.2 "authenticated"; Sol round 1 #7 |
 | TLS | rustls 0.23 with the `aws-lc-rs` provider, TLS 1.3 only, ECDSA P-256 self-signed certificates made with `rcgen`, custom verifiers that pin the peer's SubjectPublicKeyInfo, and the exporter from `export_keying_material` | §13.3 |
 | WebSocket and JSON-RPC | `tokio-tungstenite` 0.30. JSON-RPC 2.0 is hand-rolled in `bkbus-api`: text frames, no batches. | §13.1 |
-| Strict JSON | Own scanner in `bkbus-json` producing `serde_json::Value`; own RFC 8785 serializer | Appendix B JSON profile |
-| Schema validation | Own validator for the §6.4 subset, with step metering; regexes with the `regex` crate (linear time) | §6.4 |
-| Worker channel | `socketpair`, frames of a 4-byte little-endian length followed by a `postcard`-encoded message, at most 16 MiB per frame | §9.2 |
+| Strict JSON | Own scanner in `bkbus-json` producing `serde_json::Value`; own RFC 8785 serializer. Parser nesting limit `MAX_DEPTH = 128`, the same in Rust and in the TypeScript SDK. | Appendix B JSON profile |
+| Schema validation | Own validator for the §6.4 subset, with step metering; regexes with the `regex` crate (linear time); `multipleOf` with exact decimal semantics on the number's shortest decimal form (02) | §6.4 |
+| Worker channel | `socketpair`, frames of a 4-byte little-endian length followed by a `postcard`-encoded message, at most 16 MiB per frame. JSON values cross the channel as JSON text (postcard cannot carry `serde_json::Value`). | §9.2 |
 | Zip | `zip` 9, reading only: entries checked from the central directory before extracting | §9.5 |
-| Trace tokens | XChaCha20-Poly1305 (`chacha20poly1305`). The key lives in the store for now; the macOS storage plan moves it to the keychain. | §12.2 |
-| IDs | ULIDs (`ulid` 3) for event, wake, notification and invocation IDs; node ID as §14.2 | |
+| Trace tokens | XChaCha20-Poly1305 (`chacha20poly1305`). The key lives in the store for now; the macOS storage plan moves it to the keychain. Key rotation is M2. | §12.2 |
+| IDs | ULIDs (`ulid` 3) for event, wake, notification, invocation, delivery-attempt and action-execution IDs; node ID as §14.2 | |
+| Feature policy | `dev-approval` and `testing` are never enabled by a production binary. Never run `--all-features` on the workspace; run feature-enabled tests per crate (`cargo test -p bkbus-core --features testing,dev-approval`). | finding #5 |
 
 ### Slice simplifications (each replaced by a later plan, never shipped in a release)
 
-- **Owner approval.** The slice has no Owner UI. Approvals go through owner-socket methods named `dev.*`, compiled only with the cargo feature `dev-approval` (off by default; tests and fixtures turn it on). Each approves exactly the current state and writes the same records the Owner UI will write, with the hashes the screen would show. A release build without the feature has no way to approve anything, which is fail-closed. The macOS app plan replaces these with the consent screens of §11.3.
-- **Participants pair over the Unix socket only** (§5.1: no enrollment window there) and are all **unverified**. The code comparison is confirmed on the owner side by `dev.confirmPairing`. Loopback TCP, enrollment windows, bus proof, installation binding and verified attributes come in a later plan.
-- **No launches.** A participant has no launch target in the slice. Wakes go to a serving connection, are held for 60 s when the primary is connected but not serving, and otherwise fail with `not-running` (§10.2 step 2, last bullet).
-- **Notifications** go to the inbox table only, with no OS notification. An action can be activated with `dev.activateAction`, which runs the real §10.4 path (action record consumed, new generation, handler invoked).
-- **Storage** is unencrypted (`PlainSealer`), and the trace-token key is stored in the database.
-- **Limits:** the slice implements payload, message, queue, slot (32 per node, 4 per grantee), rate (publish, invocations, KV, wakes with `maxPerHour` and shares, collect/pipe n/a), hop and repetition limits. The CPU-time budget, worker memory reservations and audit-log caps come later.
+- **Owner approval.** The slice has no Owner UI. Approvals and test-only reads go through owner-socket methods named `dev.*`, compiled only with the cargo feature `dev-approval`, which **only the fixture daemon `bkbusd-fixture` enables** (10b). `bkbusd-fixture` lives in its own Cargo workspace (`crates/bkbusd-fixture/`, excluded from the main workspace like `bkbus-jsrt`), so a `cargo build --workspace` never unifies the feature into production crates. Production `bkbusd` refuses to compile if any linked crate has the feature on: `bkbus_core::DEV_APPROVAL` and `bkbus_owner::DEV_APPROVAL` are `cfg!(feature = "dev-approval")` constants, and `bkbusd/src/main.rs` has `const _: () = assert!(!bkbus_core::DEV_APPROVAL && !bkbus_owner::DEV_APPROVAL, "dev-approval in a production daemon");`. The release check (10b) runs the production `bkbusd` and a **raw same-UID owner-socket client** (not `bkbus`, which might refuse locally): every `dev.*` method returns JSON-RPC "method not found", and a pending approval stays pending. `dev.inbox` and `dev.trace` expose payload-like data and exist only in the fixture build. Each approval writes the same records the Owner UI will write, bound to the hashes the client was shown (contract "Approval binding"). The macOS app plan replaces these with the consent screens of §11.3. The `dev.*` names are fixture contract, never added to Appendix E (gap #28 covers only the other owner methods).
+- **Participants pair over the Unix socket only** (§5.1: no enrollment window there) and are all **unverified**. Only `primary` components pair; a non-primary pairing needs a join token (M2) and is declined like a conflict. The code comparison is confirmed on the owner side by `dev.confirmPairing` (fixture build) or `Node::confirm_pairing` (tests). Loopback TCP, enrollment windows, bus proof, installation binding and verified attributes come in a later plan.
+- **Launch targets are accepted inertly.** A manifest or `pair` may carry `launch` (Appendix C.1 does): it is validated, stored as an **unapproved** launch target, and shown in `dev.requests`, but nothing can approve it in the slice. Wakes behave as if the participant had no launch target: delivered to a serving connection, held for 60 s while the primary is connected but not serving, otherwise `not-running` (§10.2 step 2, last bullet). Launching comes with the launch plan.
+- **Notifications** go to the inbox table only, with no OS notification. An action can be activated with `dev.activateAction`, which runs the real §10.4 path (action record consumed, new generation, handler invoked or action delivered to the posting component).
+- **Storage** is unencrypted (`PlainSealer`), the trace-token key is stored in the database, and the compiled-code cache is in memory only.
+- **Limits:** the slice implements payload, message, queue, slot (32 per node, per grantee as §9.2 derives from its listeners, at most 4), rate (publish, invocations, KV, wakes with `maxPerHour` and shares, collect/pipe n/a), hop and repetition limits. The CPU-time budget, worker memory reservations and audit-log caps come later.
 - **Schema versions:** as in M1, any schema change suspends every grant on the topic (no per-field carry-over, §20).
-- Collect and pipe are M4/M5. In the slice the router refuses `collect` and `pipe` with `policy-forbids`, and the runtime still exports their handlers. Retries, rollback, key replacement, `bus/` topics and token-based joins are M2.
+- Collect and pipe are M4/M5. In the slice the router refuses `collect` and `pipe` with `policy-forbids`, and the runtime still exports their handlers and refuses `act` from them (compute-only). Retries, rollback, key replacement, `bus/` topics, token-based joins and trace-key rotation are M2. Linux packaging is M3; placement machinery is M4/M5.
+
+## Sections, units and their acceptance commands
+
+The index (`../m1-core-slice.md`) lists the units and their dependencies. Each unit is one session and ends green: its **acceptance command** (named at the bottom of its file) runs only code that exists at that unit's end. A test that needs a later unit's behaviour uses a typed stub or a seeded session that the test names, with the unit that replaces it (`// stub: replaced by 09 Task 4`), and that later unit runs the real check.
 
 ## Workspace layout
 
 ```
-Cargo.toml                    workspace; members = crates/* except bkbus-jsrt
+Cargo.toml                    workspace; members = crates/* except bkbus-jsrt and bkbusd-fixture, plus xtask
+.cargo/config.toml            [alias] xtask = "run --package xtask --"
 rust-toolchain.toml           1.97, targets = ["wasm32-wasip1", "wasm32-wasip2"]
 wit/bearingkind-bus/bus.wit   Appendix D.1, verbatim
 wit/internal/js-load.wit      package bearingkind:bus-internal@0.1.0 (Appendix D.3 load interface)
 crates/
-  bkbus-json/        01  strict I-JSON, RFC 8785, hashes, encodings, ULID, Hash type
-  bkbus-schema/      02  resource map, registration checks, metered validator, schema hashes, view schemas
-  bkbus-proto/       03  serde types of Appendices A, B, C, E; ErrorCode; BusError
-  bkbus-manifest/    03  manifest and automation-manifest validation, bundles, content hashes, display strings
-  bkbus-store/       04  SQLite store and repositories
-  bkbus-runtime/     05  Wasmtime host: compile, load, invoke; permitted imports; limits; deadlines
-  bkbus-jsrt/        05  wasm32-wasip1 guest, componentized: the JavaScript runtime component (excluded from workspace build)
-  bkbus-worker-proto/06  channel messages
-  bkbus-worker/      06  worker binary (run and compile modes)
-  bkbus-core/        06, 07, 08, 09, 10  worker supervisor (06), router actor, identity, Node and Session API (07), pairing registry (08), wakes (09), owner logic (10)
-  bkbus-api/         08, 09  Unix-socket listener, TLS, WebSocket, JSON-RPC, pairing
-  bkbus-owner/       10  owner socket server
-  bkbusd/            08  daemon binary
-  bkbus-cli/         10  `bkbus` binary
-xtask/               build helpers: `cargo xtask vectors` (01), `cargo xtask jsrt` (05: build and precompile bkbus-jsrt), `cargo xtask fixtures` (05: build the fixture components), `cargo xtask sign` (06: sign the worker with the team identity)
-sdk/typescript/      11  client SDK (npm package `@bearingkind/bus-client`; tests with Node 22 `node --test`, `ws` the only dependency)
+  bkbus-json/        01   strict I-JSON, RFC 8785, hashes, encodings, ULID, Hash type
+  bkbus-types/       05a  plain host-boundary data shared by runtime, worker protocol, proto and core (no logic beyond serde)
+  bkbus-schema/      02   resource map, registration checks, metered validator, schema hashes, view schemas
+  bkbus-proto/       03   serde types of Appendices A, B, C, E; ErrorCode; BusError (re-exports the bkbus-types it shares)
+  bkbus-manifest/    03   manifest and automation-manifest validation, bundles, content and contract hashes, display strings
+  bkbus-store/       04   SQLite store and repositories; owns every table
+  bkbus-runtime/     05a, 05b  Wasmtime host: compile, load, invoke; permitted imports; limits; deadlines; JS compile path (05b)
+  bkbus-jsrt/        05b  wasm32-wasip1 guest, componentized: the JavaScript runtime component (own workspace)
+  bkbus-worker-proto/06   channel frames (ToWorker, FromWorker)
+  bkbus-worker/      06   worker binary (run and compile modes)
+  bkbus-core/        06, 07a–c, 08, 09, 10a  (module ownership below)
+  bkbus-api/         08   Unix-socket listener, peer admission, TLS, WebSocket, JSON-RPC, pairing transport
+  bkbus-owner/       10b  owner socket server (uses bkbus-api's peer admission)
+  bkbusd/            08, 10b  production daemon binary (08 creates it; 10b adds the owner socket)
+  bkbusd-fixture/    10b  fixture daemon with dev-approval (own workspace)
+  bkbus-cli/         10b  `bkbus` binary
+xtask/               `cargo xtask vectors` (01), `jsrt` (05b), `fixtures` (05a: build the fixture components), `sign` (06), `fixture-daemon` (10b)
+sdk/typescript/      11   client SDK (npm package `@bearingkind/bus-client`; tests with Node 22 `node --test`, `ws` the only dependency)
 conformance/
-  vectors/json/      01  shared JSON-profile vectors (also used by the TS SDK)
-  vectors/schema/    02  bundle: resource map and hash fixture (§6.4)
-  fixtures/          03  shared fixtures; 05 owns the Rust crates in them
-    participants/    gmailtray, tasktray (Appendix C.1), taskflow, gmailtray-starred, tasktray-create
+  vectors/json/      01   profile.json, profile-bytes.json, jcs.json (shared with the TS SDK)
+  vectors/schema/    02   bundle: resource map and hash fixture (§6.4), after amendment 0004
+  vectors/pairing/   08   transcript.json: one full pairing transcript (keys, nonces, exporter, code), shared with the TS SDK
+  fixtures/          03   shared fixtures (03 creates the inputs each later consumer needs, before its first test); 05a owns the Rust crates in them
+    participants/    gmailtray, tasktray (Appendix C.1 verbatim, with launch), taskflow, gmailtray-starred, tasktray-create
     automations/     lupe-mail-js, lupe-mail-rust (+ lupe_mail.wasm, built), agent-tasks, review-ready,
-                     starred-to-task, starred-to-task-probe, spin, noop-dispatch-rust (05)
-    jsrt-imports.txt 05  the pinned import list of the JS runtime component
-  e2e/               11  end-to-end scripts
+                     starred-to-task, starred-to-task-probe, spin, noop-dispatch-rust (05a)
+    jsrt-imports.txt 05b  the pinned import list of the JS runtime component
+  e2e/               11   end-to-end scripts
 ```
+
+### Crate dependency graph
+
+```
+bkbus-json
+  └─ bkbus-types
+       ├─ bkbus-schema (json only) ─┐
+       ├─ bkbus-proto ──────────────┼─ bkbus-manifest ─ bkbus-store
+       ├─ bkbus-runtime             │
+       └─ bkbus-worker-proto        │
+            bkbus-worker = runtime + worker-proto
+bkbus-core = json, types, schema, proto, manifest, store, worker-proto   (never bkbus-runtime: the pool talks to workers only through frames)
+bkbus-api  = core            bkbus-owner = core + api (peer admission)
+bkbusd, bkbusd-fixture = core + api + owner          bkbus-cli = proto (+ json)
+```
+
+### Module and table ownership
+
+`bkbus-core` modules: `workers/` (06); `clock.rs`, `limits.rs`, `grantee.rs`, `identity.rs`, `backend.rs`, `node.rs`, `testing.rs`, `snapshot.rs`, `router/{mod,load,prepare,requests,register,automation,consent}.rs` (07a); `router/{authz,trace,publish,queue,sched,invoke,kv}.rs` (07b); `router/{tokens,notify,actions,interrupt,dryrun}.rs` (07c); `pairing.rs`, `session.rs` additions (08); `wake/` (09); `owner/` incl. `PeerInfo` (10a). A later unit adds a method to an earlier unit's file only through a hook that file declares (for example `Router::on_ack` dispatches to 09's `Wakes::on_ack`, then 07c's `Actions::on_ack`).
+
+All tables are in 04's migration `0001`, including `wake_keys` (with `wake_id` and delivery state, contract "Wake keys"), `window_events` (rolling windows: rows with a weight column, so byte budgets work), `outcomes` and `outcome_counters`, `action_records`, `action_executions` and `pending_actions`. 09 and 07c add no tables.
 
 ## Cross-section interfaces
 
@@ -86,14 +118,52 @@ pub mod b64 { pub fn std_encode(&[u8]) -> String; pub fn std_decode(&str) -> Res
               pub fn url_encode(&[u8]) -> String; pub fn url_decode(&str) -> Result<Vec<u8>, JsonError>; } // url = unpadded
 pub fn new_ulid() -> String;
 pub fn serialized_len(v: &Value) -> usize;                     // bytes of canonical(v), for size limits
-pub const MAX_DEPTH: usize = 128;                              // parser nesting limit
+pub const MAX_DEPTH: usize = 128;                              // parser nesting limit (TS SDK: same value)
 impl Hash { pub fn as_bytes(&self) -> &[u8; 32]; }
 pub struct JsonError { pub kind: JsonErrorKind, pub path: String /* RFC 6901 pointer, "" at the root */ }
 pub enum JsonErrorKind { Syntax { offset: usize, msg: &'static str }, DuplicateKey { key: String }, LoneSurrogate { offset: usize },
     InvalidUtf8, NumberRange { offset: usize }, TooDeep, Base64 }
 ```
 
+**Vector format** (normative for 01 and 11): `{ "version": 1, "cases": [ { "name", "text" | "hex", "accept": bool, "canonical"?: string } ] }`. `text` holds the JSON text under test; where a case is about escapes, the escapes are in the text itself (the vector file's own string contains `\\u0061`, so the text under test contains `a`). `hex` (only in `profile-bytes.json`) is the lowercase hex of raw bytes. Case names are normative for both suites.
+
+### bkbus-types (05a Task 1)
+
+Plain data with serde derives (and `postcard`-compatible: no `Value`, JSON as text). `bkbus-proto` re-exports the ones it uses on the wire.
+
+```rust
+pub struct BusErrorWire { pub code: String, pub message: Option<String> }
+pub enum LogLevel { Debug, Info, Warn, Error }
+pub enum ModuleKind { Component, JavaScript }
+pub struct HandlerSet { pub dispatch: bool, pub collect: bool, pub pipe: bool, pub action: bool }
+pub enum HandlerMode { Dispatch, Action, Collect, Pipe }
+impl HandlerMode { pub fn may_act(self) -> bool; }            // Dispatch | Action; Collect and Pipe are compute-only (§9.3)
+pub struct TraceInfo { pub trace_id: String, pub hops: u32 }
+pub struct EventSource { pub participant: String, pub verified: bool }
+pub struct DeliveredEnvelope { pub id: String, pub topic: String, pub schema_version: u32, pub mode: String, pub source: EventSource,
+    pub time: String, pub expires_at: String, pub trace: TraceInfo, pub payload: String /* JSON text, projected */ }
+pub struct NotificationAction { pub notification_id: String, pub action_id: String, pub data: Option<String /* JSON text */>, pub trace: TraceInfo }
+pub enum Handler { Dispatch(DeliveredEnvelope), Action(NotificationAction), Collect(DeliveredEnvelope), Pipe(DeliveredEnvelope) }
+impl Handler { pub fn mode(&self) -> HandlerMode; }
+pub enum HandlerResult { None, Answer(Option<String>), Step(StepOutput) }
+pub enum StepOutput { Patch { set: String, remove: Vec<String> }, Unchanged, Abort(Option<String>) }
+pub enum InvocationOutcome { Ok(HandlerResult), Error(String), Trap(String), Timeout }
+pub enum LoadError { InvalidComponent(String), ForbiddenImport(String), NoHandler, TooManyFunctions(u32), FunctionTooLarge { index: u32, bytes: u32 },
+    CodeTooLarge(u64), JsSyntax(String), JsImport(String), FuelExhausted, Engine(String) }   // typed end to end; Display is the §9.2 reason text
+pub struct CompiledModule { pub kind: ModuleKind, pub code: Vec<u8> /* cwasm, or postcard map path->bytecode */, pub entry: Option<String> /* JS entry, required by js-load.load */,
+    pub handlers: HandlerSet, pub engine_build: String }
+pub enum ActCall { KvSet { key: String, value: String }, KvDelete { key: String }, KvCompareAndSet { key: String, expected: Option<String>, next: String },
+    Wake { participant: String, entry: String, payload: String, idempotency_key: Option<String> },
+    Publish { topic: String, schema_version: u32, payload: String, expires_in_ms: Option<u32> },
+    Notify { notification: String /* JSON text of Notification */ } }
+pub enum ActReply { Unit, Bool(bool), Id(String) }
+pub enum HostCall { KvGet { key: String }, KvList { prefix: Option<String>, cursor: Option<String>, limit: Option<u32> }, Act(ActCall) }   // logs are FromWorker::Log
+pub enum HostReply { KvGet(Option<String>), KvList { keys: Vec<String>, cursor: Option<String> }, Act(ActReply) }
+```
+
 ### bkbus-schema (02)
+
+Amendment 0004 (written and Sol-reviewed at the start of 02, before any vector is frozen) settles: the §6.5 hash array order, unknown keywords, view-schema identity and the wake-entry root rule. The signatures below hold whatever it decides; 02 records any change here.
 
 ```rust
 pub struct ResourceMap { /* bundle: URI -> schema Value */ }
@@ -101,7 +171,7 @@ impl ResourceMap {
     pub fn new() -> Self;
     pub fn insert(&mut self, uri: &str, schema: Value) -> Result<(), SchemaError>; // uri like "bundle:/schemas/task.json" or "bundle:/.manifest/topic/<n>/schema"
 }
-pub enum RootKind { Payload, Result, WakeEntry }               // Payload: the topic-root rule of §6.4; Result and WakeEntry: exempt (spec-gaps.md #4)
+pub enum RootKind { Payload, Result, WakeEntry }               // Payload: the topic-root rule of §6.4; Result and WakeEntry: exempt (amendment 0004)
 pub struct CompiledSchema;                                     // Clone + Send + Sync, cheap to share (Arc inside)
 pub fn compile(map: &ResourceMap, root_uri: &str, kind: RootKind) -> Result<CompiledSchema, SchemaError>;
 impl CompiledSchema {
@@ -110,17 +180,17 @@ impl CompiledSchema {
     pub fn field_names(&self) -> Vec<String>;                  // top-level properties (Payload/WakeEntry roots)
     pub fn required(&self) -> Vec<String>;
     pub fn field_hashes(&self) -> BTreeMap<String, Hash>;      // §6.5 per-field hashes
-    pub fn view(&self, fields: &[String]) -> Result<CompiledSchema, SchemaError>; // derived view schema, §6.4
+    pub fn view(&self, fields: &[String]) -> Result<CompiledSchema, SchemaError>; // derived view schema, §6.4; its own hash identity (amendment 0004)
     pub fn root_type(&self) -> Option<&str>;                   // after resolving a root $ref (collect strategy compatibility)
-    pub fn export(&self) -> (String, BTreeMap<String, Value>); // Appendix E { root, resources }
+    pub fn export(&self) -> (String, BTreeMap<String, Value>); // Appendix E { root, resources }: original resources kept for references
 }
 pub struct StepMeter { pub remaining: u64 }                    // StepMeter::new(steps: u64); 100_000 per instance (§6.4)
-// SchemaError (BadUri, RemoteRef, UnresolvedRef, Unsupported, UnknownKeyword, ViewRefsRoot, …) and ValidationError (Invalid, StepLimit, …): section 02
+// SchemaError (BadUri, RemoteRef, UnresolvedRef, Unsupported, UnknownKeyword, BadKeywordShape, ViewRefsRoot, …) and ValidationError (Invalid, StepLimit, …): section 02
 ```
 
 ### bkbus-proto (03)
 
-serde types, `#[serde(rename_all = "camelCase", deny_unknown_fields)]` where the spec rejects unknown fields: `Envelope`, `DeliveredEnvelope` (listener view: `trace: { traceId, hops }`, no signature), `TraceContext { trace_id, generation, caused_by, hops, chain: Vec<ChainEntry> }`, `ChainEntry { grantee: String, listener_id: String }`, `Notification`, `NotificationAction`, `Manifest`, `AutomationManifest`, `TopicDeclaration`, `TopicPolicy` (with symbolic defaults), `ListenerDeclaration`, `Subscription`, `WakeEntry`, `Launch`, `Request`, `Pending`, `ListenerStatus`, `Grant`, every B.2/B.3 params and result struct (named `<Method>Params` / `<Method>Result`, for example `PublishParams`), and the Appendix E types (`Catalogue`, `DryRunInput`, `DryRunResult`, `AutomationStatus`, `CheckResult`, `ProposeResult`).
+serde types, `#[serde(rename_all = "camelCase", deny_unknown_fields)]` where the spec rejects unknown fields: `Envelope`, `DeliveredEnvelope` (re-exported from `bkbus-types`), `TraceContext` (below), `Notification`, `NotificationAction`, `Manifest`, `AutomationManifest`, `TopicDeclaration`, `TopicPolicy` (with symbolic defaults), `ListenerDeclaration`, `Subscription`, `WakeEntry`, `Launch`, `Request`, `Pending`, `ListenerStatus`, `Grant`, every B.2 params and result struct (named `<Method>Params` / `<Method>Result`, for example `PublishParams`, `WakeParams` = the **request** a waker sends), the B.3 notification params (`WakeDeliveryParams` = the delivered `wake(...)` notification with `wakeDeliveryId`; `ActionDeliveryParams` = the delivered `action(...)` notification with its attempt ID; `PairedParams`, `GrantsChangedParams`), and the Appendix E types (`Catalogue`, `DryRunInput`, `DryRunResult`, `AutomationStatus`, `CheckResult`, `ProposeResult`).
 
 ```rust
 pub enum ErrorCode { UnsupportedVersion, NotPaired, IdentityMismatch, NotPermitted, NotGranted, PolicyForbids,
@@ -128,10 +198,14 @@ pub enum ErrorCode { UnsupportedVersion, NotPaired, IdentityMismatch, NotPermitt
     Overloaded, HopLimit, KvQuotaExceeded, UnknownTopic, UnknownEntry, NotRunning, ParticipantDisabled, BusPaused }
 impl ErrorCode { pub fn as_str(&self) -> &'static str; pub fn rpc_code(&self) -> i32; } // B.4 strings and integers
 pub struct BusError { pub code: ErrorCode, pub message: Option<String>, pub data: Option<Value> } // data carries retryAfterMs etc.
-impl BusError { pub fn new(code: ErrorCode, msg: impl Into<String>) -> Self; }
+impl BusError { pub fn new(code: ErrorCode, msg: impl Into<String>) -> Self; pub fn masked() -> Self; /* not-granted, fixed message, no data */ }
 impl From<BusError> for (i32, String, Value);                  // JSON-RPC error triple; data gets "code": <string>
+pub struct ChainKey(pub [u8; 8]);                              // keyed hash of (grantee, listener ID), §12.2
+pub struct TraceContext { pub trace_id: String, pub generation: String, pub caused_by: Option<String>, pub hops: u32, pub chain: Vec<ChainKey> }
+pub struct ChainEntry { pub grantee: String, pub listener_id: String }   // names, for the trace log and for computing a ChainKey
+pub enum TraceWarning { InvalidTraceToken }                    // the only wire value, "invalid-trace-token" (§12.2)
 ```
-Owner-socket types live in `bkbus_proto::owner` (section 10): `FilesParam`, `CatalogueParams`, `CatalogueSummary`, `CheckParams`, `TestParams`, `ProposeParams`, `IdParams`, `AutomationExport`, `Guide`.
+Owner-socket types live in `bkbus_proto::owner` (10a): `FilesParam`, `CatalogueParams`, `CatalogueSummary`, `CheckParams`, `TestParams`, `ProposeParams`, `IdParams`, `AutomationExport`, `Guide`, and with feature `dev-approval` the `Dev*` types.
 
 ### bkbus-manifest (03)
 
@@ -146,16 +220,16 @@ impl Bundle {
 }
 pub struct ValidatedTopic { pub decl: TopicDeclaration, pub full_name: String, pub schema: CompiledSchema,
     pub result_schema: Option<CompiledSchema>, pub views: BTreeMap<String, Vec<String>> /* includes "full" */,
-    pub policy: EffectivePolicy, pub contract_hash: Hash }
-pub struct ValidatedEntry { pub decl: WakeEntry, pub schema: CompiledSchema, pub contract: EntryContract }
+    pub policy: EffectivePolicy, pub contract_hash: Hash /* gap #9: the whole immutable contract of the version */ }
+pub struct ValidatedEntry { pub decl: WakeEntry, pub schema: CompiledSchema, pub contract: EntryContract, pub contract_hash: Hash }
 pub struct ValidatedManifest { pub manifest: Manifest, pub bundle: Bundle, pub content_hash: Hash,
-    pub topics: Vec<ValidatedTopic>, pub entries: Vec<ValidatedEntry> }
+    pub topics: Vec<ValidatedTopic>, pub entries: Vec<ValidatedEntry>, pub launch: Option<Launch> /* stored inertly */ }
 pub struct ValidatedAutomation { pub manifest: AutomationManifest, pub bundle: Bundle /* includes automation.json */,
     pub content_hash: Hash, pub topics: Vec<ValidatedTopic> }
 pub fn validate_manifest(manifest_json: &Value, bundle: Bundle) -> Result<ValidatedManifest, BusError>;
 pub fn validate_automation(bundle: Bundle) -> Result<ValidatedAutomation, BusError>;
 pub fn sanitize_display(s: &str, max_chars: usize) -> String;  // §5.3: strip control and bidi formatting chars, cut
-pub fn check_identifier(kind: IdKind, s: &str) -> Result<(), BusError>;  // §5.3 grammar
+pub fn check_identifier(kind: IdKind, s: &str) -> Result<(), BusError>;  // §5.3 grammar; callers check before forming any path or filename
 pub enum IdKind { ParticipantId, LocalName, TopicName, WakeTarget }
 pub fn split_topic(name: &str) -> Option<TopicOwner<'_>>;      // TopicOwner { Participant { id, local }, Automation { id, local }, Bus { local } }
 pub fn check_display(field: &'static str, s: &str, max_chars: usize) -> Result<(), BusError>;  // over-long → invalid-manifest
@@ -166,6 +240,7 @@ pub fn content_hash(manifest: &Value, bundle_hash: &Hash) -> Hash;
 pub enum Sym<T> { Declared(T), BusMax, AllCompatible }        // symbolic policy defaults; EffectivePolicy::declared_form() -> Value
 pub struct EntryContract { pub version: u32, pub schema_hash: Hash, pub doc_hash: Hash, pub max_per_hour: u32,
     pub activates: bool, pub wakeable_by: WakeableBy }
+impl EntryContract { pub fn change_from(&self, old: &EntryContract) -> ContractChange; }  // Same | Narrowing (lower maxPerHour, activates off) | Changed (§10.1)
 ```
 `TopicPolicy` as written in a manifest is `PartialTopicPolicy` (every field optional, dotted keys renamed).
 
@@ -181,31 +256,27 @@ impl Store {
     pub fn read<T>(&self, f: impl FnOnce(&ReadTx) -> Result<T, StoreError>) -> Result<T, StoreError>;
     pub fn reader(&self) -> Result<StoreReader, StoreError>;   // separate read-only connection
 }
-// WriteTx: Deref<Target = ReadTx>. meta_get/meta_put, sealed_meta_get/sealed_meta_put (node_key_pkcs8, trace_key);
-// wake keys (put_wake_key, release_wake_key, wake_key, prune_wake_keys) and rolling windows (window_add, window_count,
-// window_oldest, window_prune) in wall-clock ms; breaker, outcomes, inbox, action records, trace and audit logs.
+// WriteTx: Deref<Target = ReadTx>. Repository methods are defined in 04. Among them, used across sections:
+//   topic and entry versions store the full contract hash (and schema hash, doc hash) per version, with history;
+//   grants store the contract hash they were approved against (topic contract or entry contract);
+//   wake keys: put_wake_key(scope, key, wake_id, payload_hash, now_ms), set_wake_state(scope, key, wake_id, WakeKeyState),
+//              release_wake_key(scope, key, wake_id) (no-op unless wake_id matches), wake_key(scope, key), reconcile_wake_keys_at_start();
+//   rolling windows: window_add(bucket, weight, now_ms), window_sum(bucket, since_ms), window_oldest(bucket), window_prune(before_ms);
+//   outcomes: a bounded recent list plus outcome_counters (per listener: total, last24h buckets, since_approval) kept separately;
+//   breaker, inbox, action records and executions, pending actions, trace and audit logs.
 ```
-Repository methods are defined in section 04. Section 07 is the only writer; 09 writes through 07's `RouterCtx`.
+Section 07a is the only writer through `Store::write`; 07b, 07c and 09 write through `RouterCtx.tx` inside the actor.
 
-### bkbus-runtime (05)
+### bkbus-runtime (05a, 05b)
 
 ```rust
 pub struct Runtime;                                            // Clone; wraps a wasmtime::Engine (pulley64)
-pub struct RuntimeConfig { pub max_memory_bytes: u64 /* 16 MiB total */, pub max_stack_bytes: usize, pub js_compile_fuel: u64, pub entropy: EntropySource }
-pub enum EntropySource { Os, #[cfg(feature = "test-entropy")] Script(Arc<Mutex<VecDeque<u8>>>) }
-pub const JS_COMPILE_FUEL: u64;                                // pinned in 05, mirrored in conformance/runtime-limits.json
+pub struct RuntimeConfig { pub max_memory_bytes: u64 /* 16 MiB total, initial + growth */, pub max_stack_bytes: usize, pub js_compile_fuel: u64, pub entropy: EntropySource }
+pub enum EntropySource { Os, #[cfg(feature = "test-entropy")] Script(Arc<Mutex<VecDeque<u8>>>) /* traps when empty */ }
+pub const JS_COMPILE_FUEL: u64;                                // pinned in 05b, mirrored in conformance/runtime-limits.json
 pub fn engine_build() -> String;                               // "<wasmtime version>/<config digest>/<jsrt sha256 prefix>", part of cache keys
-pub enum ModuleKind { Component, JavaScript }
-pub struct HandlerSet { pub dispatch: bool, pub collect: bool, pub pipe: bool, pub action: bool }
-pub struct CompiledModule { pub kind: ModuleKind, pub code: Vec<u8> /* cwasm, or postcard map path->bytecode */, pub handlers: HandlerSet, pub engine_build: String }
 pub struct LoadedModule;                                       // InstancePre + indices, Send + Sync
-pub enum Handler { Dispatch(DeliveredEnvelope), Action(NotificationAction), Collect(DeliveredEnvelope), Pipe(DeliveredEnvelope) }  // router refuses collect/pipe in the slice
-pub enum HandlerResult { None, Answer(Option<String>), Step(StepOutput) }
-pub enum StepOutput { Patch { set: String, remove: Vec<String> }, Unchanged, Abort(Option<String>) }
-pub enum InvocationOutcome { Ok(HandlerResult), Error(String), Trap(String), Timeout }
-pub struct InvokeOptions { pub deadline: Instant, pub act_allowed: bool, pub time_zone: String, pub utc_offset_minutes: i32 }
-pub enum LoadError { InvalidComponent(String), ForbiddenImport(String), NoHandler, TooManyFunctions(u32), FunctionTooLarge { index: u32, bytes: u32 },
-    CodeTooLarge(u64), JsSyntax(String), JsImport(String), FuelExhausted, Engine(String) }
+pub struct InvokeOptions { pub deadline: Instant /* derived from the ticket's absolute authority deadline */, pub time_zone: String, pub utc_offset_minutes: i32 }
 pub trait Host: Send {                                         // implemented by the worker; forwards to the bus
     fn remaining_ms(&mut self) -> u32;
     fn time_zone(&mut self) -> String;
@@ -217,54 +288,79 @@ pub trait Host: Send {                                         // implemented by
 }
 impl Runtime {
     pub fn new(cfg: RuntimeConfig) -> Result<Runtime>;
-    pub fn compile_component(&self, wasm: &[u8]) -> Result<CompiledModule, LoadError>;       // §9.2 limits, D.2 import check
-    pub fn compile_js(&self, files: &BTreeMap<String, Vec<u8>>, entry: &str) -> Result<CompiledModule, LoadError>;
+    pub fn compile_component(&self, wasm: &[u8]) -> Result<CompiledModule, LoadError>;       // 05a: §9.2 limits, D.2 import check
+    pub fn compile_js(&self, files: &BTreeMap<String, Vec<u8>>, entry: &str) -> Result<CompiledModule, LoadError>;  // 05b: compile, then evaluate in a fresh instance under the same fuel budget
     pub fn load(&self, m: &CompiledModule) -> Result<LoadedModule, LoadError>;
     pub fn invoke(&self, m: &LoadedModule, h: Handler, o: &InvokeOptions, host: &mut dyn Host) -> InvocationOutcome;
 }
 ```
-`remaining_ms`, `time_zone` and `utc_offset_minutes` are answered from `InvokeOptions` inside the runtime; the worker's `Host` sees only KV, log and act calls. `BusErrorWire { code: String, message: Option<String> }` and `ActCall`/`ActReply`/`LogLevel` are defined in `bkbus-worker-proto` (06), which `bkbus-runtime` depends on, so that host calls cross the channel unchanged.
+`remaining_ms`, `time_zone` and `utc_offset_minutes` are answered from `InvokeOptions` inside the runtime; the worker's `Host` sees only KV, log and act calls. **The runtime refuses `act` itself when `h.mode().may_act()` is false** (`not-permitted`), whatever the host would say; the router refuses it again from the ticket's mode (contract "Worker authority").
 
 ### bkbus-worker-proto (06)
 
 ```rust
-pub enum ActCall { KvSet { key, value }, KvDelete { key }, KvCompareAndSet { key, expected: Option<String>, next },
-    Wake { participant, entry, payload, idempotency_key: Option<String> }, Publish { topic, schema_version, payload, expires_in_ms: Option<u32> },
-    Notify { notification /* JSON text */ } }                  // values and payloads are JSON text
-pub enum ActReply { Unit, Bool(bool), Id(String) }
-pub enum HostCall { KvGet { key }, KvList { prefix, cursor, limit }, Act(ActCall) }      // logs travel as FromWorker::Log, not host calls
-pub enum HostReply { KvGet(Option<String>), KvList { keys: Vec<String>, cursor: Option<String> }, Act(ActReply) }
-// ToWorker / FromWorker frames: write_frame / read_frame, u32 LE length + postcard, ≤ 16 MiB
+pub enum ToWorker { Hello { grantee: String, engine_build: String }, LoadModule { module_id: u32, compiled: CompiledModule },
+    Invoke { invocation_id: String, module_id: u32, handler: Handler, remaining_ms: u32, time_zone: String, utc_offset_minutes: i32 },
+    HostReply { invocation_id: String, seq: u32, reply: Result<HostReply, BusErrorWire> },
+    Compile { kind: ModuleKind, files: Vec<(String, Vec<u8>)>, entry: String }, Shutdown }
+pub enum FromWorker { Ready { pid: u32, engine_build: String }, Loaded { module_id: u32, result: Result<(), LoadError> },
+    HostCall { invocation_id: String, seq: u32, call: HostCall }, Log { invocation_id: String, level: LogLevel, message: String },
+    Done { invocation_id: String, outcome: InvocationOutcome }, Compiled { result: Result<CompiledModule, LoadError> } }
+pub fn write_frame<W: Write>(w: &mut W, msg: &impl Serialize) -> io::Result<()>;   // u32 LE length + postcard; ≤ 16 MiB
+pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> io::Result<T>;      // errors on > 16 MiB before allocating
 ```
+`Invoke.remaining_ms` is computed by the supervisor from the ticket's absolute `authority_until` at the moment the frame is sent, so the guest's deadline never ends later than the supervisor's.
 
-### bkbus-core (06, 07, 08, 09, 10)
+### bkbus-core (06, 07a–c, 08, 09, 10a)
 
-**Worker pool (06, `bkbus-core::workers`).** One worker process per (grantee, version); compile workers and the code cache; a single dry-run lane.
+**Worker pool (06, `bkbus-core::workers`).** One worker process per (grantee, version); compile workers; the in-memory code cache; a single dry-run lane.
 
 ```rust
 pub enum GranteeId { Participant(String), Automation(String), DryRun(String) }   // Display: id, "owner/<id>", "dryrun/<ulid>"
-pub struct WorkerPool;                                         // Clone
-impl WorkerPool {
-    pub fn new(cfg: PoolConfig, router: Arc<dyn HostCallRouter>) -> WorkerPool;
-    pub async fn invoke(&self, req: InvocationRequest) -> InvocationReport;     // InvocationReport { end: InvocationEnd, started, ended, logs }
-    pub async fn compile(&self, req: CompileRequest) -> Result<Arc<CompiledModule>, CompileError>;
-    pub fn cached(&self, key: &CacheKey) -> Option<Arc<CompiledModule>>;
-    pub async fn retire(&self, grantee: &GranteeId, keep_version: Option<Hash>);
-    pub async fn forget(&self, grantee: &GranteeId);
-    pub async fn dry_run(&self, req: DryRunRequest) -> DryRunReport;          // DryRunRequest carries recorder: Arc<dyn HostCallRouter>
-    pub fn stats(&self) -> PoolStats;
-}
+pub struct ModuleRef { pub module_id: u32, pub cache_key: CacheKey, pub compiled: Arc<CompiledModule> }
+pub struct WorkerSpec { pub grantee: GranteeId, pub version: Hash /* manifest or automation content hash */,
+    pub modules: Vec<ModuleRef>, pub max_in_flight: u8 /* §9.2: derived from the grantee's listeners, ≤ 4 */ }
+pub struct InvocationRequest { pub invocation_id: String /* ULID */, pub spec: Arc<WorkerSpec>, pub module_id: u32,
+    pub handler: Handler, pub timeout: Duration /* listener timeout, §8.5 */, pub time_zone: String, pub utc_offset_minutes: i32 }
+pub struct InvocationTicket { pub invocation_id: String, pub grantee: GranteeId, pub version: Hash, pub mode: HandlerMode, pub authority_until: Instant }
+pub enum AdmitRefusal { Expired, Ineligible(String) }
+pub enum InvocationEnd { Outcome(InvocationOutcome), NotAdmitted(AdmitRefusal), WorkerCrashed, Killed /* backstop or memory ceiling */, StartFailed(String), LoadFailed(LoadError) }
+pub struct InvocationReport { pub end: InvocationEnd, pub ready: Option<Instant>, pub ended: Instant, pub logs: Vec<(LogLevel, String)> }
 #[async_trait] pub trait HostCallRouter: Send + Sync {
+    /// The worker-ready boundary: called once per invocation after the worker is running and the module loaded,
+    /// immediately before `Invoke` is sent. The router re-checks and returns the ticket (contract "Worker authority").
+    async fn admit(&self, invocation_id: &str, ready_at: Instant) -> Result<InvocationTicket, AdmitRefusal>;
     async fn host_call(&self, ticket: &InvocationTicket, call: HostCall) -> Result<HostReply, BusErrorWire>;
 }
-// InvocationRequest { invocation_id, spec: Arc<WorkerSpec>, module_id, handler, deadline, authority_until, act_allowed, time_zone, utc_offset_minutes }
-// InvocationEnd { Outcome(InvocationOutcome), WorkerCrashed, Killed, StartFailed(String) }
-// CompileError { Load(LoadError), CpuBackstop, WallTimeout, NoCompileSlot, Worker(String) }; CacheKey { Component {..}, Js {..} }; PoolConfig: 06
+pub struct CompileRequest { pub grantee: GranteeId, pub kind: ModuleKind, pub files: BTreeMap<String, Vec<u8>>, pub entry: String,
+    pub cache_key: CacheKey, pub wall_timeout: Duration }
+pub enum CacheKey { Component { grantee: String, module_hash: Hash, engine_build: String },
+    Js { grantee: String, bundle_hash: Hash, entry: String, engine_build: String } }
+pub enum CompileError { Load(LoadError), CpuBackstop, WallTimeout, NoCompileSlot, Worker(String) }
+pub struct DryRunRequest { pub kind: ModuleKind, pub files: BTreeMap<String, Vec<u8>>, pub entry: String, pub handler: Handler,
+    pub timeout: Duration, pub recorder: Arc<dyn HostCallRouter>, pub time_zone: String, pub utc_offset_minutes: i32 }
+pub struct DryRunReport { pub compile: Result<HandlerSet, CompileError>, pub invocation: Option<InvocationReport> }
+pub struct PoolConfig { pub worker_exe: PathBuf, pub idle_timeout: Duration /* 60 s */, pub kill_grace: Duration /* 500 ms */,
+    pub sample_every: Duration /* 100 ms */, pub compile_slots: usize /* 2 */, pub compile_cpu_limit: Duration /* 30 s */,
+    pub ceiling_override: Option<u64> /* tests only */ }
+pub struct WorkerPool;                                           // Clone
+impl WorkerPool {
+    pub fn new(cfg: PoolConfig, router: Arc<dyn HostCallRouter>) -> WorkerPool;
+    pub async fn invoke(&self, req: InvocationRequest) -> InvocationReport;
+    pub async fn compile(&self, req: CompileRequest) -> Result<Arc<CompiledModule>, CompileError>;  // memory-cache hit or compile worker
+    pub fn cached(&self, key: &CacheKey) -> Option<Arc<CompiledModule>>;
+    pub fn evict(&self, key: &CacheKey);                           // a removed bundle version or automation
+    pub async fn retire(&self, grantee: &GranteeId, keep_version: Option<Hash>); // other versions stop taking work, finish and exit
+    pub async fn forget(&self, grantee: &GranteeId);              // stop workers, drop the grantee's cache entries
+    pub async fn dry_run(&self, req: DryRunRequest) -> DryRunReport;
+    pub fn stats(&self) -> PoolStats;                             // workers by grantee/version, pids, in-flight, spawns, compile spawns
+}
+pub fn worker_ceiling(code_bytes: u64, max_in_flight: u8) -> u64; // 16 MiB + code + 20 MiB × max_in_flight (§9.2)
 ```
 
-**Invocation backend (07, `bkbus-core/src/backend.rs`).** The router reaches the pool only through `InvocationBackend`, a trait 07 owns with exactly `WorkerPool`'s methods (all but `new`), implemented for `WorkerPool` by forwarding and by `FakeBackend` in tests. The router's `HostCallRouter` is `RouterHostCalls`, which sends each host call to the actor as a command with a oneshot reply. Each invocation runs in a spawned task that awaits `backend.invoke` and posts an `Ended` command; the actor never awaits the pool.
+**Invocation backend (07a, `backend.rs`).** The router reaches the pool only through `InvocationBackend`, a trait 07a owns with exactly `WorkerPool`'s methods (all but `new`), implemented for `WorkerPool` by forwarding and by `FakeBackend` in tests. The router's `HostCallRouter` is `RouterHostCalls`, which sends `admit` and each host call to the actor as commands with a oneshot reply. Each invocation runs in a spawned task that awaits `backend.invoke` and posts an `Ended` command; the actor never awaits the pool.
 
-**Router, Node and Session (07; 08 adds pairing and shutdown).**
+**Router, Node and Session (07a–c; 08 adds pairing and shutdown).**
 
 ```rust
 pub enum Grantee { Participant(String), Automation(String) }   // as_str(): id or "owner/<id>"
@@ -272,50 +368,74 @@ impl Grantee { pub fn to_id(&self) -> GranteeId; }             // also From<&Gra
 pub struct NodeIdentity { pub spki_der: Vec<u8>, pub node_id: String, /* pkcs8 */ }  // load_or_create(&Store), pub fn pkcs8_der(); node_id_for(spki)
 pub struct ConnId(pub u64);                                    // allocated by 08's ApiServer
 pub struct ConnInfo { pub conn_id: ConnId, pub component_key: Vec<u8>, pub transport: Transport /* UnixSocket */, pub peer_pid: Option<i32> }
-pub enum KvOp { Get { key }, Set { key, value }, Delete { key }, List { prefix, cursor, limit }, CompareAndSet { key, expected, value } }
-pub enum ServerNotification { Wake(WakeParams), Cancel { id: String }, GrantsChanged(GrantsResult), Action(ActionParams), Close { reason: String } }
+pub enum KvOp { Get { key: String }, Set { key: String, value: Value }, Delete { key: String },
+                List { prefix: Option<String>, cursor: Option<String>, limit: Option<u32> }, CompareAndSet { key: String, expected: KvExpected, value: Value } }
+pub enum ServerNotification { Wake(WakeDeliveryParams), Cancel { id: String }, GrantsChanged(GrantsResult), Action(ActionDeliveryParams), Close { reason: String } }
 pub struct NodeConfig { pub data_dir: PathBuf, pub worker_exe: PathBuf, pub limits: Limits, pub time_zone: String }
 pub struct Node;                                               // Clone; handle to the router actor
 impl Node {
     pub async fn start(cfg: NodeConfig) -> Result<Node>;
     pub async fn start_with(cfg: NodeConfig, store: Store, backend: Arc<dyn InvocationBackend>, clock: Arc<dyn Clock>) -> Result<Node>; // tests
-    pub async fn shutdown(&self) -> Result<()>;                // 08; wakes LostInRestart (09), undelivered counts to the trace log (07)
+    pub async fn shutdown(&self) -> Result<()>;                // 08; 09 reconciles wakes, 07b undelivered counts to the trace log
     pub fn identity(&self) -> &NodeIdentity;
     pub fn node_id(&self) -> &str;
     pub fn public_key_der(&self) -> &[u8];                     // node key SPKI (TLS identity), §14.2
     pub fn snapshot(&self) -> Arc<NodeSnapshot>;               // read-only catalogue view, no actor turn
     // pairing (08)
-    pub async fn pairing_begin(&self, req: PairingRequest) -> Result<PairingHandle, BusError>;  // PairingHandle: id, revealed, component_confirmed, outcome
+    pub async fn pairing_begin(&self, req: PairingRequest, conn: PairingConn) -> Result<PairingHandle, BusError>;  // bound to one TLS connection
     pub fn is_paired(&self, spki: &[u8]) -> bool;
-    #[cfg(feature = "dev-approval")] pub async fn pending_pairings(&self) -> Vec<PendingPairing>;
-    #[cfg(feature = "dev-approval")] pub async fn confirm_pairing(&self, pairing_id: &str, code: &str, approve: bool) -> Result<(), BusError>;
-    // participant sessions (08): one per authenticated connection
+    #[cfg(any(feature = "testing", feature = "dev-approval"))] pub async fn pending_pairings(&self) -> Vec<PendingPairing>;
+    #[cfg(any(feature = "testing", feature = "dev-approval"))] pub async fn confirm_pairing(&self, pairing_id: &str, code: &str, approve: bool) -> Result<(), BusError>;
+    // participant sessions (08): one per authenticated connection; the participant is resolved from the key, never from params
     pub async fn open_session(&self, key_spki: Vec<u8>, conn: ConnInfo) -> Result<Session, BusError>;
-    pub fn owner(&self) -> OwnerOps;                           // 10
-    // router commands behind OwnerOps (signatures in 07): propose, automation_status, automation_export, disable_automation,
+    pub fn owner(&self) -> OwnerOps;                           // 10a
+    // router commands behind OwnerOps (signatures in 07a/07c): propose, automation_status, automation_export, disable_automation,
     // pause, compile_draft, dry_run, and with dev-approval: dev_requests, dev_decide, dev_activate_action, dev_inbox, dev_trace, dev_resume
 }
 pub struct Session;                                            // a paired component's connection
 impl Session {
+    pub fn participant(&self) -> &str;                         // bound at open_session from the authenticated key
     pub fn notifications(&mut self) -> mpsc::Receiver<ServerNotification>;
-    pub async fn register(&self, p: RegisterParams) -> Result<RegisterResult, BusError>;
+    pub async fn register(&self, p: RegisterParams) -> Result<RegisterResult, BusError>;   // manifest.id ≠ participant() → identity-mismatch, before anything else
     pub async fn unregister(&self) -> Result<(), BusError>;
     pub async fn set_enabled(&self, enabled: bool) -> Result<(), BusError>;
-    pub async fn serve(&self, p: ServeParams) -> Result<(), BusError>;
+    pub async fn serve(&self, p: ServeParams) -> Result<(), BusError>;      // entries and notificationActions
     pub async fn publish(&self, p: PublishParams) -> Result<PublishResult, BusError>;
     pub async fn wake(&self, p: WakeParams) -> Result<WakeResult, BusError>;
     pub async fn notify(&self, p: NotifyParams) -> Result<NotifyResult, BusError>;
-    pub async fn ack(&self, p: AckParams) -> Result<(), BusError>;
+    pub async fn ack(&self, p: AckParams) -> Result<(), BusError>;          // wake deliveries (09), then action deliveries (07c)
     pub async fn kv(&self, op: KvOp) -> Result<Value, BusError>;
     pub async fn grants(&self) -> Result<GrantsResult, BusError>;
     pub async fn close(self);                                  // connection closed
 }
+impl NodeSnapshot {                                            // 07a; read by 07c, 09, 10a
+    pub fn paused(&self) -> bool;
+    pub fn participant(&self, id: &str) -> Option<&ParticipantView>;        // state, approved display name, pending rename, launch (inert)
+    pub fn participants(&self) -> impl Iterator<Item = &ParticipantView>;
+    pub fn topic(&self, full_name: &str) -> Option<&TopicView>;            // active ValidatedTopic, publisher, contract hash
+    pub fn topics(&self) -> impl Iterator<Item = &TopicView>;
+    pub fn entry(&self, participant: &str, entry: &str) -> Option<&EntryView>; // active ValidatedEntry, contract, version history (version, schema hash, doc hash)
+    pub fn automation(&self, id: &str) -> Option<&AutomationView>;
+    pub fn automations(&self) -> impl Iterator<Item = &AutomationView>;
+    pub fn grants_of(&self, g: &Grantee) -> &[GrantView];
+    pub fn grants_on(&self, object: &str) -> impl Iterator<Item = &GrantView>;
+    pub fn requests_of(&self, g: &Grantee) -> &[RequestView];
+}
 ```
-For dry runs and `check`, 07 also provides `authz::judge(snapshot: &NodeSnapshot, caller: &Grantee, op: &ActCall, assume_requested: &RequestSet) -> Result<(), BusError>`: the §11.5 steps without step 7, rate limits or state changes.
+For dry runs and `check`, 07c provides `authz::judge(snapshot: &NodeSnapshot, caller: &Grantee, op: &ActCall, assume_requested: &RequestSet) -> Result<(), BusError>`: the static steps of `authorize` (below) without step 7, rate limits or state changes. Its result is labelled a prediction ("would-accept"), never a promise.
 
-**Wakes (09, inside the router actor).** `Wakes::{accept, on_serve, on_ack, on_conn_closed, on_tick, on_contract_change, on_grantee_blocked, on_target_inactive, shutdown}`, each taking 07's `RouterCtx`. `accept(ctx, WakeRequest { waker, participant, entry, entry_version, payload, key: KeySpec, parent: TraceContext, listener: Option<ChainEntry> }) -> Result<WakeAccepted { wake_id, repeated }, BusError>`. Each wake's final outcome (`WakeFinal`) is reported once through `ctx.on_wake_final`. Default keys are stored as `~<cause>/<listener>/<ordinal>`.
+**Wakes (09, inside the router actor).** `Wakes::{accept, on_serve, on_ack, on_conn_closed, on_tick, on_contract_change, on_grantee_blocked, on_target_inactive, reconcile_at_start, shutdown}`, each taking 07a's `RouterCtx`.
 
-**OwnerOps (10; the one owner-facing list).** Each method calls the `Node` commands above; reads use `Node::snapshot`.
+```rust
+pub struct WakeRequest { pub waker: Grantee, pub participant: String, pub entry: String, pub entry_version: Option<u32> /* Some from the API, None hosted */,
+    pub payload: Value, pub key: KeySpec, pub origin: TraceParent, pub listener: Option<ChainEntry> }
+pub enum KeySpec { Explicit(String), Default { cause_id: String, listener_id: String, ordinal: u32 }, None }
+pub struct WakeAccepted { pub wake_id: String, pub repeated: bool, pub trace_warning: Option<TraceWarning> }
+pub enum WakeFinal { Acked, AckedError(String), AckTimeout, HoldExpired, ContractChanged, Revoked, ConnectionLost, LostInRestart, NotRunning }
+```
+Each wake's final outcome is reported once through `ctx.on_wake_final`. Default keys are stored in a separate key namespace (contract "Wake keys"), not as a string prefix.
+
+**OwnerOps (10a; the one owner-facing list).** Each method calls the `Node` commands above; reads use `Node::snapshot`. `PeerInfo { uid: u32, pid: Option<i32>, exe: Option<PathBuf> }` lives in `bkbus-core::owner` (10a); 10b fills it from peer admission.
 
 ```rust
 impl OwnerOps {
@@ -328,28 +448,64 @@ impl OwnerOps {
     pub async fn automation_export(&self, id: &str) -> Result<AutomationExport, BusError>;
     pub async fn automation_disable(&self, id: &str) -> Result<(), BusError>;
     pub async fn pause(&self) -> Result<(), BusError>;
-    // feature "dev-approval" only:
-    pub async fn dev_requests(&self) -> Vec<DevRequest>;       // pairings (08) and consent and automation-group requests (07)
+    // feature "dev-approval" only (fixture daemon and tests):
+    pub async fn dev_requests(&self) -> Vec<DevRequest>;       // pairings (08), consent and automation-group requests (07a), inert launch targets
     pub async fn dev_confirm_pairing(&self, pairing_id: &str, code: &str, approve: bool) -> Result<(), BusError>;
-    pub async fn dev_approve(&self, request_id: &str, rows: Option<Vec<usize>>) -> Result<(), BusError>;
-    pub async fn dev_decline(&self, request_id: &str, rows: Option<Vec<usize>>) -> Result<(), BusError>;
+    pub async fn dev_decide(&self, d: DevDecision) -> Result<DevDecideResult, BusError>;   // contract "Approval binding"
     pub async fn dev_activate_action(&self, notification_id: &str, action_id: &str) -> Result<(), BusError>;
     pub async fn dev_inbox(&self) -> Vec<InboxEntry>;
     pub async fn dev_trace(&self, id: &str) -> Vec<TraceNodeInfo>;   // trace ID or any node ID in it
     pub async fn dev_resume(&self, what: Resume) -> Result<(), BusError>;  // Bus, Automation(id), Participant(id), Listener { grantee, listener_id }
 }
+pub struct DevRequest { pub id: String, pub kind: DevRequestKind /* Pairing | Consent | AutomationGroup | LaunchTarget */, pub grantee: String,
+    pub code: Option<String>, pub rows: Vec<DevRow> }
+pub struct DevRow { pub index: usize, pub request: Request, pub fields: Option<Vec<String>>, pub shown: ShownHashes }
+pub struct ShownHashes(pub Value);   // canonical object: grantee version, request key, view fields + field hashes, entry contract, policy fields, wake share
+pub struct DevDecision { pub request_id: String, pub approve: bool, pub rows: Vec<(usize, ShownHashes)> /* every row the client decides, with what it was shown */ }
+pub struct DevDecideResult { pub applied: Vec<usize>, pub stale: Vec<usize> /* refreshed; nothing written for them */ }
 ```
 
-**Test harnesses.** `bkbus_core::testing::TestNode` (07, feature `testing`): in-memory store, `TestClock`, `FakeBackend` (or a real pool with `with_pool`), `participant`, `automation`, `approve_all`, `clock().advance`, `hosted_wake`, `restart`. `bkbus_api::testing::TestClient` (08, feature `testing`): `connect`, `hello`, `pair_until_code`, `call`, `next_notification`, `send_raw`.
+**Test harnesses.** `bkbus_core::testing::TestNode` (07a, feature `testing`): in-memory store, `TestClock`, `FakeBackend` (programmable: per-module scripts of host calls and outcomes, and refusals), or a real pool with `with_pool`; `participant`, `automation`, `approve_all`, `clock().advance`, `hosted_wake`, `restart` (same store, new actor, **without** calling `shutdown`, to model a crash), `restart_graceful`. `bkbus_api::testing::TestClient` (08, feature `testing`): `connect`, `hello`, `pair_until_code`, `call`, `next_notification`, `send_raw`.
 
-The router actor's command enum and state structs are 07's; other sections use only the types above and the `RouterCtx` that 07 defines for 09.
+The router actor's command enum and state structs are 07a's; other units use only the types above and `RouterCtx`.
+
+### Processes (08, 10b, 11)
+
+- `bkbusd [--home <dir>] [--data-dir <dir>] [--api-socket <path>] [--owner-socket <path>] [--worker-exe <path>] [--time-zone <IANA>]` (08 defines all but `--owner-socket`, which 10b adds). `bkbusd-fixture` takes the same flags.
+- `bkbus` talks only to the owner socket. Fixture-build commands: `bkbus dev requests | confirm-pairing <id> <code> [--decline] | approve <id> [--rows 0,2] | decline <id> [--rows …] | activate-action <nid> <aid> | inbox | trace <id> | resume [...]`. `approve`/`decline` first fetch the request and send back each row's `shown` value.
+- Socket paths: 08's `api_socket_path(home)` and 10b's `owner_socket_path(home)` fall back to a short path under `/tmp/bkbus-<uid>/` when the default exceeds `sun_path` (104 bytes); both listeners check a live endpoint before unlinking a stale socket (`bkbus_api::peer::bind_unix`).
+
+## Cross-section contracts
+
+**Approval binding (07a; #1).** `dev_requests` computes each row's `ShownHashes` from current state: grantee version (manifest content hash or automation content hash), request key, the view's fields and their field schema hashes, the entry contract (§10.1), the policy fields relevant to the capability (§6.5), and for `wake` the share this approval would record. `dev_decide` takes the rows the client decides together with the `ShownHashes` it received. The grant-writing transaction recomputes each row's value and compares canonical forms. A mismatching row writes nothing, is returned in `stale`, and the next `dev_requests` shows it again with the change. For an **automation group** (§9.6, one proposal), any stale row leaves the whole group inactive and writes nothing. Declining needs no hashes beyond the request key, but takes the same shape.
+
+**Authorization (07b; #2).** `Router::authorize(caller, op) -> Result<Authorized, Denial>` is the only implementation of §11.5 steps 1–9, for every operation (publish trigger, delivery, wake, notify, action delivery). It owns the mode, policy, grant, contract and version checks. Step 9 (payload against the schema) is in it, so `Op` carries the payload. Callers:
+- apply **step 0** before calling it: message and payload size limits and the **caller's own** rate limits (publish per participant, wake and notify per waker or notifier, KV per grantee, invocation budget);
+- apply **step 10** after it succeeds: idempotency (wakes first), then **per-object** limits (publish per topic, `maxPerHour` and shares, hop and repetition, node budgets).
+Masking happens once, at the end of `authorize`: if the caller neither owns the object nor holds any grant on it (suspended included), a denial from steps 3, 4, 6, 7 and 8 becomes `BusError::masked()`, which **replaces the whole public error**: code `not-granted`, a fixed message, no data. The real reason goes to the trace log. JSON-profile failures are intrinsic and are rejected at decoding (08's frame decoder and the host-call decoder) with `invalid-payload` before step 0; schema failures happen at step 9. 09 and 07c never re-check steps 1–9 themselves.
+
+**Contracts and versions (03, 04, 07a, 09; #8).** Every topic version stores its full `contract_hash` (gap #9) and every entry version its `EntryContract` and `contract_hash`. Registering an existing version with a different contract hash is `immutable-version` (topics), and an entry contract change other than `ContractChange::Narrowing` without a new entry version is `invalid-manifest`. One function, `consent::contract_check(grant, current) -> Covered | Suspend`, is used by participant installs and automation activation alike. Entry installation, its version history and suspension of `wake` grants are 07a's (register); 07a calls `Wakes::on_contract_change` after commit-time state changes, and 09 fails or discards affected held and in-flight wakes.
+
+**Identity and consent lifecycle (07a, 08; #3).** A session's participant comes from its authenticated key (`open_session`). `register` rejects a manifest whose `id` differs from `Session::participant()` with `identity-mismatch` before any namespace derivation. The approved display name stays until the owner confirms a rename (`dev_requests` shows a rename row). When a topic or entry appears, 07a re-evaluates every pending request naming it, for any grantee, in the same transaction. Grant expiry is handled exactly like revocation (a timer in 07a): queued deliveries discarded (07b), held wakes discarded (09 via `on_grantee_blocked`), action records of revoked notify grants stop (07c), post-commit `grantsChanged` notifications sent. Re-approval writes a new grant revision.
+
+**Actor work boundary (07a; #12).** Registration and proposals run in three steps: (1) in the actor, charge the submitted byte weight to the register or proposal window **before** decoding or expanding anything, and persist that charge even if validation later fails; (2) outside the actor, on a bounded preparation pool (2 concurrent), expand bundles, validate, compile schemas and, for proposals, compile code; (3) back in the actor, re-check everything preparation assumed (versions, names, limits) and commit in one transaction. Effects that leave the node (snapshot publication, notifications, worker retirement, cache eviction) are queued during the transaction and run only after it commits; a rolled-back transaction produces none. A bundle row is deleted only when no retained version references it.
+
+**Worker authority (06, 07b; #6).** Queue entry → scheduler slot → `backend.invoke(req)` with only the listener `timeout`. When the worker is running and the module loaded, the pool calls `admit(invocation_id, ready_at)`. In that actor turn the router re-checks event expiry and eligibility (grant, active state, pause, breaker), then records in the invocation record the handler mode and the absolute `authority_until = ready_at + timeout` (capped by the event's expiry for dispatch), and returns the ticket. A refusal ends the invocation with `NotAdmitted`, which is not a listener failure. The supervisor sends `Invoke` with `remaining_ms` computed from `authority_until`, kills at `authority_until + kill_grace`, and forwards host calls only while `now < authority_until` on the worker that holds the invocation. The actor checks `now < authority_until` again in the turn that would accept the side effect, and refuses `act` when `!ticket.mode.may_act()`. Load failures: a module that fails to load at worker start ends with `LoadFailed`, and 07b suspends the listener (initial load) or counts a breaker failure (later loads), as §9.2 and §8.6 say.
+
+**Trace contexts and tokens (07b, 07c; #9).** Internally a chain is `Vec<ChainKey>`; `ChainKey` = first 8 bytes of HMAC-SHA-256(trace key, grantee ‖ 0x00 ‖ listener ID). Repetition checks compare keys; the trace log stores the names next to each node it records. A token encrypts `{ origin_node_id, trace_id, generation, hops, chain, expires_at }` where `origin_node_id` is the **delivered wake's or action node's own ID**, so work started from it gets `caused_by = origin_node_id` and `hops = origin hops + 1`. 07c's `TraceState::resolve_token(token: Option<&str>, presenter: &str, now) -> (TraceParent, Option<TraceWarning>)` is the one path used by publish, wake and notify: it returns `TraceParent::Root` for no, stale, forged or unverifiable tokens (recording which in the trace log, with the presenting participant), and `TraceParent::Token(origin)` otherwise. Only a forged token yields `TraceWarning::InvalidTraceToken`, which every result type carries. 07b defines `TraceParent` and `derive_child(parent, cause, listener)`, which enforces the hop limit; 07c adds the codec.
+
+**Wake keys (04, 09; #11, #21).** A wake key's scope is `(waker, participant/entry)` and its key is `KeyName::Explicit(String)` or `KeyName::Default { cause_id, listener_id, ordinal }`, stored in two separate columns, so no explicit key is reserved. Each row records the `wake_id` it belongs to and a state: `Accepted`, `Held`, `Delivered`, `Released`. Release always names the `wake_id` (`release_wake_key(scope, key, wake_id)`), so an older delivery's failure never frees a newer row. The state moves to `Delivered` in a committed transaction **before** the notification is handed to a connection; a crash after that commit keeps the key (the wake may have arrived). At start, `reconcile_wake_keys_at_start` releases `Accepted` and `Held` rows (never delivered) and keeps `Delivered` ones; no reconciliation depends on a graceful `shutdown`. Immediately before each send, 09 re-checks grant, contract, pause and expiry through `ctx.authorize` and the bound contract hash. The waker's result is returned only after the acceptance transaction commits.
+
+**Action delivery (07c; #10, #21).** 07c owns delivery of notification actions, for API-posted and hosted notifications alike; 09 does not. A hosted action runs through 07b's scheduler (slots, admission, authority). An API-posted action goes to a connection of the **posting component key** that called `serve({ notificationActions: true })`, with a fresh attempt ID, an `ack` accepted only from that connection for that attempt, a 5 s timeout and re-offer to the next such connection within the record's lifetime, and pending state that survives restart and is re-offered at start. Every activation persists a stable execution ID, the per-wake intent and the outcome (`action_executions`), so a later rerun command can retry selectively; the operation-ordinal identity used for default keys is part of the execution record.
+
+**Pairing (08; #4).** One pairing per TLS connection, driven by a single state machine in `bkbus-core::pairing`; every pairing message is checked against the connection's active `pairingId`. Disconnect, expiry and the owner's decision are serialized through the actor: the **commit point** is one transaction that re-checks participant-ID uniqueness and the 30-day binding tombstone, writes the binding, and opens the session; `paired: true` is sent only after it. A disconnect observed before the commit withdraws the pairing; after the commit the binding stands and the component reconnects. At most 8 unpaired connections are live at once (§13.7). A binding conflict looks to the component exactly like a decline (same messages, same random delay), and is recorded for the owner (`dev_requests` shows it). The TypeScript SDK persists the tentative pin before sending `pairConfirm` (11).
 
 ## Conventions
 
 - **Errors:** library crates return `BusError` at the bus boundary and their own `thiserror` enums inside. No `unwrap()` on input-derived data outside tests.
-- **Time:** `std::time::Instant` (monotonic; does not advance during sleep on macOS) for deadlines, backoff and in-memory rate buckets. Hourly windows that must survive restarts are stored in wall-clock milliseconds (spec-gaps.md #18). Wall clock (`time` crate, RFC 3339 with milliseconds and `Z`) only for `time`, `expiresAt` and record expiry (§8.5). Tests inject a `Clock` trait (`bkbus_core::clock::Clock { fn now(&self) -> Instant; fn wall(&self) -> OffsetDateTime }`) so rate windows and expiry are testable without sleeping.
-- **Tests:** `cargo test -p <crate>` per crate; cross-crate behaviour in `crates/bkbus-core/tests/`. Test-only harnesses sit behind a `testing` cargo feature (`TestNode`, `TestClient`, `FakeBackend`). Every spec rule a task implements gets a test named after it, citing the section in a comment (`// §8.2 queue bound`). Conformance fixtures live in `conformance/`, never inside a crate.
-- **Commits:** one per task, message `<section>: <what>`, for example `07: authorization procedure steps 0-10`. No Co-Authored-By line.
-- **Review:** at the end of each section, Sol reviews `git diff <section-start>..HEAD` in prompted mode with the section file as the brief. Each finding is verified, fixed or declined with a reason in `m1-core-slice/reviews/<NN>-sol.md`, then the section is closed.
-- **Handoff:** `m1-core-slice/handoff.md` is the only live status file. At most 40 lines: the sections done (commit range), anything a later section must know that isn't in this plan, and open problems. Update it in the section's last commit.
-- **Spec gaps:** the known ones are in [`spec-gaps.md`](spec-gaps.md), each with the section that hits it and its provisional choice. A gap marked "amendment needed" gets its amendment written at the start of that section, before the code, and Sol reviews it with the section. A new gap found while coding is handled the same way: stop, add a row, write the amendment proposal (`docs/amendments/README.md`) rather than deciding silently. Small implementation choices that don't change behaviour visible to participants or the owner are the implementer's to make; record them as rows too.
+- **Time:** `std::time::Instant` (monotonic; does not advance during sleep on macOS) for deadlines, backoff and in-memory rate buckets. Hourly windows that must survive restarts are stored in wall-clock milliseconds (spec-gaps.md #18, with its clock-jump rule). Wall clock (`time` crate, RFC 3339 with milliseconds and `Z`) only for `time`, `expiresAt` and record expiry (§8.5). Tests inject a `Clock` trait (`bkbus_core::clock::Clock { fn now(&self) -> Instant; fn wall(&self) -> OffsetDateTime }`) so rate windows and expiry are testable without sleeping.
+- **Tests:** `cargo test -p <crate>` per crate; cross-crate behaviour in `crates/bkbus-core/tests/`. Test-only harnesses sit behind a `testing` cargo feature (`TestNode`, `TestClient`, `FakeBackend`). Every spec rule a task implements gets a test named after it, citing the section in a comment (`// §8.2 queue bound`). A limit test gives every other limit headroom, so it fails for the limit it names. Conformance fixtures live in `conformance/`, never inside a crate, and exist before their first consumer's test.
+- **Commits:** one per task, message `<unit>: <what>`, for example `07b: authorization procedure steps 0-10`. No Co-Authored-By line.
+- **Review:** at the end of each unit, Sol reviews `git diff <unit-start>..HEAD` in prompted mode with the unit file as the brief. Each finding is verified, fixed or declined with a reason in `m1-core-slice/reviews/<unit>-sol.md`, then the unit is closed.
+- **Handoff:** `m1-core-slice/handoff.md` is the only live status file. At most 40 lines: the units done (commit range), anything a later unit must know that isn't in this plan, and open problems. Update it in the unit's last commit.
+- **Spec gaps:** the known ones are in [`spec-gaps.md`](spec-gaps.md), each with the unit that hits it and its provisional choice. A gap marked "amendment needed" gets its amendment written at the start of that unit, before the code, and Sol reviews it with the unit. A new gap found while coding is handled the same way: stop, add a row, write the amendment proposal (`docs/amendments/README.md`) rather than deciding silently. Small implementation choices that don't change behaviour visible to participants or the owner are the implementer's to make; record them as rows too.

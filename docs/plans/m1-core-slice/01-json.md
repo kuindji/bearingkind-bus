@@ -2,7 +2,7 @@
 
 **Goal:** the workspace exists and builds, and `bkbus-json` enforces the Appendix B JSON profile. It parses strictly, serializes canonically (RFC 8785), hashes, and encodes. Shared vectors pin the behaviour so the TypeScript SDK (section 11) can run the same cases.
 
-**Crates:** workspace root, `xtask` (skeleton), `crates/bkbus-json`.
+**Crates:** workspace root, `.cargo/config.toml`, `xtask` (skeleton), `crates/bkbus-json`.
 
 **Spec:** Appendix B "JSON profile" and "Encodings"; §6.5 (hashes over RFC 8785); §9.5 (bundle hash uses JCS); §14.2 (node ID uses base32, implemented in 07, not here).
 
@@ -18,7 +18,7 @@
 ## Review focus
 
 1. **A number that is integer-valued only after exponent arithmetic** (`9.007199254740992e15`, `1e20`, `100e-2` is 1). These must be judged by value, not by spelling. Test: `profile.json` cases `int-exp-*`.
-2. **Duplicate keys that differ only in their escapes** (`{"a":1,"a":2}`). This is a duplicate. Test: case `dup-escaped`.
+2. **Duplicate keys that differ only in their escapes** (the text `{"a":1,"\u0061":2}`, with a literal backslash escape). This is a duplicate. Test: case `dup-escaped`.
 3. **Surrogate pairs written as two escapes, versus a lone high or low escape.** Pairs are accepted; lone ones are rejected. Test: cases `surrogate-pair-escaped` and `lone-high`/`lone-low`.
 4. **Deep nesting from untrusted input must not overflow the stack.** The parser rejects anything deeper than `MAX_DEPTH = 128`. (The validator enforces the payload limit of 32 separately, §6.4.) Test: case `depth-129`.
 5. **Key sort by UTF-16 code units, not code points**, in `canonical`. Test: `jcs.json` case `sort-utf16`.
@@ -31,13 +31,16 @@
 - Create: `Cargo.toml` (workspace: `resolver = "3"`, `members = ["crates/*", "xtask"]`, `exclude = ["crates/bkbus-jsrt"]`; `[workspace.package] edition = "2024", rust-version = "1.97"`; `[workspace.dependencies]` pinning `serde = { version = "1", features = ["derive"] }`, `serde_json = "1"`, `thiserror = "2"`, `sha2 = "0.10"`, `base64 = "0.22"`, `ulid = "3"`, `ryu-js = "1"`, `hex = "0.4"`)
 - Create: `rust-toolchain.toml` (`channel = "1.97"`, `targets = ["wasm32-wasip1", "wasm32-wasip2"]` (wasip1 for `bkbus-jsrt`, section 05; wasip2 for the fixture components), `components = ["rustfmt", "clippy"]`)
 - Modify: `.gitignore` (add `/target/`, `/.tools/`)
-- Create: `xtask/Cargo.toml`, `xtask/src/main.rs` (subcommand dispatch on `std::env::args().nth(1)`, with `vectors` as the only subcommand for now. Later sections add `jsrt`, `sign` and `fixtures`.)
-- Create: `crates/bkbus-json/Cargo.toml`, `crates/bkbus-json/src/lib.rs` (empty module tree: `mod parse; mod canon; mod hash; pub mod b64;`)
+- Create: `.cargo/config.toml` with `[alias] xtask = "run --package xtask --"`, so `cargo xtask <cmd>` works from any directory of the workspace.
+- Create: `xtask/Cargo.toml`, `xtask/src/main.rs` (subcommand dispatch on `std::env::args().nth(1)`; for now only `help`, which lists the subcommands and exits 0, and an unknown subcommand exits 2. Task 4 adds `vectors`; later units add `fixtures`, `jsrt`, `sign` and `fixture-daemon`.)
+- Create: `crates/bkbus-json/Cargo.toml`, `crates/bkbus-json/src/lib.rs` with **no** module declarations yet. Each later task declares its module (`mod parse;`, `mod canon;`, `mod hash;`, `pub mod b64;`) in the same commit that creates its file, so every commit builds.
 
-- [ ] **Step 1: Verify the empty workspace builds**
+`docs/plans/m1-core-slice/handoff.md` already exists (seeded by the plan sessions); this section updates it in its last commit.
 
-Run: `cargo build --workspace && cargo clippy --workspace -- -D warnings`
-Expected: success, no warnings.
+- [ ] **Step 1: Verify the empty workspace builds and the alias works**
+
+Run: `cargo build --workspace && cargo clippy --workspace -- -D warnings && cargo xtask help`
+Expected: success, no warnings, the help text.
 
 - [ ] **Step 2: Commit** — `01: workspace bootstrap`
 
@@ -51,26 +54,29 @@ Expected: success, no warnings.
 **Interfaces:**
 - Produces: `parse(text: &str) -> Result<Value, JsonError>`, `parse_bytes(bytes: &[u8]) -> Result<Value, JsonError>`, `check_value(v: &Value) -> Result<(), JsonError>`, `pub const MAX_DEPTH: usize = 128`, and `#[derive(thiserror::Error, Debug)] pub struct JsonError { pub kind: JsonErrorKind, pub path: String }`, where `path` is the RFC 6901 pointer of the value being parsed when the error occurred (`""` at the root and for `InvalidUtf8`/`Base64`; section 08 puts it in JSON-RPC error data), and `pub enum JsonErrorKind { Syntax { offset: usize, msg: &'static str }, DuplicateKey { key: String }, LoneSurrogate { offset: usize }, InvalidUtf8, NumberRange { offset: usize }, TooDeep, Base64 }`. Test `error_path`: `{"a":[1,{"b":1,"b":2}]}` → `DuplicateKey` with `path == "/a/1/b"`.
 
-**Vector file format** (shared with the TS SDK; the file itself is valid I-JSON):
+**Vector file format** (normative, defined in 00 and shared with the TS SDK; the file itself is valid I-JSON):
 
 ```json
 { "version": 1,
-  "cases": [ { "name": "dup-plain", "text": "{\"a\":1,\"a\":2}", "accept": false },
-             { "name": "int-max",   "text": "9007199254740991", "accept": true, "canonical": "9007199254740991" } ] }
+  "cases": [ { "name": "dup-plain",   "text": "{\"a\":1,\"a\":2}", "accept": false },
+             { "name": "dup-escaped", "text": "{\"a\":1,\"\\u0061\":2}", "accept": false },
+             { "name": "int-max",     "text": "9007199254740991", "accept": true, "canonical": "9007199254740991" } ] }
 ```
 
-`text` is the raw JSON text under test, embedded as a string. `canonical`, present only when `accept` is true, is the RFC 8785 output. Byte-level cases (invalid UTF-8) live in `profile-bytes.json` with `"hex": "<lowercase hex of the raw bytes>"` in place of `text`.
+`text` is the JSON text under test, embedded as a JSON string. **The table below shows the text under test, not the file's encoding of it.** Wherever the text contains a backslash escape (`\u0061`, `\ud83d\ude00`, `\udc00`), the vector file doubles the backslash, so the parser under test sees the escape sequence and exercises its escape branch; a literal character in its place would test nothing. `canonical`, present only when `accept` is true, is the RFC 8785 output. Byte-level cases live in `profile-bytes.json` (same shape, `"hex": "<lowercase hex of the raw bytes>"` in place of `text`); they are part of the frozen contract and the TS SDK runs them through its byte entry point.
 
-Cases (minimum set; names are normative for both test suites):
+Cases (minimum set; names are normative for both test suites; every row is a literal case in the file, including the depth cases, which are long but generated once and committed):
 
 | name | text | accept | canonical |
 |---|---|---|---|
 | `dup-plain` | `{"a":1,"a":2}` | no | |
-| `dup-escaped` | `{"a":1,"a":2}` | no | |
+| `dup-escaped` | `{"a":1,"\u0061":2}` (escape in the text) | no | |
 | `dup-nested-ok` | `{"a":{"a":1}}` | yes | `{"a":{"a":1}}` |
 | `lone-high` | `"\ud800"` | no | |
 | `lone-low` | `"\udc00x"` | no | |
-| `surrogate-pair-escaped` | `"😀"` | yes | `"😀"` |
+| `surrogate-pair-escaped` | `"\ud83d\ude00"` (escapes in the text) | yes | `"😀"` (literal) |
+| `lone-high-then-char` | `"\ud800a"` | no | |
+| `escaped-key-canonical` | `{"\u0062":1,"a":2}` | yes | `{"a":2,"b":1}` |
 | `int-max` | `9007199254740991` | yes | `9007199254740991` |
 | `int-min` | `-9007199254740991` | yes | `-9007199254740991` |
 | `int-over` | `9007199254740992` | no | |
@@ -88,36 +94,37 @@ Cases (minimum set; names are normative for both test suites):
 | `leading-zero` | `01` | no | |
 | `trailing-comma` | `[1,]` | no | |
 | `trailing-text` | `{} x` | no | |
-| `bom` | `﻿{}` (the BOM as the first char) | no | |
-| `depth-128` | 128 nested `[` then `]` | yes | (same) |
-| `depth-129` | 129 nested arrays | no | |
+| `bom` | U+FEFF then `{}` (the file writes `\ufeff{}`) | no | |
+| `depth-128` | 128 `[` then 128 `]` | yes | (same) |
+| `depth-129` | 129 `[` then 129 `]` | no | |
+| `depth-129-object` | 128 nested arrays around `{"a":1}` | no | |
 | `whitespace` | ` {"a" : [ 1 , 2 ] } ` | yes | `{"a":[1,2]}` |
 
-`profile-bytes.json`: `bad-utf8-overlong` (`22c0af22`), `bad-utf8-surrogate` (`22eda08022`, UTF-8-encoded U+D800), `bad-utf8-truncated` (`22e28222`), all rejected.
+`profile-bytes.json`: `bad-utf8-overlong` (`22c0af22`), `bad-utf8-surrogate` (`22eda08022`, UTF-8-encoded U+D800), `bad-utf8-truncated` (`22e28222`), `bad-utf8-lone-continuation` (`228022`), `bom-bytes` (`efbbbf7b7d`), all rejected; `utf8-two-byte-ok` (`22c3a922`, accepted, canonical `"é"`).
 
-- [ ] **Step 1: Write the failing test** — `profile_vectors.rs` loads both files with `std::fs` (path from `env!("CARGO_MANIFEST_DIR")/../../conformance/vectors/json/`). For each case it asserts `parse(text).is_ok() == accept`, and for accepted cases with `canonical` it asserts `bkbus_json::canonical(&v) == canonical`. A second test, `depth_limit_is_128`, builds the depth strings programmatically. A third, `vector_files_are_profile_valid`, parses each vector file itself with `parse`.
+- [ ] **Step 1: Write the failing test** — `profile_vectors.rs` loads both files with `std::fs` (path from `env!("CARGO_MANIFEST_DIR")/../../conformance/vectors/json/`). It checks **acceptance only**: for each case, `parse(text).is_ok() == accept` (`parse_bytes(hex::decode(hex))` for byte cases), and for the rejected escape cases the expected `JsonErrorKind` (`DuplicateKey` for `dup-escaped`, `LoneSurrogate` for `lone-*`, `TooDeep` for `depth-129*`). It never calls `canonical`, which Task 3 adds. A second test, `depth_cases_match_max_depth`, checks that the committed `depth-128`/`depth-129` texts have exactly `MAX_DEPTH` and `MAX_DEPTH + 1` levels. A third, `vector_files_are_profile_valid`, parses each vector file itself with `parse`. A fourth, `escape_cases_contain_escapes`, asserts that the texts of `dup-escaped`, `surrogate-pair-escaped`, `lone-high`, `lone-low` and `escaped-key-canonical` contain a backslash, so nobody "simplifies" them into literals.
 - [ ] **Step 2: Run** `cargo test -p bkbus-json --test profile_vectors`. Expected: compile failure (no `parse`).
 - [ ] **Step 3: Implement** a recursive-descent scanner in `parse.rs` over `&[u8]` (after UTF-8 validation in `parse_bytes`; `parse` takes `&str`, so it is already UTF-8). It tracks depth (error `TooDeep` above `MAX_DEPTH`) and keeps a per-object `HashSet<String>` of *decoded* keys. String escapes: `\uD800–\uDBFF` must be followed by `\uDC00–\uDFFF`, else `LoneSurrogate`. Numbers: validate the RFC 8259 grammar on the exact token, convert with `str::parse::<f64>`, reject non-finite (`NumberRange`), and reject `v.fract() == 0.0 && v.abs() > 9007199254740991.0`. Integer-valued numbers become `Value::Number(i64)`, others `Number::from_f64`, and `-0` becomes integer `0`. `check_value` walks a `Value` and applies the number rule (strings in a `Value` are already valid UTF-8).
-- [ ] **Step 4: Run** the test. Expected: PASS for every case except the ones needing `canonical` (still failing; Task 3).
-- [ ] **Step 5: Commit** — `01: strict I-JSON parser and profile vectors` (the canonical assertions can be `#[ignore]`d until Task 3; remove the ignore there).
+- [ ] **Step 4: Run** the test. Expected: PASS.
+- [ ] **Step 5: Commit** — `01: strict I-JSON parser and profile vectors`
 
 ### Task 3: RFC 8785 canonical serialization
 
 **Files:**
 - Create: `crates/bkbus-json/src/canon.rs`, `conformance/vectors/json/jcs.json`
-- Test: `crates/bkbus-json/tests/jcs_vectors.rs`
+- Test: `crates/bkbus-json/tests/jcs_vectors.rs` (canonical assertions for `jcs.json` **and** for the `canonical` fields of `profile.json` and `profile-bytes.json`)
 
 **Interfaces:**
 - Produces: `canonical(v: &Value) -> String`, `serialized_len(v: &Value) -> usize` (`canonical(v).len()`).
 
 `jcs.json` has the same shape as `profile.json`, and every case has `accept: true` and `canonical`. Cases:
 - **Numbers** (RFC 8785 Appendix B values that are within the profile): `0.1`→`0.1`, `1e-7`→`1e-7`, `0.000001`→`0.000001`, `333333333.33333329`→`333333333.3333333`, `4.50`→`4.5`, `2e-3`→`0.002`, `123.456e-2`→`1.23456`, `-1.5e-10`→`-1.5e-10`, `9007199254740991`→`9007199254740991`.
-- **Strings:** `"\u0000\u001f"`→`"\u0000\u001f"` (lowercase hex escapes for controls), `"\b\f\n\r\t"` kept as short escapes, `"€/"`→`"€/"` (no escaping of `/` or of non-ASCII), `"\"\\"` escaped.
+- **Strings** (escapes in the text under test, doubled in the file as in Task 2): `"\u0000\u001F"`→`"\u0000\u001f"` (lowercase hex escapes for controls, from an uppercase input), `"\u20ac\/"`→`"€/"` (escaped non-ASCII and escaped solidus come out literal), `"\b\f\n\r\t"` kept as short escapes, `"€/"`→`"€/"` (no escaping of `/` or of non-ASCII), `"\"\\"` escaped.
 - **`sort-utf16`** (the RFC 8785 §3.2.3 example): text `{"€":1,"\r":2,"דּ":3,"1":4,"😀":5,"\u0080":6,"ö":7}`. The canonical form orders the keys `"\r"` (escaped), `"1"`, U+0080 (written literally, since only U+0000–U+001F are escaped), `"ö"`, `"€"`, `"😀"`, U+FB33 (literal), with their values: `{"\r":2,"1":4,"<U+0080>":6,"ö":7,"€":1,"😀":5,"<U+FB33>":3}`. Keys are sorted by UTF-16 code units, so U+1F600 (high surrogate D83D) precedes U+FB33. In the vector file, write the expected string with the literal characters, not placeholders.
 - **`sort-nested`:** `{"b":[{"d":1,"c":2}],"a":null}` → `{"a":null,"b":[{"c":2,"d":1}]}`.
 - **Literals:** `true`, `false`, `null` and `[]`/`{}` unchanged.
 
-- [ ] **Step 1: Write the failing test.** It runs every `jcs.json` case through `canonical(&parse(text)?)`. It also has `round_trip_is_stable`: for every accepted case in `profile.json` and `jcs.json`, `parse(&canonical(&parse(t)?))? == parse(t)?`, and `canonical` of that equals `canonical` of the original. Un-ignore the Task 2 canonical assertions.
+- [ ] **Step 1: Write the failing test.** It runs every `jcs.json` case, and every accepted `profile.json`/`profile-bytes.json` case that has `canonical`, through `canonical(&parse(text)?)` and compares. It also has `round_trip_is_stable`: for every accepted case in the three files, `parse(&canonical(&parse(t)?))? == parse(t)?`, and `canonical` of that equals `canonical` of the original.
 - [ ] **Step 2: Run** `cargo test -p bkbus-json`. Expected: FAIL.
 - [ ] **Step 3: Implement** `canonical` in `canon.rs`. Numbers: an integer `Number` prints as decimal `i64`; an `f64` prints with `ryu_js::Buffer::format_finite` (ECMAScript `Number.prototype.toString`), and `-0.0` prints as `0`. Strings: escape `"`, `\\`, `\b \f \n \r \t`, other U+0000–U+001F as `\u00xx` with lowercase hex, everything else literal. Objects: sort entries by `key.encode_utf16()` compared lexicographically.
 - [ ] **Step 4: Run** `cargo test -p bkbus-json`. Expected: PASS.
@@ -143,7 +150,7 @@ Cases (minimum set; names are normative for both test suites):
 - [ ] **Step 3: Implement** with `sha2`, `hex`, `base64` (`STANDARD` and `URL_SAFE_NO_PAD` engines; the decoders reject non-canonical padding), and `ulid::Ulid::new().to_string()`.
 - [ ] **Step 4: Run** `cargo test -p bkbus-json`. Expected: PASS, with clippy clean.
 - [ ] **Step 5: Add `cargo xtask vectors`**, which parses every file under `conformance/vectors/**/*.json` with `bkbus_json::parse` and exits non-zero on failure (a guard against hand-edited vector files). Run it: exit 0.
-- [ ] **Step 6: Commit** — `01: hashes, base64 encodings, ULID; xtask vectors`
+- [ ] **Step 6: Update `handoff.md`** (section 01 done, commit range, anything 02 and 11 must know) and commit — `01: hashes, base64 encodings, ULID; xtask vectors`
 
 ---
 
@@ -176,5 +183,5 @@ Verify each finding. Record it as fixed or declined, with a reason, in `docs/pla
 ## Handoff
 
 - Later sections use only the `bkbus-json` API above. Integer-valued numbers are always `Value::Number` holding an `i64`, so `==` on parsed values is value equality.
-- The vector files are normative for section 11 (TypeScript SDK): same file paths, same case names.
-- `xtask` has a dispatch skeleton. Sections 05 (`jsrt`, `fixtures`) and 06 (`sign`) add subcommands.
+- The vector files are normative for section 11 (TypeScript SDK): same file paths, same case names, same `MAX_DEPTH = 128`, and the byte cases too.
+- `xtask` has a dispatch skeleton reached through the `.cargo/config.toml` alias. Units 05a (`fixtures`), 05b (`jsrt`), 06 (`sign`) and 10b (`fixture-daemon`) add subcommands.
