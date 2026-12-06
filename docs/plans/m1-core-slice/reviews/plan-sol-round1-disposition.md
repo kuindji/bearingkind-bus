@@ -31,3 +31,11 @@ The fix pattern: 00 now carries normative **cross-section contracts** (approval 
 | 23 | Medium | Fixed. `.cargo/config.toml` alias; modules declared only as their files land; parser acceptance split from canonical assertions; escape cases written with literal escape sequences (and a test that they stay escapes); byte and depth cases committed literally as part of the frozen contract. The slice handoff already existed; 01 updates it in its last commit. | 01 Tasks 1–4 |
 | 24 | Medium | Fixed. Pre-integration tests use seeded sessions or named stubs with the replacing unit; 08's manual check uses `Node::confirm_pairing` under `testing` and the daemon check moved to 10b; no joined-client tests; 10b's real wakes are gated on 09; Linux packaging marked M3 and placement M4/M5. | 00 "Sections, units…", "Slice simplifications"; 06; 08a/08b; 09; 10a/10b |
 | 25 | Medium | Fixed as decided, plus 08 split into 08a/08b for size. Every unit ends with its own runnable acceptance command that exercises only code existing at its end. | index; every unit file |
+
+## Sol round 2 (re-review of this revision)
+
+Report: `plan-sol-round2.md`. Of the 25 round-1 findings, Sol rated 6 resolved (#5, #7, #13, #16, #19, #23) and the rest partly resolved. It raised 25 new findings (19 high), mostly seams between units revised in parallel: approval type shapes and wake-share allocation (6, 7), the actor's refused-versus-rolled-back outcome (5), hook semantics and part order (10), action store transitions (11–13), trace codec signatures (14), the wake key journal (15), the repetition check placement (16), 08b's commit ordering (18), socket directory policy (19), forward references in acceptance commands (2, 20, 23), gap-row statuses (25). Claude verified #1, #6, #8 and #10 against the plan and spec; all four hold.
+
+Fixed in this session: **#1** (01 now rejects noncharacters, literal and escaped, in keys and values, with shared vector cases for Rust and TS; the 128-level nesting cap gets amendment 0005 in 01 Task 2, gap #63). Sol's verdict lets 01 start once this is done.
+
+Open, for the plan-revision session before unit 02 starts: round-2 findings 2–25. Handoff: `handoff.md`.

@@ -10,7 +10,7 @@
 
 ## Global constraints (from the spec, verbatim values)
 
-- Every JSON text the bus accepts MUST be I-JSON (RFC 7493): no duplicate member names, no lone surrogates or other invalid Unicode, every number finite binary64, and every integer-valued number in [−(2^53 − 1), 2^53 − 1] "however it is written (so `1e20` is rejected like `100000000000000000000`)".
+- Every JSON text the bus accepts MUST be I-JSON (RFC 7493): no duplicate member names, no lone surrogates or other invalid Unicode (RFC 7493 §2.1 also forbids **noncharacters**: U+FDD0–U+FDEF and every code point ending in FFFE or FFFF, in member names and string values, whether written literally or escaped), every number finite binary64, and every integer-valued number in [−(2^53 − 1), 2^53 − 1] "however it is written (so `1e20` is rejected like `100000000000000000000`)".
 - The rules apply to the tokens as parsed exactly. The standard parsers of Swift and JavaScript "drop duplicate names and round large integers silently", so the scanner is our own.
 - Binary values travel as unpadded base64url in URLs and as standard padded base64 in JSON.
 - A value that breaks the profile is rejected before schema validation or storage (`invalid-payload`).
@@ -20,6 +20,7 @@
 1. **A number that is integer-valued only after exponent arithmetic** (`9.007199254740992e15`, `1e20`, `100e-2` is 1). These must be judged by value, not by spelling. Test: `profile.json` cases `int-exp-*`.
 2. **Duplicate keys that differ only in their escapes** (the text `{"a":1,"\u0061":2}`, with a literal backslash escape). This is a duplicate. Test: case `dup-escaped`.
 3. **Surrogate pairs written as two escapes, versus a lone high or low escape.** Pairs are accepted; lone ones are rejected. Test: cases `surrogate-pair-escaped` and `lone-high`/`lone-low`.
+3a. **Noncharacters** (U+FDD0, U+FFFE, U+1FFFF), literal or escaped, in keys and values are rejected. Test: cases `nonchar-*` in both vector files.
 4. **Deep nesting from untrusted input must not overflow the stack.** The parser rejects anything deeper than `MAX_DEPTH = 128`. (The validator enforces the payload limit of 32 separately, §6.4.) Test: case `depth-129`.
 5. **Key sort by UTF-16 code units, not code points**, in `canonical`. Test: `jcs.json` case `sort-utf16`.
 
@@ -52,7 +53,7 @@ Expected: success, no warnings, the help text.
 - Test: `crates/bkbus-json/tests/profile_vectors.rs`
 
 **Interfaces:**
-- Produces: `parse(text: &str) -> Result<Value, JsonError>`, `parse_bytes(bytes: &[u8]) -> Result<Value, JsonError>`, `check_value(v: &Value) -> Result<(), JsonError>`, `pub const MAX_DEPTH: usize = 128`, and `#[derive(thiserror::Error, Debug)] pub struct JsonError { pub kind: JsonErrorKind, pub path: String }`, where `path` is the RFC 6901 pointer of the value being parsed when the error occurred (`""` at the root and for `InvalidUtf8`/`Base64`; unit 08a puts it in JSON-RPC error data), and `pub enum JsonErrorKind { Syntax { offset: usize, msg: &'static str }, DuplicateKey { key: String }, LoneSurrogate { offset: usize }, InvalidUtf8, NumberRange { offset: usize }, TooDeep, Base64 }`. Test `error_path`: `{"a":[1,{"b":1,"b":2}]}` → `DuplicateKey` with `path == "/a/1/b"`.
+- Produces: `parse(text: &str) -> Result<Value, JsonError>`, `parse_bytes(bytes: &[u8]) -> Result<Value, JsonError>`, `check_value(v: &Value) -> Result<(), JsonError>`, `pub const MAX_DEPTH: usize = 128`, and `#[derive(thiserror::Error, Debug)] pub struct JsonError { pub kind: JsonErrorKind, pub path: String }`, where `path` is the RFC 6901 pointer of the value being parsed when the error occurred (`""` at the root and for `InvalidUtf8`/`Base64`; unit 08a puts it in JSON-RPC error data), and `pub enum JsonErrorKind { Syntax { offset: usize, msg: &'static str }, DuplicateKey { key: String }, LoneSurrogate { offset: usize }, Noncharacter { offset: usize }, InvalidUtf8, NumberRange { offset: usize }, TooDeep, Base64 }`. Test `error_path`: `{"a":[1,{"b":1,"b":2}]}` → `DuplicateKey` with `path == "/a/1/b"`.
 
 **Vector file format** (normative, defined in 00 and shared with the TS SDK; the file itself is valid I-JSON):
 
@@ -74,6 +75,11 @@ Cases (minimum set; names are normative for both test suites; every row is a lit
 | `dup-nested-ok` | `{"a":{"a":1}}` | yes | `{"a":{"a":1}}` |
 | `lone-high` | `"\ud800"` | no | |
 | `lone-low` | `"\udc00x"` | no | |
+| `nonchar-escaped-fdd0` | `"\ufdd0"` | no | |
+| `nonchar-escaped-fffe` | `"\ufffe"` | no | |
+| `nonchar-escaped-plane1` | `"\ud83f\udfff"` (U+1FFFF as a pair) | no | |
+| `nonchar-escaped-key` | `{"\ufdd0":1}` | no | |
+| `near-nonchar-ok` | `"\ufdcf\ufdf0\ufffd"` | yes | `"\ufdcf\ufdf0\ufffd"` written literally |
 | `surrogate-pair-escaped` | `"\ud83d\ude00"` (escapes in the text) | yes | `"😀"` (literal) |
 | `lone-high-then-char` | `"\ud800a"` | no | |
 | `escaped-key-canonical` | `{"\u0062":1,"a":2}` | yes | `{"a":2,"b":1}` |
@@ -100,11 +106,12 @@ Cases (minimum set; names are normative for both test suites; every row is a lit
 | `depth-129-object` | 128 nested arrays around `{"a":1}` | no | |
 | `whitespace` | ` {"a" : [ 1 , 2 ] } ` | yes | `{"a":[1,2]}` |
 
-`profile-bytes.json`: `bad-utf8-overlong` (`22c0af22`), `bad-utf8-surrogate` (`22eda08022`, UTF-8-encoded U+D800), `bad-utf8-truncated` (`22e28222`), `bad-utf8-lone-continuation` (`228022`), `bom-bytes` (`efbbbf7b7d`), all rejected; `utf8-two-byte-ok` (`22c3a922`, accepted, canonical `"é"`).
+`profile-bytes.json`: `bad-utf8-overlong` (`22c0af22`), `bad-utf8-surrogate` (`22eda08022`, UTF-8-encoded U+D800), `bad-utf8-truncated` (`22e28222`), `bad-utf8-lone-continuation` (`228022`), `bom-bytes` (`efbbbf7b7d`), `nonchar-literal-fdd0` (`22efb79022`), `nonchar-literal-plane1` (`22f09fbfbf22`, U+1FFFF), `nonchar-literal-key` (`7b22efb790223a317d`), all rejected. Literal noncharacters live only here: a literal one in `profile.json` would make the vector file itself invalid I-JSON; `utf8-two-byte-ok` (`22c3a922`, accepted, canonical `"é"`).
 
-- [ ] **Step 1: Write the failing test** — `profile_vectors.rs` loads both files with `std::fs` (path from `env!("CARGO_MANIFEST_DIR")/../../conformance/vectors/json/`). It checks **acceptance only**: for each case, `parse(text).is_ok() == accept` (`parse_bytes(hex::decode(hex))` for byte cases), and for the rejected escape cases the expected `JsonErrorKind` (`DuplicateKey` for `dup-escaped`, `LoneSurrogate` for `lone-*`, `TooDeep` for `depth-129*`). It never calls `canonical`, which Task 3 adds. A second test, `depth_cases_match_max_depth`, checks that the committed `depth-128`/`depth-129` texts have exactly `MAX_DEPTH` and `MAX_DEPTH + 1` levels. A third, `vector_files_are_profile_valid`, parses each vector file itself with `parse`. A fourth, `escape_cases_contain_escapes`, asserts that the texts of `dup-escaped`, `surrogate-pair-escaped`, `lone-high`, `lone-low` and `escaped-key-canonical` contain a backslash, so nobody "simplifies" them into literals.
+- [ ] **Step 0: Amendment 0005 (JSON nesting limit).** Appendix B has no nesting limit for JSON text in general (§6.4's 32 levels apply only to schema validation), yet a KV value or protocol message deeper than 128 levels would then be legal and the parser would refuse it. Write `docs/amendments/0005-json-nesting-limit.md` per `docs/amendments/README.md`: Appendix B's JSON profile gains "every JSON text the bus accepts is nested at most 128 levels (arrays and objects); deeper text is rejected like any other profile violation (`invalid-payload` inside participant data, invalid params in protocol fields)". Edit Appendix B and the spec status line. It is reviewed with the unit (Sol review below). Spec-gap row #63.
+- [ ] **Step 1: Write the failing test** — `profile_vectors.rs` loads both files with `std::fs` (path from `env!("CARGO_MANIFEST_DIR")/../../conformance/vectors/json/`). It checks **acceptance only**: for each case, `parse(text).is_ok() == accept` (`parse_bytes(hex::decode(hex))` for byte cases), and for the rejected escape cases the expected `JsonErrorKind` (`DuplicateKey` for `dup-escaped`, `LoneSurrogate` for `lone-*`, `Noncharacter` for `nonchar-*`, `TooDeep` for `depth-129*`), and a `check_value_rejects_noncharacter` test on a `Value` built in memory. It never calls `canonical`, which Task 3 adds. A second test, `depth_cases_match_max_depth`, checks that the committed `depth-128`/`depth-129` texts have exactly `MAX_DEPTH` and `MAX_DEPTH + 1` levels. A third, `vector_files_are_profile_valid`, parses each vector file itself with `parse`. A fourth, `escape_cases_contain_escapes`, asserts that the texts of `dup-escaped`, `surrogate-pair-escaped`, `lone-high`, `lone-low` and `escaped-key-canonical` contain a backslash, so nobody "simplifies" them into literals.
 - [ ] **Step 2: Run** `cargo test -p bkbus-json --test profile_vectors`. Expected: compile failure (no `parse`).
-- [ ] **Step 3: Implement** a recursive-descent scanner in `parse.rs` over `&[u8]` (after UTF-8 validation in `parse_bytes`; `parse` takes `&str`, so it is already UTF-8). It tracks depth (error `TooDeep` above `MAX_DEPTH`) and keeps a per-object `HashSet<String>` of *decoded* keys. String escapes: `\uD800–\uDBFF` must be followed by `\uDC00–\uDFFF`, else `LoneSurrogate`. Numbers: validate the RFC 8259 grammar on the exact token, convert with `str::parse::<f64>`, reject non-finite (`NumberRange`), and reject `v.fract() == 0.0 && v.abs() > 9007199254740991.0`. Integer-valued numbers become `Value::Number(i64)`, others `Number::from_f64`, and `-0` becomes integer `0`. `check_value` walks a `Value` and applies the number rule (strings in a `Value` are already valid UTF-8).
+- [ ] **Step 3: Implement** a recursive-descent scanner in `parse.rs` over `&[u8]` (after UTF-8 validation in `parse_bytes`; `parse` takes `&str`, so it is already UTF-8). It tracks depth (error `TooDeep` above `MAX_DEPTH`) and keeps a per-object `HashSet<String>` of *decoded* keys. String escapes: `\uD800–\uDBFF` must be followed by `\uDC00–\uDFFF`, else `LoneSurrogate`. Every decoded code point of a key or string (literal or escaped) is checked: `(0xFDD0..=0xFDEF).contains(&c) || (c & 0xFFFE) == 0xFFFE` → `Noncharacter`. `check_value` applies the same check to every key and string of a `Value`. Numbers: validate the RFC 8259 grammar on the exact token, convert with `str::parse::<f64>`, reject non-finite (`NumberRange`), and reject `v.fract() == 0.0 && v.abs() > 9007199254740991.0`. Integer-valued numbers become `Value::Number(i64)`, others `Number::from_f64`, and `-0` becomes integer `0`. `check_value` walks a `Value` and applies the number rule (strings in a `Value` are already valid UTF-8).
 - [ ] **Step 4: Run** the test. Expected: PASS.
 - [ ] **Step 5: Commit** — `01: strict I-JSON parser and profile vectors`
 
@@ -169,8 +176,9 @@ ART=$(mktemp -d "${TMPDIR:-/tmp}/sol-01.XXXXXX")
 git diff <base>..HEAD > "$ART/diff"
 cat > "$ART/prompt.md" <<EOF
 Review the diff in $ART/diff, which implements docs/plans/m1-core-slice/01-json.md (read it) against
-docs/spec.md Appendix B (JSON profile, Encodings) and RFC 8785. Work read-only. Look for: profile cases the
-scanner accepts or rejects wrongly (numbers by value, escapes, surrogates, duplicates after decoding, depth),
+docs/spec.md Appendix B (JSON profile, Encodings), RFC 7493 §2.1 and RFC 8785, and amendment 0005
+(docs/amendments/0005-json-nesting-limit.md). Work read-only. Look for: profile cases the
+scanner accepts or rejects wrongly (numbers by value, escapes, surrogates, noncharacters, duplicates after decoding, depth),
 RFC 8785 deviations (number formatting, string escaping, UTF-16 key order), and vector cases that are missing
 or wrong for a second implementation (the TypeScript SDK will run the same files). Report numbered findings
 with severity, file:line, the problem and the fix.

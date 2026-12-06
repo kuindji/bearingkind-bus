@@ -78,6 +78,7 @@ import { test } from "node:test"; import assert from "node:assert/strict"; impor
 import { parseStrict, parseStrictBytes, canonicalize, JsonProfileError, MAX_DEPTH } from "../src/json.ts";
 const dir = new URL("../../../conformance/vectors/json/", import.meta.url);
 const load = (f: string) => { const v = parseStrict(readFileSync(new URL(f, dir), "utf8")) as any; assert.equal(v.version, 1); return v.cases; };
+// every nonchar-* case (literal and escaped, keys and values, U+FDD0–U+FDEF and U+xFFFE/xFFFF) expects "noncharacter" (01, RFC 7493 §2.1)
 const KIND: Record<string, string> = { "dup-escaped": "duplicate-key", "lone-high": "lone-surrogate", "lone-low": "lone-surrogate",
   "depth-129": "too-deep", "depth-129-object": "too-deep" };
 for (const [file, parse] of [["profile.json", (c: any) => parseStrict(c.text)],

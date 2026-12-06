@@ -68,3 +68,4 @@ Gaps between Draft 2.2 (plus amendments) and what the slice needs, collected fro
 | 60 | Examples in the catalogue | 10a | Display strings are sanitized; examples are returned as registered, so they stay valid dry-run payloads. | amendment needed, with #27 |
 | 61 | TS SDK key and state file names | 11 | `<participantId>@<component>.key` / `.json`; `@` never occurs in identifiers (§5.3), so names cannot collide. | implementation choice, recorded |
 | 62 | TS SDK `connect` without pairing | 11 | An unpaired key without a pairing callback rejects with `not-paired` and sends no `pair`; a paired key with no pinned or tentative bus key rejects with `identity-mismatch`. | implementation choice, recorded |
+| 63 | Nesting limit for JSON text outside schema validation | 01, 11 | Every JSON text is nested at most 128 levels (`MAX_DEPTH`); deeper text is a profile violation. | amendment 0005, written in 01 Task 2 |

@@ -118,10 +118,10 @@ pub mod b64 { pub fn std_encode(&[u8]) -> String; pub fn std_decode(&str) -> Res
               pub fn url_encode(&[u8]) -> String; pub fn url_decode(&str) -> Result<Vec<u8>, JsonError>; } // url = unpadded
 pub fn new_ulid() -> String;
 pub fn serialized_len(v: &Value) -> usize;                     // bytes of canonical(v), for size limits
-pub const MAX_DEPTH: usize = 128;                              // parser nesting limit (TS SDK: same value)
+pub const MAX_DEPTH: usize = 128;                              // parser nesting limit, amendment 0005 (TS SDK: same value)
 impl Hash { pub fn as_bytes(&self) -> &[u8; 32]; }
 pub struct JsonError { pub kind: JsonErrorKind, pub path: String /* RFC 6901 pointer, "" at the root */ }
-pub enum JsonErrorKind { Syntax { offset: usize, msg: &'static str }, DuplicateKey { key: String }, LoneSurrogate { offset: usize },
+pub enum JsonErrorKind { Syntax { offset: usize, msg: &'static str }, DuplicateKey { key: String }, LoneSurrogate { offset: usize }, Noncharacter { offset: usize },
     InvalidUtf8, NumberRange { offset: usize }, TooDeep, Base64 }
 ```
 
