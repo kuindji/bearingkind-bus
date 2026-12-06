@@ -1,0 +1,185 @@
+{
+ "version": 1,
+ "cases": [
+  {
+   "name": "num-0.1",
+   "text": "0.1",
+   "accept": true,
+   "canonical": "0.1"
+  },
+  {
+   "name": "num-1e-7",
+   "text": "1e-7",
+   "accept": true,
+   "canonical": "1e-7"
+  },
+  {
+   "name": "num-0.000001",
+   "text": "0.000001",
+   "accept": true,
+   "canonical": "0.000001"
+  },
+  {
+   "name": "num-1e-6-spelled-exp",
+   "text": "1e-6",
+   "accept": true,
+   "canonical": "0.000001"
+  },
+  {
+   "name": "num-long-fraction",
+   "text": "333333333.33333329",
+   "accept": true,
+   "canonical": "333333333.3333333"
+  },
+  {
+   "name": "num-trailing-zero",
+   "text": "4.50",
+   "accept": true,
+   "canonical": "4.5"
+  },
+  {
+   "name": "num-small-exp",
+   "text": "2e-3",
+   "accept": true,
+   "canonical": "0.002"
+  },
+  {
+   "name": "num-shifted",
+   "text": "123.456e-2",
+   "accept": true,
+   "canonical": "1.23456"
+  },
+  {
+   "name": "num-negative-exp",
+   "text": "-1.5e-10",
+   "accept": true,
+   "canonical": "-1.5e-10"
+  },
+  {
+   "name": "num-int-max",
+   "text": "9007199254740991",
+   "accept": true,
+   "canonical": "9007199254740991"
+  },
+  {
+   "name": "num-max-nonint",
+   "text": "4503599627370495.5",
+   "accept": true,
+   "canonical": "4503599627370495.5"
+  },
+  {
+   "name": "num-min-positive",
+   "text": "5e-324",
+   "accept": true,
+   "canonical": "5e-324"
+  },
+  {
+   "name": "num-zero-exp",
+   "text": "0e10",
+   "accept": true,
+   "canonical": "0"
+  },
+  {
+   "name": "num-plus-exp",
+   "text": "1.5E+2",
+   "accept": true,
+   "canonical": "150"
+  },
+  {
+   "name": "str-controls",
+   "text": "\"\\u0000\\u001F\"",
+   "accept": true,
+   "canonical": "\"\\u0000\\u001f\""
+  },
+  {
+   "name": "str-controls-all-short",
+   "text": "\"\\b\\f\\n\\r\\t\"",
+   "accept": true,
+   "canonical": "\"\\b\\f\\n\\r\\t\""
+  },
+  {
+   "name": "str-escaped-nonascii-solidus",
+   "text": "\"\\u20ac\\/\"",
+   "accept": true,
+   "canonical": "\"€/\""
+  },
+  {
+   "name": "str-literal-nonascii-solidus",
+   "text": "\"€/\"",
+   "accept": true,
+   "canonical": "\"€/\""
+  },
+  {
+   "name": "str-quote-backslash",
+   "text": "\"\\\"\\\\\"",
+   "accept": true,
+   "canonical": "\"\\\"\\\\\""
+  },
+  {
+   "name": "str-del-literal",
+   "text": "\"\\u007f\"",
+   "accept": true,
+   "canonical": "\"\""
+  },
+  {
+   "name": "str-escaped-ascii",
+   "text": "\"\\u0041\\u000b\"",
+   "accept": true,
+   "canonical": "\"A\\u000b\""
+  },
+  {
+   "name": "sort-utf16",
+   "text": "{\"€\":1,\"\\r\":2,\"דּ\":3,\"1\":4,\"😀\":5,\"\\u0080\":6,\"ö\":7}",
+   "accept": true,
+   "canonical": "{\"\\r\":2,\"1\":4,\"\":6,\"ö\":7,\"€\":1,\"😀\":5,\"דּ\":3}"
+  },
+  {
+   "name": "sort-nested",
+   "text": "{\"b\":[{\"d\":1,\"c\":2}],\"a\":null}",
+   "accept": true,
+   "canonical": "{\"a\":null,\"b\":[{\"c\":2,\"d\":1}]}"
+  },
+  {
+   "name": "sort-prefix",
+   "text": "{\"ab\":1,\"a\":2,\"\":3}",
+   "accept": true,
+   "canonical": "{\"\":3,\"a\":2,\"ab\":1}"
+  },
+  {
+   "name": "lit-true",
+   "text": "true",
+   "accept": true,
+   "canonical": "true"
+  },
+  {
+   "name": "lit-false",
+   "text": "false",
+   "accept": true,
+   "canonical": "false"
+  },
+  {
+   "name": "lit-null",
+   "text": "null",
+   "accept": true,
+   "canonical": "null"
+  },
+  {
+   "name": "lit-empty-array",
+   "text": "[]",
+   "accept": true,
+   "canonical": "[]"
+  },
+  {
+   "name": "lit-empty-object",
+   "text": "{}",
+   "accept": true,
+   "canonical": "{}"
+  },
+  {
+   "name": "lit-mixed",
+   "text": " [ true , null , { } , [ ] , \"x\" ] ",
+   "accept": true,
+   "canonical": "[true,null,{},[],\"x\"]"
+  }
+ ]
+}
