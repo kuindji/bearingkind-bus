@@ -29,6 +29,8 @@
 
 Sections 05 and 06 can run in parallel with 02–04, and 10 in parallel with 08–09.
 
+**Spec gaps:** [m1-core-slice/spec-gaps.md](m1-core-slice/spec-gaps.md) lists every known gap, the section that hits it, the plan's provisional choice, and whether an amendment must be written at the start of that section.
+
 ## Later plans (rest of M1, not in this slice)
 
 These come after the slice, each with its own plan: the macOS app shell (SwiftUI Owner UI embedding the core; LocalAuthentication; consent screens bound to displayed hashes, §11.3; replaces the dev approval path), the Notifier with action records and failed actions (§10.4), launch targets and held-wake launching with NSWorkspace (§10.2), loopback TCP enrollment windows, bus proof and installation binding with verified attributes (§5.1, §5.2), storage encryption and integrity with the Data Protection keychain, and the login item (§13.5), worker sandbox packaging and the §9.2 acceptance test including the Data Protection keychain test, the M1 measurements on the slowest supported hardware, the Swift client SDK, the remaining limits and node budgets of §13.7, and audit-log retention.
