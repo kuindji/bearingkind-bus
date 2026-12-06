@@ -77,13 +77,14 @@ impl Host {
             act_allowed: true,
         }
     }
+    /// Handler-entry marker: only `remaining-ms`, which both fixtures call first and the JS binding never calls during setup.
     fn mark(&mut self) {
         if self.first_call_ns.is_none() {
             self.first_call_ns = Some(uptime_ns());
         }
     }
     fn act(&mut self) -> Result<(), BusError> {
-        self.mark();
+        
         if self.act_allowed { Ok(()) } else { Err(BusError { code: "not-permitted".into(), message: None }) }
     }
 }
@@ -95,20 +96,20 @@ impl bearingkind::bus::compute::Host for Host {
         self.mark();
         self.deadline.saturating_duration_since(Instant::now()).as_millis() as u32
     }
-    fn time_zone(&mut self) -> String { self.mark(); "Europe/Berlin".into() }
-    fn utc_offset_minutes(&mut self) -> i32 { self.mark(); 60 }
+    fn time_zone(&mut self) -> String {  "Europe/Berlin".into() }
+    fn utc_offset_minutes(&mut self) -> i32 {  60 }
     fn kv_get(&mut self, key: String) -> Result<Lookup, BusError> {
-        self.mark();
+        
         Ok(match self.kv.get(&key) { Some(v) => Lookup::Present(v.clone()), None => Lookup::Absent })
     }
     fn kv_list(&mut self, prefix: Option<String>, _cursor: Option<String>, limit: Option<u32>) -> Result<KvPage, BusError> {
-        self.mark();
+        
         let p = prefix.unwrap_or_default();
         let keys = self.kv.keys().filter(|k| k.starts_with(&p)).take(limit.unwrap_or(100) as usize).cloned().collect();
         Ok(KvPage { keys, cursor: None })
     }
     fn log(&mut self, level: LogLevel, message: String) {
-        self.mark();
+        
         self.calls.push(format!("log {level:?} {message}"));
     }
 }

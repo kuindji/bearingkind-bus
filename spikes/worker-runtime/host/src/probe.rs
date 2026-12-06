@@ -122,24 +122,29 @@ fn exec_memory() {
 /// Map RW anonymous memory, write an arm64 `ret`, make it RX and call it, in a forked child
 /// (the kernel kills a process that executes unsigned code under the hardened runtime).
 fn exec_anon() {
+    extern "C" { fn sys_icache_invalidate(start: *mut c_void, len: usize); }
     unsafe {
         let pid = libc::fork();
+        if pid < 0 { return line("exec-anon-code", false, format!("SETUP ERROR fork: {}", std::io::Error::last_os_error())); }
         if pid == 0 {
             let len = 16384;
             let p = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_ANON | libc::MAP_PRIVATE, -1, 0);
-            *(p as *mut u32) = 0xd65f03c0; // ret
+            if p == libc::MAP_FAILED { libc::_exit(2); }
+            *(p as *mut u32) = 0xd65f03c0; // arm64 `ret`
             if libc::mprotect(p, len, libc::PROT_READ | libc::PROT_EXEC) != 0 { libc::_exit(3); }
+            sys_icache_invalidate(p, len);
             let f: extern "C" fn() = std::mem::transmute(p);
             f();
             libc::_exit(0);
         }
         let mut st = 0;
-        libc::waitpid(pid, &mut st, 0);
+        if libc::waitpid(pid, &mut st, 0) != pid { return line("exec-anon-code", false, "SETUP ERROR waitpid"); }
         if libc::WIFEXITED(st) {
             let c = libc::WEXITSTATUS(st);
-            line("exec-anon-code", c == 0, format!("child exited {c} ({})", if c == 0 { "executed unsigned code" } else { "mprotect refused" }));
+            let why = match c { 0 => "executed unsigned code", 2 => "SETUP ERROR mmap", 3 => "mprotect RX refused on the same page", _ => "unexpected exit" };
+            line("exec-anon-code", c == 0, format!("child exited {c} ({why})"));
         } else {
-            line("exec-anon-code", false, format!("child killed by signal {}", libc::WTERMSIG(st)));
+            line("exec-anon-code", false, format!("child killed by signal {} after mmap+mprotect succeeded on the same page", libc::WTERMSIG(st)));
         }
     }
 }
@@ -178,6 +183,42 @@ fn pasteboard() {
     }
 }
 
+extern "C" {
+    fn PasteboardSynchronize(pb: *mut c_void) -> u32;
+    fn PasteboardGetItemIdentifier(pb: *mut c_void, index: usize, item: *mut usize) -> OSStatus;
+    fn PasteboardCopyItemFlavorData(pb: *mut c_void, item: usize, flavor: CFStringRef, data: *mut CFDataRef) -> OSStatus;
+    fn CFDataGetLength(d: CFDataRef) -> isize;
+    fn CFDataGetBytePtr(d: CFDataRef) -> *const u8;
+}
+
+fn pb_write(name: &str, sentinel: &str) {
+    unsafe {
+        let mut pb = std::ptr::null_mut();
+        let st = PasteboardCreate(cfstr(name), &mut pb);
+        let st2 = if st == 0 { PasteboardClear(pb) } else { st };
+        let d = CFDataCreate(std::ptr::null(), sentinel.as_ptr(), sentinel.len() as isize);
+        let st3 = if st2 == 0 { PasteboardPutItemFlavor(pb, 1, cfstr("public.utf8-plain-text"), d, 0) } else { st2 };
+        line("pasteboard-cross-write", st3 == 0, format!("{name}: create {st} clear {st2} put {st3}"));
+    }
+}
+
+fn pb_read(name: &str, sentinel: &str) {
+    unsafe {
+        let mut pb = std::ptr::null_mut();
+        let st = PasteboardCreate(cfstr(name), &mut pb);
+        if st != 0 { return line("pasteboard-cross-read", false, format!("SETUP ERROR create {st}")); }
+        PasteboardSynchronize(pb);
+        let mut id = 0usize;
+        let st = PasteboardGetItemIdentifier(pb, 1, &mut id);
+        let mut d: CFDataRef = std::ptr::null();
+        let st2 = if st == 0 { PasteboardCopyItemFlavorData(pb, id, cfstr("public.utf8-plain-text"), &mut d) } else { st };
+        let got = if st2 == 0 && !d.is_null() {
+            String::from_utf8_lossy(std::slice::from_raw_parts(CFDataGetBytePtr(d), CFDataGetLength(d) as usize)).into_owned()
+        } else { String::new() };
+        line("pasteboard-cross-read", got == sentinel, format!("{name}: item {st} data {st2} got {got:?} expected {sentinel:?}"));
+    }
+}
+
 fn notify_post_probe(name: &str) {
     let c = CString::new(name).unwrap();
     let st = unsafe { notify_post(c.as_ptr()) };
@@ -190,12 +231,14 @@ fn notify_listen(name: &str, secs: u64) {
     let st = unsafe { notify_register_check(c.as_ptr(), &mut tok) };
     if st != 0 { return line("darwin-notify-observe", false, format!("register status {st}")); }
     let mut check = 0;
-    unsafe { notify_check(tok, &mut check) }; // first check is always 1
+    let st = unsafe { notify_check(tok, &mut check) }; // the first check always reports 1
+    if st != 0 { return line("darwin-notify-observe", false, format!("SETUP ERROR first check status {st}")); }
     println!("LISTENING {name}");
     let _ = std::io::stdout().flush();
     for _ in 0..secs * 10 {
         std::thread::sleep(Duration::from_millis(100));
-        unsafe { notify_check(tok, &mut check) };
+        let st = unsafe { notify_check(tok, &mut check) };
+        if st != 0 { return line("darwin-notify-observe", false, format!("SETUP ERROR check status {st}")); }
         if check != 0 { return line("darwin-notify-observe", true, format!("observed {name}")); }
     }
     line("darwin-notify-observe", false, format!("nothing observed on {name} in {secs}s"));
@@ -203,9 +246,15 @@ fn notify_listen(name: &str, secs: u64) {
 
 fn drop_bootstrap() {
     unsafe {
+        extern "C" { fn task_get_special_port(task: u32, which: c_int, port: *mut u32) -> c_int; }
+        let mut before = 0u32;
+        task_get_special_port(libc::mach_task_self(), 4, &mut before);
         let r = task_set_special_port(libc::mach_task_self(), 4 /* TASK_BOOTSTRAP_PORT */, 0);
         bootstrap_port = 0;
-        println!("BOOTSTRAP dropped (task_set_special_port -> {r})");
+        let mut after = 0u32;
+        let g = task_get_special_port(libc::mach_task_self(), 4, &mut after);
+        println!("BOOTSTRAP before={before} set={r} get={g} after={after} global={}", bootstrap_port);
+        if r != 0 || after != 0 { println!("BOOTSTRAP SETUP ERROR: port not cleared"); }
     }
 }
 
@@ -256,6 +305,8 @@ pub fn run(a: &[String]) -> Result<()> {
             println!("SPAWNED setspecialport={r} spawn={sr} exited={} status={} signal={}",
                 libc::WIFEXITED(st), libc::WEXITSTATUS(st), if libc::WIFSIGNALED(st) { libc::WTERMSIG(st) } else { 0 });
         },
+        Some("pb-write") => pb_write(&a[1], &a[2]),
+        Some("pb-read") => pb_read(&a[1], &a[2]),
         Some("notify-post") => notify_post_probe(&a[1]),
         Some("notify-listen") => notify_listen(&a[1], a[2].parse()?),
         _ => wasmtime::bail!("probe: all|notify-post|notify-listen|env"),

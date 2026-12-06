@@ -9,7 +9,7 @@ The spike answers two M1 risks before any product code is written:
 
 ## Setup
 
-- Apple M2 Max, macOS 27.2.1. The machine was under heavy load from other agents (load average 16–41 during the runs), so the latencies are pessimistic. This is not the "slowest supported hardware" that §9.2 asks for.
+- Apple M2 Max, macOS 27.2.1. The machine was under heavy load from other agents (load average 9–41 during the runs), so the absolute numbers vary between runs, and loaded runs are slower. This is not the "slowest supported hardware" that §9.2 asks for.
 - Wasmtime 51.0.1 with `Config::target("pulley64")`, epoch interruption with a 1 ms ticker, a 512 KiB Wasm stack, a fresh `Store` and instance per invocation from an `InstancePre`, and store limits of 16 MiB memory, 4 memories, 16 instances and 20 000 table elements. Linked imports: the `bearingkind:bus` host (in-memory stubs) and `wasmtime-wasi` p2 with an empty `WasiCtx`.
 - Guests: the §17.1 `lupe-mail` automation (1) as a Rust component (`wasm32-wasip2`, wit-bindgen 0.64; 97 KB, 239 KB of Pulley code), and (2) as JavaScript run by a QuickJS-NG runtime component (rquickjs 0.15, wasi-sdk 34; 1.4 MB, 3.1 MB of Pulley code, 3.8 MB after pre-initialization). The handler's first statement is a host call (`remaining-ms`), which the host timestamps as "first instruction".
 - Worker binary: signed with the hardened runtime and exactly one entitlement, `com.apple.security.app-sandbox`, and an embedded Info.plist (`com.bearingkind.bus.spike.worker`). The signing identity was Developer ID first, then Apple Development for team 9SX8S58CA8, with identical results.
@@ -17,24 +17,20 @@ The spike answers two M1 risks before any product code is written:
 
 ## Results: latency
 
-Times are in ms. "First instr." runs from invocation start (before `Store` creation) to the handler's first host call. "Cold" runs from just before the parent spawns the worker process to the same point, using a system-wide monotonic clock (`CLOCK_UPTIME_RAW`). Code is either loaded from a file (`deserialize_file`) or, for the sandboxed worker, read from stdin, which stands in for the bus channel.
+Times are in ms. **Handler entry** runs from invocation start (before `Store` creation) to the handler's first statement, a `remaining-ms` call. No other host call sets the marker: neither the JS binding's set-up nor module evaluation calls `remaining-ms`. The interval therefore covers instantiation, bytecode load and module evaluation (JS), building `ctx`, decoding the envelope and calling into the handler. (The first version of this report stopped the JS timer at the first call of *any* import, which the binding makes while building `ctx`. Sol caught that, and the numbers below were re-measured.) **Cold** runs from just before the parent spawns the worker process to the same point, using a system-wide monotonic clock (`CLOCK_UPTIME_RAW`). Code comes from a file (`deserialize_file`) or, for the sandboxed worker, over stdin, which stands in for the bus channel. In the cold JS runs the whole 3.8 MB runtime travels over the pipe each time; in production it ships inside the signed worker. That makes these runs slower than production. On the other side, the spike skips the bus's cache lookup and integrity check, which makes them faster.
 
-| Case | First instr. p50 | p95 | Budget (p95) |
+| Case | Handler entry p50 | p95 | Budget (p95) |
 |---|---|---|---|
-| Rust component, warm, unsandboxed (n=1000) | 0.02 | 0.04 | 20 |
-| Rust component, warm, sandboxed (n=1000) | 0.02 | 0.04 | 20 |
-| JS, **no pre-initialization**, warm (3 runs, n=200–500) | 9.0–9.3 | **18.7–39.5** | 20 |
-| JS, pre-initialized (Wizer), warm, unsandboxed (3 runs, n=500) | 0.91–1.05 | 1.57–2.58 | 20 |
-| JS, pre-initialized, warm, sandboxed (n=500) | 0.77 | 1.20 | 20 |
-| Rust component, cold, unsandboxed (n=50) | 5.6 | 10.1 | 150 |
-| JS, pre-initialized, cold, unsandboxed (n=50) | 8.7–11.3 | 12.6–15.2 | 150 |
-| JS, no pre-initialization, cold, unsandboxed (n=30) | 18.4 | 31.0 | 150 |
-| Rust component, cold, **sandboxed** (n=50) | 18.4 | 25.8 | 150 |
-| JS, pre-initialized, cold, **sandboxed** (n=50) | 20.4 | 35.3 | 150 |
+| Rust component, warm, sandboxed (n=1000) | 0.02 | 0.03–0.04 | 20 |
+| JS, pre-initialized (Wizer), warm, sandboxed (2 runs, n=500) | 1.21–1.22 | 1.35–1.61 | 20 |
+| JS, **no pre-initialization**, warm, unsandboxed, load average about 9 (2 runs, n=300) | 9.0–9.1 | 11.0–11.7 | 20 |
+| JS, no pre-initialization, warm, load average 30–40, early marker (3 runs) | 9.0–9.3 | 18.7–39.5 | 20 |
+| Rust component, cold, sandboxed (n=50) | 14.5 | 15.5 | 150 |
+| JS, pre-initialized, cold, sandboxed (n=50) | 18.4 | 20.1 | 150 |
 
-In the cold sandboxed runs, about 10–17 ms of the total is process start up to `main`, mostly App Sandbox initialization.
+Earlier runs under heavier load (load average 30–40) gave a cold sandboxed p95 of 26 ms (Rust) and 35 ms (JS, early marker). Process start up to `main` takes 14–17 ms when sandboxed and 5–6 ms unsandboxed, so App Sandbox initialization costs about 10 ms.
 
-Memory: the worker's physical footprint stays flat across 1 000 invocations (Rust: 2.0 → 2.7 MiB; JS: 2.3 → 3.0 MiB with code mapped from a file, 12.5 → 13.2 MiB with code copied in from stdin). Wasmtime returns each instance's linear memory when the store is dropped, as §9.2 assumes (`memory_init_cow(false)`).
+Memory: the worker's physical footprint after a run of small sequential invocations stays flat across 1 000 of them (Rust: 2.0 → 2.7 MiB; JS: 2.3 → 3.0 MiB with code mapped from a file, 12.5 → 13.2 MiB with code copied in from stdin). Wasmtime returns each instance's linear memory when the store is dropped, as §9.2 assumes (`memory_init_cow(false)`).
 
 ## Results: sandbox probes
 
@@ -48,13 +44,14 @@ Memory: the worker's physical footprint stays flat across 1 000 invocations (Rus
 | TCP to the internet / to loopback | allowed | **denied** / **denied** | denied / denied |
 | `mmap` RWX anonymous | denied | denied | denied |
 | `mprotect` RW→RX anonymous | allowed | *allowed* | *allowed* |
-| **Execute** that RX page (in a forked child) | runs | **killed (SIGKILL)** | killed |
+| **Execute** code from a page it wrote (forked child: mmap RW, write `ret`, mprotect RX and icache flush all checked on the same page) | runs | **killed (SIGKILL)** | killed |
 | `mmap` with `MAP_JIT` | allowed | **denied** (EINVAL) | denied |
 | Spawned child (`/bin/cat`) reads bus storage | allowed | **denied** (child inherits sandbox) | denied |
-| Open a URL through Launch Services | reached LS | **reached LS** (-10814, no handler) | **reached LS** |
+| Open a URL through Launch Services (unregistered scheme; delivery to a receiver not tested) | reached LS | **reached LS** (-10814, no handler) | **reached LS** |
 | General pasteboard: item count | allowed | **allowed** | **allowed** |
-| Named pasteboard: write | allowed | **allowed** | **allowed** |
-| Darwin notification post / observed by another sandboxed worker | allowed | **allowed** | **allowed** |
+| Named pasteboard: one worker writes a sentinel, a **separate** worker reads it back | allowed | **allowed** (sentinel matched) | **allowed** (sentinel matched) |
+| Darwin notification: unique name, readiness handshake, observed by another worker; no-post control observes nothing | allowed | **allowed** | **allowed** |
+| Bootstrap port after dropping (`task_get_special_port` read-back) | n/a | n/a | cleared (2059 → 0) |
 | Worker spawned with no bootstrap port at all | n/a | **dies at start (SIGABRT)** | n/a |
 | Keychain | not established (below) | | |
 
@@ -62,25 +59,45 @@ A Pulley invocation of the Rust and the pre-initialized JS components completes 
 
 ## Findings
 
-**F1. QuickJS-in-Wasm on Pulley meets the budgets with a wide margin, provided it is pre-initialized.** The worst p95 measured, under heavy machine load, was 2.6 ms warm (budget 20) and 35 ms cold in the sandbox (budget 150). The fallback of running QuickJS-NG natively (§9.2) is not needed, so the open owner question can be closed in favour of the current design. Caveat: this machine is fast, and §9.2 requires a measurement on the slowest supported hardware during M1. The margin (more than 7× warm, more than 4× cold) leaves room for that.
+**F1. QuickJS-in-Wasm on Pulley looks feasible within the budgets, with a wide margin, when it is pre-initialized.** With the corrected marker, the sandboxed worker reached handler entry at 1.6 ms p95 warm (budget 20) and 20 ms p95 cold (budget 150). Sol's verdict, which I accept: this shows feasibility, not compliance. The §9.2 measurement on the slowest supported hardware, through the packaged worker and the real bus channel, decides it in M1. The native-QuickJS fallback stays in the spec until then, but there is no reason to plan for it.
 
-**F2. Without pre-initialization, JS misses the warm budget.** Creating the QuickJS runtime and context in Pulley on every invocation costs about 9 ms p50, with a p95 of 19–40 ms under load. §9.2 says the runtime SHOULD be pre-initialized. The spike shows it is required. *Amendment candidate: SHOULD → MUST.*
+**F2. Pre-initialization buys most of the margin, but this spike doesn't show it is mandatory.** Without it, warm handler entry was 11–12 ms p95 at moderate load and 19–40 ms under heavy load (the latter with the early marker). Plan pre-initialization for M1. The SHOULD stays a SHOULD until the M1 measurement compares both paths at the corrected endpoint. *Not an amendment now.*
 
-**F3. A pre-initialized snapshot freezes QuickJS's `Math.random` seed.** With Wizer, every invocation of every grantee returns the same `Math.random()` sequence (seen: three invocations, three identical values). QuickJS-NG seeds `ctx->random_state` once, at context creation, and has no public API to reseed. The runtime must draw fresh entropy at the start of every invocation, for example by replacing `Math.random` with a generator seeded from `wasi:random` in the binding, or with a small patch to QuickJS-NG. Anything else the snapshot captures that should differ per invocation needs the same treatment. *Amendment candidate (§9.2 / D.3): a pre-initialized runtime MUST reseed every source of randomness per invocation. The conformance suite checks that two invocations differ.*
+**F3. A pre-initialized snapshot freezes QuickJS's secrets, not only `Math.random`.** With Wizer, every invocation returns the same `Math.random()` sequence (three invocations, three identical values). QuickJS-NG seeds `ctx->random_state` at context creation, and at runtime creation it also seeds the string hash key (`hash_key`, wyhash), the shape hash multipliers and the property hash seed (`quickjs.c` lines 2405–2411). A snapshot freezes all of them, together with every hash table built with them, for every invocation and every user of a bus release. A payload author who knows the release could then craft hash collisions, bounded by the invocation deadline and the grantee's CPU budget. Overwriting the keys after restore would corrupt existing tables. *Amendment candidate (§9.2 / D.3): a pre-initialized runtime MUST NOT carry secret or entropy-derived state in the snapshot. Either the snapshot is taken before the runtime is seeded, and seeding plus any hash-dependent set-up happens at restore time before module evaluation, or the restore step rebuilds the affected structures. `Math.random` and `crypto` draw from live `wasi:random`. The conformance suite checks, with controlled entropy, that the restore path ran.* The restore cost must then be included in the F1 measurement.
 
-**F4. QuickJS-NG has none of the extra globals §9.3 promises.** `crypto` (`getRandomValues`, `randomUUID`), `structuredClone`, `TextEncoder`/`TextDecoder`, `URL` and `URLSearchParams` are all `undefined`. The runtime has to provide them, ideally inside the pre-initialized snapshot so they cost nothing per invocation. This is implementation work, not a spec change.
+**F4. QuickJS-NG has none of the extra globals §9.3 promises.** `crypto` (`getRandomValues`, `randomUUID`), `structuredClone`, `TextEncoder`/`TextDecoder`, `URL` and `URLSearchParams` must be supplied by the runtime, ideally pre-initialized as far as F3 allows. This is implementation work, not a spec change.
 
-**F5. A component built by a standard toolchain can import `wasi:sockets`.** The QuickJS runtime component, built through Rust std and wasi-libc, imports `wasi:sockets/tcp` and `wasi:sockets/udp`, which Appendix D.2 does not permit, so under the spec it would fail to load. The Rust `lupe-mail` component did not import them. Appendix D.2 already admits `wasi:filesystem` "so that components built by standard toolchains load", with nothing behind it. *Amendment candidate (D.2): also admit `wasi:sockets/*` (including `network`, `instance-network` and `ip-name-lookup`), with no network instance and every operation refused. Without it, authors must run `wasi-virt` or strip imports. The worker's OS sandbox denies networking in any case (probe above).* This is security-relevant and needs Sol's review.
+**F5. The QuickJS runtime component imports `wasi:sockets`, which Appendix D.2 forbids.** Built through Rust std and wasi-libc, it imports `wasi:sockets/tcp` and `wasi:sockets/udp`; the Rust `lupe-mail` component doesn't. The spike's generic WASI linker accepted them, so the spike says nothing about a deny-all implementation. First fix our own artifact: remove or virtualize the unused imports in the shipped runtime, then record its exact import list. Whether third-party components need D.2 widened is a separate question. If they do, the amendment must name the exact interfaces and versions, link refusal implementations on both the compile and invocation paths, trap where a signature cannot express refusal, and test that no socket, network handle, DNS lookup or blocking poll can be obtained. *Not an amendment yet. Resolve for our own artifact in M1, and decide on widening D.2 only if real third-party components need it.*
 
-**F6. "Fail to create executable memory" is enforced at execution, not at mapping.** Under the hardened runtime and App Sandbox, `mprotect(RX)` on anonymous memory succeeds, but executing the page kills the process with SIGKILL (code-signing enforcement). RWX mappings and `MAP_JIT` (without `allow-jit`) are refused outright. The spec's security property holds, but §9.2's acceptance test should say "fail to *execute* code from memory it wrote". A test that only checks `mprotect` would wrongly report a failure. *Amendment candidate: wording of the §9.2 acceptance test.*
+**F6. Unsigned code is blocked when it runs, not when it is mapped.** Under the hardened runtime and App Sandbox, `mprotect(RX)` on anonymous memory succeeds. Executing that same page (after a checked mmap, write, mprotect and icache flush) kills the process with SIGKILL, consistent with code-signing enforcement. The unhardened baseline executes it. RWX mappings fail even in the baseline, and `MAP_JIT` fails with EINVAL; that error doesn't identify which policy refused it. *Amendment candidate (§9.2 acceptance test, macOS only): "fail to execute code from memory it wrote", in place of "fail creating executable memory". Linux keeps its stricter rule that the seccomp filter refuses executable mappings. The M1 test should also record the termination reason.*
 
-**F7. Dropping the bootstrap port does not close URL opening, the pasteboard or Darwin notifications.** Dropped after `main` (`task_set_special_port` plus clearing `bootstrap_port`), all three channels still work, probably because libxpc and notifyd keep connections made before `main`. A worker spawned with no bootstrap port at all dies at start, because App Sandbox initialization needs it. So neither form of the §19 item 3 mitigation works, and the residual risk the spec already accepts for v1 stays as written. *Amendment candidate (§9.2, §19 item 3): record that dropping the bootstrap port was evaluated in the M1 prototype and does not work; the remaining options are distinct signing identities per worker pool, or a supported per-process profile if Apple provides one.*
+**F7. Dropping the bootstrap port doesn't close the channels App Sandbox leaves open.** Once dropped and confirmed cleared (`task_get_special_port` reads back 0), a sandboxed worker can still write a sentinel to a named pasteboard that a separate worker reads back, post a Darwin notification another worker observes (a no-post control observes nothing), and reach Launch Services. Delivery of a URL to a receiving app was not tested. A worker spawned with no bootstrap port aborts at launch. That is consistent with App Sandbox initialization needing the port, but the crash report wasn't collected, so it isn't proof. *Amendment candidate (§9.2, §19 item 3): record that dropping the port after start was tested and doesn't close these channels, and keep the v1 residual risk as written. Distinct signing identities per worker pool would need their own evidence for each channel.*
 
-**F8. Worker memory fits the §9.2 ceiling model.** A worker's base footprint with code loaded is 2–13 MiB, depending on whether code is mapped or copied, and it doesn't grow across invocations.
+**F8. Memory release looks right, but the spike's limit isn't the spec's.** The footprint stays flat across sequential invocations of a small fixture. That doesn't show the peak, the ceiling, or release after a large allocation. Sol found a real mismatch: Wasmtime's `StoreLimits::memory_size` applies to *each* linear memory, so with 4 memories allowed one invocation could reach 64 MiB, where §9.2 caps the *sum* at 16 MiB. M1 needs a custom `ResourceLimiter` that enforces the total on initial allocation and growth, and a measurement with touched pages and concurrent invocations.
 
-**F9. Keychain isolation is not established by this spike.** A sandboxed worker read a legacy login-keychain item whose access list didn't name it (status 0, correct secret). This may be because the owner approved a macOS keychain prompt during the run (the Developer ID signing step was prompting at the time), so the result is not trusted. In any case, the spec's real case is different: bus keys live in the Data Protection keychain in an access group the worker isn't entitled to, and that needs the bus's provisioning profile. It stays an M1 acceptance item. The keychain probe is disabled in `run-probes.sh` so it can't trigger prompts.
+**F9. Keychain isolation is not established by this spike.** A sandboxed worker read a legacy login-keychain item whose access list didn't name it (status 0, correct bytes). The query asked for no authentication UI, so the explanation that the owner approved a prompt is unverified. The spec's real case needs the provisioned bus. M1 test: the bus creates a unique Data Protection item in its access group. Then check that the bus reads it, that the worker reads its own control item, and that the worker can't read the bus item with UI disabled. Each status is recorded, and a missing fixture counts as inconclusive. The keychain probe is disabled in `run-probes.sh` so it can't prompt the owner.
 
 **F10. Tooling notes for M1.** Wasmtime 51 needs rustc 1.97. Wasmtime 51 errors are `wasmtime::Error`, not `anyhow`. Component pre-initialization (`wasmtime-wizer` 51, `run_component`) needs `keep_init_func(true)`; otherwise the output references the removed `wizer-initialize` export and fails to load. rquickjs 0.15 has no public job runner, so the binding calls `JS_ExecutePendingJob` directly.
+
+**F11. The spike's JS binding is a subset of §9.3, and its invocation end differs from the spec.** It has no rejection tracker, so a refused `ctx.wake` that is never awaited does not fail the invocation, which §9.3 requires. It drains the whole job queue before checking the handler's promise, so detached jobs can still run after the handler settles. `JSON.stringify` silently drops values §9.3 calls invalid (function-valued properties). `__makeCtx` is a global that module code can call or replace. There is no bundle-local import resolver and no `kv.compareAndSet`. M1's binding needs a defined end-of-invocation checkpoint, rejection tracking, private handler and factory references, and a strict serializer, each with a test.
+
+**F12. The epoch ticker drifts under load.** It sleeps 1 ms and adds one tick, so a late wake-up stretches deadlines. Stock synchronous WASI `poll` can also block in the host, outside epoch checks. M1: advance the epoch from elapsed monotonic time, link fail-fast waits (§9.2), test a busy guest and a stalled host call against the absolute deadline and the 500 ms kill backstop, and record per-invocation CPU time for the §13.7 budget.
+
+## Review
+
+Sol (gpt-6.2-sol) reviewed the spike code and the first version of this report (14 findings). Every finding was checked and accepted. Changes made in response:
+
+- The timing marker now fires only on `remaining-ms`, and the JS numbers were re-measured (Sol 1).
+- F1 is reworded as feasibility, with the decision left to M1 on the slowest hardware (Sol 1, 2; verdict).
+- F2 is no longer an amendment (Sol 3).
+- F3 now covers QuickJS-NG's hash secrets (Sol 6, checked in `quickjs.c`).
+- F5 is narrowed: fix our own artifact first (Sol 7).
+- F6: the exec probe checks every setup step on the same page and flushes the icache (Sol 8).
+- F7: bootstrap read-back, a cross-worker pasteboard sentinel, a unique notification name with a handshake and a no-post control (Sol 9, 10).
+- F8: the memory-limit mismatch is added (Sol 13).
+- F9: the prompt explanation is marked unverified (Sol 11).
+- F11 and F12 are new (Sol 4, 5, 14).
+- Sol 12's point that a setup failure can look like a denial is now covered: the baseline column proves the loopback listener accepts connections and the fixture file can be read. File and TCP probes still don't separate error kinds beyond the OS error text.
 
 ## Not covered (still M1 items)
 
