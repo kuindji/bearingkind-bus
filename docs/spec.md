@@ -1,7 +1,7 @@
 # bearingkind-bus specification
 
 **Working name.** `bearingkind-bus` is a placeholder; the final name is undecided.
-**Status:** Draft 2.2 (review rounds 1–6 and a delta review complete; hosted-only listeners per owner decision), 2026-12-05. Not yet implemented. Review history is in `docs/reviews/`.
+**Status:** Draft 2.2 (review rounds 1–6 and a delta review complete; hosted-only listeners per owner decision), 2026-12-05. **Frozen as the v1 baseline on 2026-12-06.** From here on the spec changes only by amendment: a small change tied to a concrete finding from implementation or a prototype, recorded with its reason in `docs/amendments/`. Review history is in `docs/reviews/`.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119.
 
