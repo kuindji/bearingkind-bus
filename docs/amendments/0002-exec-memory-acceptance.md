@@ -1,0 +1,6 @@
+# 0002: The macOS acceptance test checks execution, not mapping
+
+- **Finding:** the worker spike, F6. Under the hardened runtime and App Sandbox, `mprotect` to RX on anonymous memory succeeds. Executing that page kills the process with SIGKILL (code-signing enforcement). RWX mappings and `MAP_JIT` without the entitlement are refused.
+- **Change:** §9.2, "Acceptance test". "to fail creating executable memory" becomes "to fail to execute code from memory it has written". On macOS the test executes the page and records the termination reason. The Linux worker keeps its stricter rule (seccomp refuses executable mappings) unchanged.
+- **Why:** as written, a correct macOS worker would fail the test, because `mprotect` succeeds even though nothing can be executed. The property the spec cares about is that no code the worker wrote can run.
+- **Review:** Sol (gpt-6.2-sol). Sol's review (2026-12-06) separated the three things the first draft mixed: the request to make memory executable, actually executing it, and the reason the process was killed. The §9.2 Engine paragraph now states the signing-configuration requirement, and the acceptance clause defines what passes and what is inconclusive. Linux mapping refusal is verified in M3. The spec text is the reviewed wording.

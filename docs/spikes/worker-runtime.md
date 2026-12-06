@@ -75,7 +75,9 @@ A Pulley invocation of the Rust and the pre-initialized JS components completes 
 
 **F8. Memory release looks right, but the spike's limit isn't the spec's.** The footprint stays flat across sequential invocations of a small fixture. That doesn't show the peak, the ceiling, or release after a large allocation. Sol found a real mismatch: Wasmtime's `StoreLimits::memory_size` applies to *each* linear memory, so with 4 memories allowed one invocation could reach 64 MiB, where §9.2 caps the *sum* at 16 MiB. M1 needs a custom `ResourceLimiter` that enforces the total on initial allocation and growth, and a measurement with touched pages and concurrent invocations.
 
-**F9. Keychain isolation is not established by this spike.** A sandboxed worker read a legacy login-keychain item whose access list didn't name it (status 0, correct bytes). The query asked for no authentication UI, so the explanation that the owner approved a prompt is unverified. The spec's real case needs the provisioned bus. M1 test: the bus creates a unique Data Protection item in its access group. Then check that the bus reads it, that the worker reads its own control item, and that the worker can't read the bus item with UI disabled. Each status is recorded, and a missing fixture counts as inconclusive. The keychain probe is disabled in `run-probes.sh` so it can't prompt the owner.
+**F9. Keychain isolation is inconclusive. The test is moved to M1 inside the provisioned bus.** A sandboxed worker read a login-keychain item created by the `security` tool, whose access list doesn't name the worker. It got the correct bytes with status 0 and authentication UI disabled, and did so twice, under both signing identities. But the owner saw a keychain prompt around both runs, so these terminal tests can't separate the sandbox's behaviour from item access lists and prompts. Terminal keychain probes are stopped for good, because they prompt the owner. What M1 must still show:
+- The bus's own keys live in the Data Protection keychain in the bus's access group (§13.5). Test: the provisioned bus creates a unique item; check that the bus reads it, that the worker reads its own control item, and that the worker can't read the bus item with UI disabled. Each status is recorded, and a missing fixture counts as inconclusive.
+- Until that test passes, assume App Sandbox does not protect legacy login-keychain items. Participant SDKs therefore don't keep component keys there with permissive access lists. The Swift SDK uses the Data Protection keychain (or the Secure Enclave); the TypeScript SDK uses `0600` files (§13.9).
 
 **F10. Tooling notes for M1.** Wasmtime 51 needs rustc 1.97. Wasmtime 51 errors are `wasmtime::Error`, not `anyhow`. Component pre-initialization (`wasmtime-wizer` 51, `run_component`) needs `keep_init_func(true)`; otherwise the output references the removed `wizer-initialize` export and fails to load. rquickjs 0.15 has no public job runner, so the binding calls `JS_ExecutePendingJob` directly.
 
@@ -95,7 +97,7 @@ Sol (gpt-6.2-sol) reviewed the spike code and the first version of this report (
 - F6: the exec probe checks every setup step on the same page and flushes the icache (Sol 8).
 - F7: bootstrap read-back, a cross-worker pasteboard sentinel, a unique notification name with a handshake and a no-post control (Sol 9, 10).
 - F8: the memory-limit mismatch is added (Sol 13).
-- F9: the prompt explanation is marked unverified (Sol 11).
+- F9 stays inconclusive (Sol 11). A re-run reproduced the read, but the owner again saw a keychain prompt, so the test moves to the provisioned bus in M1.
 - F11 and F12 are new (Sol 4, 5, 14).
 - Sol 12's point that a setup failure can look like a denial is now covered: the baseline column proves the loopback listener accepts connections and the fixture file can be read. File and TCP probes still don't separate error kinds beyond the OS error text.
 
