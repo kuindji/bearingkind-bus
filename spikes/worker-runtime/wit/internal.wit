@@ -1,0 +1,20 @@
+// SPIKE ONLY. Spec Appendix D.3 calls for a bus-internal load interface that is never
+// offered to third-party components. In the real build it lives in its own package;
+// here it sits in the same directory so wit-bindgen can resolve it without deps.
+
+/// How the worker hands a JavaScript module to the runtime.
+interface js-load {
+    /// Compile worker: compile ES module source to QuickJS bytecode.
+    compile: func(source: string) -> result<list<u8>, string>;
+    /// Run worker: create the JS runtime (if not pre-initialized) and evaluate the module.
+    load: func(bytecode: list<u8>) -> result<_, string>;
+}
+
+world js-runtime {
+    include listener-base;
+    export js-load;
+    export dispatch-handler;
+    export action-handler;
+    /// Build-time pre-initialization (Wizer): create the QuickJS runtime, context and binding.
+    export wizer-initialize: func();
+}

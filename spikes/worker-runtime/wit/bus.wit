@@ -1,0 +1,142 @@
+package bearingkind:bus@1.0.0;
+
+/// Types shared by the host and handler interfaces.
+interface types {
+    /// UTF-8 JSON text (RFC 8259).
+    type json = string;
+
+    enum mode { dispatch, collect, pipe }
+
+    record event-source { node: string, participant: string, verified: bool }
+
+    /// The trace as delivered to listeners (§7.2).
+    record trace-info { trace-id: string, hops: u32 }
+
+    record envelope {
+        id: string,
+        topic: string,
+        schema-version: u32,
+        mode: mode,
+        source: event-source,
+        time: string,                // RFC 3339
+        expires-at: string,          // RFC 3339
+        trace: trace-info,
+        payload: json,               // projected to the grantee's view
+    }
+
+    record action-button { id: string, label: string }
+
+    /// Limits and sanitizing as in §10.4.
+    record notification {
+        title: string,
+        body: option<string>,
+        actions: list<action-button>,
+        data: option<json>,
+    }
+
+    record notification-action {
+        notification-id: string,
+        action-id: string,
+        data: option<json>,
+        trace: trace-info,
+    }
+
+    /// A refused host call. `code` is a string code from Appendix B.4.
+    record bus-error { code: string, message: option<string> }
+
+    /// A KV lookup result, also the `expected` value of compare-and-set.
+    variant lookup { absent, present(json) }
+
+    record kv-page { keys: list<string>, cursor: option<string> }
+
+    enum log-level { debug, info, warn, error }
+}
+
+/// Available to every handler.
+interface compute {
+    use types.{json, lookup, kv-page, bus-error, log-level};
+
+    /// Milliseconds left before the invocation's deadline (§8.5).
+    remaining-ms: func() -> u32;
+    /// The owner's IANA time zone (for example "Europe/Berlin") and current UTC offset in minutes.
+    /// Listener clocks are UTC; these let a listener evaluate local times such as "until 18:00".
+    time-zone: func() -> string;
+    utc-offset-minutes: func() -> s32;
+    kv-get: func(key: string) -> result<lookup, bus-error>;
+    /// Keys in UTF-8 byte order; `limit` at most 1 000.
+    kv-list: func(prefix: option<string>, cursor: option<string>, limit: option<u32>) -> result<kv-page, bus-error>;
+    log: func(level: log-level, message: string);
+}
+
+/// Side effects. In collect and pipe invocations every call fails with `not-permitted` (§9.2).
+interface act {
+    use types.{json, lookup, notification, bus-error};
+
+    kv-set: func(key: string, value: json) -> result<_, bus-error>;
+    kv-delete: func(key: string) -> result<_, bus-error>;
+    /// `expected = absent` creates the key only if it does not exist. Values are compared by RFC 8785 serialization.
+    kv-compare-and-set: func(key: string, expected: lookup, next: json) -> result<bool, bus-error>;
+    /// Returns the wake ID once the bus has accepted the wake.
+    /// `idempotency-key`: see §10.2; it defaults to the causing event, listener and call ordinal.
+    wake: func(participant: string, entry: string, payload: json, idempotency-key: option<string>) -> result<string, bus-error>;
+    /// Returns the event ID once the bus has accepted the event. Dispatch topics only (§9.6).
+    publish: func(topic: string, schema-version: u32, payload: json, expires-in-ms: option<u32>) -> result<string, bus-error>;
+    /// Returns the notification ID once the bus has accepted the notification.
+    notify: func(n: notification) -> result<string, bus-error>;
+}
+
+/// An error result or a trap is a failure; the string is an error message (§12.4).
+interface dispatch-handler {
+    use types.{envelope};
+    dispatch: func(event: envelope) -> result<_, string>;
+}
+
+interface collect-handler {
+    use types.{envelope, json};
+    variant answer {
+        value(json),
+        abstain,
+    }
+    collect: func(event: envelope) -> result<answer, string>;
+}
+
+interface pipe-handler {
+    use types.{envelope, json};
+    /// Fields to set (a JSON object with some or all of the view's fields) and optional fields to remove (§8.4).
+    record patch { set: json, remove: list<string> }
+    variant step-output {
+        patch(patch),
+        unchanged,
+        /// Only on topics with pipe.allowAbort; elsewhere the step is skipped-invalid.
+        abort(option<string>),
+    }
+    pipe: func(event: envelope) -> result<step-output, string>;
+}
+
+/// Actions on notifications this listener posted (§10.4).
+interface action-handler {
+    use types.{notification-action};
+    handle-action: func(action: notification-action) -> result<_, string>;
+}
+
+/// What every listener may import from the bus.
+world listener-base {
+    import compute;
+    import act;
+}
+
+/// All handlers. A component may instead implement its own world that includes
+/// `listener-base` and exports any non-empty subset of the four handler interfaces.
+world listener {
+    include listener-base;
+    export dispatch-handler;
+    export collect-handler;
+    export pipe-handler;
+    export action-handler;
+}
+
+/// Dispatch only, the common case.
+world dispatch-listener {
+    include listener-base;
+    export dispatch-handler;
+}

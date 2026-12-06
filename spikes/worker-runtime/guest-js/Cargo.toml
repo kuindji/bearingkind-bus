@@ -1,0 +1,18 @@
+[package]
+name = "guest-js"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.64"
+rquickjs = { version = "0.15" }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
