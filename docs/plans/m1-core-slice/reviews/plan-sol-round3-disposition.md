@@ -21,3 +21,21 @@ Review: `plan-sol-round3.md` (gpt-6.2-sol, on the delta at `9ed5bba`). Claude ch
 | 15 | Real: decoding before the charge; the recorder ticket's cutoff was not stated. | `automation_test(&FilesParam, ..)` charges first, then calls `draft_bundle`. Recorder tickets use `Cutoff::ListenerDeadline`. | 10a, 10b |
 | 16 | Real: six tests depend on later tasks. | Each check moves to the task that provides what it needs, or is reduced to what exists, as Sol proposed. | 07a, 07b, 08b, 09, 10b, 11 |
 | 17 | Real: 09's acceptance missed `cargo xtask jsrt`; a restart assertion passes on an empty list; 10b gives a relative daemon path and a home without the binder's ancestor. | As Sol proposed. | 09, 10b |
+
+## Round 4 (re-review of c450b09): dispositions
+
+Review: `plan-sol-round4.md`. Findings 2, 4, 5, 8, 15 and 17 of round 3 are resolved; the rest are narrowed to the eleven findings below. Claude checked each against the files. All are accepted. 00 carries the shared decisions, marked "round 4 #n" where new.
+
+| # | Decision | Units |
+|---|---|---|
+| 1 | Hooks never keep: any hook `Refusal` rolls back; only a command handler's own `Keep` commits. The router checks poison before every commit on every turn path. `log_node`, `set_outcome` and `log_token_use` return `Result` and are called with `?`; poison remains only for `authorize`'s denial node. | 07a, 07b, 07c, 09 |
+| 2 | An `Ended` (or other pool or prepare report) whose turn rolls back is kept and re-run on the next tick until it commits; a repeat after the commit is a no-op by invocation ID. Test: a one-shot failure, then one outcome, a terminal action, and the freed slot taken. | 07a, 07b |
+| 3 | The deciding turn compares against the current display value (all coupled rows approved), then refuses an incomplete coupled set by naming the missing rows. `n` counts distinct grantees after removals. | 07a |
+| 4 | `AdmitRefusal::Expired(Cutoff)`. A record expiry goes to inbox `stale`; a listener-deadline expiry before sending goes to `failed-action` with `not-started`. For `StartFailed`, 07b queues the one owner notice and 07c adds none. | 06, 07b, 07c |
+| 5 | One pool cause table: a protocol violation or an unexpected exit → `WorkerCrashed` for every invocation in flight; the others as 00 lists them. | 06 |
+| 6 | The primary hold is monotonic while running; the persisted `hold_until_ms` is used only at restart, clamped to [0, 60 s]. Test: `jump_wall` backwards, then a late `serve` with ticks held. | 07c |
+| 7 | `refused_real` removed everywhere. 07b owns the denial slot (`last_denial`) and 09's API `Wake` arm uses it. The test covers a step-10 refusal and a masked authorization refusal. | 09 |
+| 8 | Same mode mask (`0o022`) in Rust and TS; `mkdir.mode` is an octal string; tier cases are filtered by socket, and every `dirCases` entry runs once in each language (no owner-only rerun). | 08a, 10b, 11 |
+| 9 | 09's replaced-key tests move to the tasks that provide ack and hold. Re-offer tests close inside the 5 s ack window (as Sol's timings). 10b's `peer_info_is_own_process` asserts at the Task 1 connection boundary. | 09, 10b |
+| 10 | The entry path is bounded at 65 535 bytes (03 refuses longer); frame tests serialize full frames at 32 MiB of code with a maximal entry; one typed code-size check. | 03, 05a, 06, 07a, 07b |
+| 11 | The test assertions are fixed as Sol proposed (`fail_after_write` counts, a same-turn commit marker for `refuse_admit`, tick counts from an acknowledged hold, 07c's slot occupation, 11's pre-ack trace read, 07b's `Ok(())` comment). | 07a, 07b, 07c, 11 |

@@ -64,7 +64,9 @@ pub const DEV_APPROVAL: bool = cfg!(feature = "dev-approval");
 pub const METHODS: &[&str];                                           // every method name this build serves
 pub async fn serve(node: Node, sp: SocketPath) -> Result<OwnerServer, OwnerError>;          // bind_unix(&sp) + Admission::new(OsCreds)
 pub async fn serve_with(node: Node, listener: UnixListener, admission: Admission) -> OwnerServer;  // tests inject credentials
-impl OwnerServer { pub async fn shutdown(self); pub fn upgrades(&self) -> u64; }            // upgrades: handshakes that reached accept_hdr_async
+impl OwnerServer { pub async fn shutdown(self); pub fn upgrades(&self) -> u64; pub fn last_peer(&self) -> Option<PeerInfo>; }
+// upgrades: handshakes that reached accept_hdr_async; last_peer: the PeerInfo the accept loop built for the most recent admitted
+// connection (a field-by-field copy of the value its connection task holds and Task 2's dispatch hands to OwnerOps)
 pub fn decode(method: &str, params: Option<Value>) -> Result<OwnerRequest, RpcError>;      // closed types, one variant per method
 // bkbus_cli
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode;
@@ -97,7 +99,7 @@ Method table (owner presence per §13.2; the non-dev names and their contract ar
 
 **Files:**
 - Create: `crates/bkbus-owner/Cargo.toml` (feature `dev-approval = ["bkbus-core/dev-approval", "bkbus-proto/dev-approval"]`), `src/lib.rs`, `src/listener.rs`, `src/conn.rs`, `src/exe.rs`
-- Modify: `crates/bkbus-proto/src/paths.rs` (`OWNER`, `owner_socket_path`, over 08a's tier function), `conformance/vectors/paths/socket-paths.json` (append the owner cases below, in 08a's format with `"socket": "owner"`; 08a's test filters on `"api"`, 11 reads only `"api"` cases)
+- Modify: `crates/bkbus-proto/src/paths.rs` (`OWNER`, `owner_socket_path`, over 08a's tier function), `conformance/vectors/paths/socket-paths.json` (append the owner tier cases and owner `dirCases` entries below, in 08a's format with `"socket": "owner"`; who runs which is stated once in 08a's vector format, "Runners")
 - Test: `crates/bkbus-owner/tests/socket.rs`, `crates/bkbus-proto/tests/owner_paths.rs`
 
 - [ ] **Step 1: write failing tests.**
@@ -127,8 +129,10 @@ Method table (owner presence per §13.2; the non-dev names and their contract ar
 #[tokio::test] async fn unreadable_creds_never_reach_upgrade() { /* bkbus_api::testing::FixedCreds::error() → same as above */ }
 #[tokio::test] async fn rejects_origin_header() { /* 403, upgrades() counts the attempt, no request handled */ }
 #[tokio::test] async fn oversize_message_closes() { /* a text frame of 8 MiB + 1 → close 1009; a new connection still works */ }
-#[tokio::test] async fn peer_info_is_own_process() {
-    // through the real OsCreds path: the PeerInfo handed to OwnerOps has uid = geteuid(), pid = this process, exe = current_exe()
+#[tokio::test] async fn peer_info_is_own_process() {                // asserted at this task's connection boundary (round 4 #9)
+    // serve(node, sp) (the real OsCreds path); ws_connect(&sp.path) succeeds; then s.last_peer() is Some(p) with
+    // p.uid == geteuid(), p.pid == Some(process::id() as i32), and p.exe canonicalized == current_exe() canonicalized.
+    // Before any connection, last_peer() is None. Dispatch to OwnerOps is Task 2's; this test does not call a method.
 }
 #[tokio::test] async fn fallback_paths_bind() {                       // the fallback must fit sun_path in practice, not on paper
     // a real home dir of 60 bytes under the short temp root: serve(owner_socket_path(home, uid)) binds (tier 2) and a client connects;
@@ -141,13 +145,12 @@ Method table (owner presence per §13.2; the non-dev names and their contract ar
 }
 ```
   Owner tier cases appended to `conformance/vectors/paths/socket-paths.json` (08a's format, `"socket": "owner"`, lengths in UTF-8 bytes): `owner-tier1-typical` (`/Users/a`), `owner-tier1-boundary` (a 42-byte home: the tier-1 owner path is exactly 103 bytes), `owner-tier2-boundary-low` (43 bytes), `owner-tier2-boundary-high` (69 bytes: tier-2 path exactly 103), `owner-tier3-boundary` (70 bytes), `owner-api-split` (a 44-byte home: owner tier 2 while the API socket is tier 1), `owner-uid-zero` (uid 0, a 200-byte home: `/tmp/bkbus-0/owner/owner.sock`). Written by hand; the Rust test checks each.
-  Owner directory-policy cases appended to the same file's `dirCases` (08a's format, `"socket": "owner"`, round 3 #13), so 08a's, this unit's and 11's runners all check them: `owner-tmp-alias-accepted` (`mkdir owner 0700`, `bind owner/owner.sock`; check `owner/owner.sock` → `"ok"`) and `owner-user-symlink-to-sticky-root-dir` (`mkdir owner 0700`, `bind owner/owner.sock`, `symlink link → /private/tmp`; check `link/{rootName}/owner/owner.sock` → `{ "refused": "link" }`).
+  Owner directory-policy cases appended to the same file's `dirCases` (08a's format, `"socket": "owner"`, round 3 #13). 08a's Rust runner and 11's TS runner run them with every other entry (08a's "Runners"); this unit adds no `dirCases` runner: `owner-tmp-alias-accepted` (`mkdir owner 0700`, `bind owner/owner.sock`; check `owner/owner.sock` → `"ok"`) and `owner-user-symlink-to-sticky-root-dir` (`mkdir owner 0700`, `bind owner/owner.sock`, `symlink link → /private/tmp`; check `link/{rootName}/owner/owner.sock` → `{ "refused": "link" }`).
   In `crates/bkbus-proto/tests/owner_paths.rs`:
   - `owner_socket_paths_match_shared_vector`: for every case with `"socket": "owner"`, `owner_socket_path(home, uid)` gives the case's `path`, `tier` and `ownDirs` exactly (the same assertions as 08a's `socket_paths_match_shared_vector` for `"api"`), and `fits_sun_path(path)` holds for tiers 1 and 2.
-  - `owner_dir_cases_match_shared_vector`: every `dirCases` entry with `"socket": "owner"`, run as 08a's `dir_policy_matches_shared_vector` runs it (Verify on the explicit `check` path), gives its `expect`. 08a's test, which runs every `dirCases` entry, checks them too.
   - `owner_and_api_tiers_are_independent`: for the `owner-api-split` home, `api_socket_path(home, uid).tier == Tier::Spec` and `owner_socket_path(home, uid).tier == Tier::SpecFallback`; both come from the one `socket_path` function.
-- [ ] **Step 2: run.** `cargo test -p bkbus-proto --test owner_paths && cargo test -p bkbus-owner --test socket`. Expected: compile failure (functions and crate missing).
-- [ ] **Step 3: implement.** `owner_socket_path` calls 08a's `socket_path` with `OWNER` and `short_root(uid)`. `serve` = `bind_unix(&sp)` (which runs `check_socket_dirs(&sp, DirMode::Create)`), then `serve_with(.., Admission::new(Arc::new(OsCreds)))`. The accept loop calls `admission.admit(&stream)` first; on `Err` it drops the stream and records the refusal in the trace log (UID and PID only). On success it builds `PeerInfo { uid, pid, exe }`, where `exe` comes from `proc_pidpath` (macOS) or `/proc/<pid>/exe` (Linux), a hint only. Then `accept_hdr_async` with a callback that rejects `Origin` with 403 and any path but `/` with 404, `max_message_size = max_frame_size = 8 MiB`. `conn.rs` reads text frames (a binary frame closes the connection) and hands each to Task 2's handler.
+- [ ] **Step 2: run.** `cargo test -p bkbus-proto --test owner_paths && cargo test -p bkbus-proto --test paths && cargo test -p bkbus-owner --test socket`. Expected: compile failure (functions and crate missing). The `paths` run is 08a's, which checks the appended owner `dirCases` entries.
+- [ ] **Step 3: implement.** `owner_socket_path` calls 08a's `socket_path` with `OWNER` and `short_root(uid)`. `serve` = `bind_unix(&sp)` (which runs `check_socket_dirs(&sp, DirMode::Create)`), then `serve_with(.., Admission::new(Arc::new(OsCreds)))`. The accept loop calls `admission.admit(&stream)` first; on `Err` it drops the stream and records the refusal in the trace log (UID and PID only). On success it builds `PeerInfo { uid, pid, exe }`, where `exe` comes from `proc_pidpath` (macOS) or `/proc/<pid>/exe` (Linux), a hint only, records it as `last_peer`, and moves it into the connection task. Then `accept_hdr_async` with a callback that rejects `Origin` with 403 and any path but `/` with 404, `max_message_size = max_frame_size = 8 MiB`. `conn.rs` reads text frames (a binary frame closes the connection) and hands each to Task 2's handler.
 - [ ] **Step 4: run.** Expected: PASS.
 - [ ] **Step 5: commit.** `10b: owner socket listener through 08a's peer admission`
 
@@ -174,7 +177,7 @@ Method table (owner presence per §13.2; the non-dev names and their contract ar
   `files_are_content_not_paths`: `automation.check` with `files: {"/etc/passwd": <b64>}` or `{"../x": …}` → `invalid-bundle`; `{"src/index.js": …}` is accepted as a bundle-relative path, and a file with different content at `src/index.js` in the server's working directory changes nothing: the reported problems and hash come from the sent bytes.
   `dev_methods_absent_without_feature` (default build): each `dev.*` name in the fixture contract list (00) gives `-32601`, and `bkbus_owner::DEV_APPROVAL` is false. `methods_dev.rs` repeats the table with the dev methods included.
 - [ ] **Step 2: run.** `cargo test -p bkbus-owner --test methods && cargo test -p bkbus-owner --features dev-approval --test methods_dev`. Expected: FAIL.
-- [ ] **Step 3: implement.** `rpc.rs` parses each frame with `bkbus_json::parse` and checks the envelope by hand (exact member set). `methods::decode` deserializes params into the closed type for the method, producing `OwnerRequest`; `dispatch(ops, peer, req)` calls `OwnerOps`. `automation.check` turns `FilesParam` into a `Bundle` with 10a's `owner::draft_bundle`. `automation.test` passes the raw `TestParams.automation` (`&FilesParam`) to `OwnerOps::automation_test` and decodes nothing itself: 10a charges the dry-run window first, then calls `draft_bundle` (round 3 #15). A test asserts that an `automation.test` whose files are not valid base64, or break the path rules, is still charged against the dry-run window and then refused `invalid-bundle`. `automation.propose` passes `ProposeParams` and the connection's `PeerInfo` to `OwnerOps::automation_propose` and **never decodes or builds a `Bundle`**: 10a passes the files still base64-encoded to `Node::propose`, and 07a charges the proposal window on the encoded text before decoding (contract "Actor work boundary"). A test asserts that a proposal whose files are not valid base64, or break the path rules, is still charged against the window and then refused `invalid-bundle`. The `dev.*` arms are `#[cfg(feature = "dev-approval")]`, and so are their `METHODS` entries.
+- [ ] **Step 3: implement.** `rpc.rs` parses each frame with `bkbus_json::parse` and checks the envelope by hand (exact member set). `methods::decode` deserializes params into the closed type for the method, producing `OwnerRequest`; `dispatch(ops, peer, req)` calls `OwnerOps` with the `PeerInfo` the connection task holds (Task 1). `automation.check` turns `FilesParam` into a `Bundle` with 10a's `owner::draft_bundle`. `automation.test` passes the raw `TestParams.automation` (`&FilesParam`) to `OwnerOps::automation_test` and decodes nothing itself: 10a charges the dry-run window first, then calls `draft_bundle` (round 3 #15). A test asserts that an `automation.test` whose files are not valid base64, or break the path rules, is still charged against the dry-run window and then refused `invalid-bundle`. `automation.propose` passes `ProposeParams` and the connection's `PeerInfo` to `OwnerOps::automation_propose` and **never decodes or builds a `Bundle`**: 10a passes the files still base64-encoded to `Node::propose`, and 07a charges the proposal window on the encoded text before decoding (contract "Actor work boundary"). A test asserts that a proposal whose files are not valid base64, or break the path rules, is still charged against the window and then refused `invalid-bundle`. The `dev.*` arms are `#[cfg(feature = "dev-approval")]`, and so are their `METHODS` entries.
 - [ ] **Step 4: run.** Expected: PASS.
 - [ ] **Step 5: commit.** `10b: closed owner request envelopes and method table`
 
@@ -294,7 +297,7 @@ Dev commands (fixture `bkbus` only): `bkbus dev requests | confirm-pairing <id> 
 
 ```bash
 cargo xtask jsrt && cargo xtask fixtures && cargo xtask sign
-cargo test -p bkbus-proto --test owner_paths
+cargo test -p bkbus-proto --test owner_paths --test paths
 cargo test -p bkbus-owner -p bkbus-cli -p bkbusd
 cargo test -p bkbus-owner --features dev-approval --test methods_dev --test dev_socket
 cargo xtask fixture-daemon && cargo test --manifest-path crates/bkbusd-fixture/Cargo.toml

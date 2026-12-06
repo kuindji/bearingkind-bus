@@ -255,13 +255,13 @@ pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewher
     advance(&tn, 5.min()).await; assert!(matches!(h.event().await, PairingEvent::Expired));
     assert!(node.confirm_pairing(h.id(), &code, true).await.is_err()); assert!(!node.is_paired(&spki(&ka))); }
 #[tokio::test] async fn component_confirm_at_limit_plus_1ms_without_tick() { // 00 "Pairing": expiry in the handler
-    tn.hold_ticks(); let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await;
+    tn.hold_ticks().await; let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await;
     node.confirm_pairing(h.id(), &code, true).await.unwrap();
     advance_no_tick(&tn, 5.min() + 1.ms()).await;
     assert!(matches!(h.confirm(confirm_params(&h)).await, Err(PairingFault::Close)));
     assert!(matches!(h.try_event(), Some(PairingEvent::Expired))); assert!(!node.is_paired(&spki(&ka))); }
 #[tokio::test] async fn owner_confirm_at_limit_plus_1ms_without_tick() {
-    tn.hold_ticks(); let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await; h.confirm(confirm_params(&h)).await.unwrap();
+    tn.hold_ticks().await; let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await; h.confirm(confirm_params(&h)).await.unwrap();
     advance_no_tick(&tn, 5.min() + 1.ms()).await;
     assert_eq!(node.confirm_pairing(h.id(), &code, true).await.unwrap_err().code, ErrorCode::NotPaired);
     assert!(matches!(h.try_event(), Some(PairingEvent::Expired))); assert!(!node.is_paired(&spki(&ka))); }
