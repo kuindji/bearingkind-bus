@@ -1,0 +1,5 @@
+[toolchain]
+channel = "1.97"
+# wasip1: bkbus-jsrt (unit 05b); wasip2: fixture components (unit 05a)
+targets = ["wasm32-wasip1", "wasm32-wasip2"]
+components = ["rustfmt", "clippy"]
