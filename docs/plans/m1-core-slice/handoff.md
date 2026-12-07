@@ -1,6 +1,9 @@
 # M1 core slice: handoff
 
-**State (2026-12-06):** unit 01 is **done**: commits `a9e51b7`..the commit that adds `reviews/01-sol.md`, base `6b9cc02`. The workspace builds, `bkbus-json` is complete, and the JSON vectors are frozen. Sol reviewed it in four rounds (`reviews/01-sol.md`). It found nothing wrong in the scanner or the canonicalizer; the fixes were spec wording and vectors. The plan revision for Sol's plan round 2 (`reviews/plan-sol-round2.md`) runs in a parallel session and has not landed yet.
+**State (2026-12-07):**
+- Unit 01 is **done**, base `6b9cc02`: `a9e51b7` through the commit that adds `reviews/01-sol.md`. Sol reviewed it in four rounds (`reviews/01-sol.md`).
+- Unit 02 (`bkbus-schema`) is **implemented**, base `c3058a7`, commits `40e128b`..the commit that adds this note. Amendment 0004 was accepted after four Sol rounds (`reviews/02-amendment-0004-sol.md`). The code review is `reviews/02-sol.md`, when it lands.
+- The plan revision has landed (Sol plan rounds 2–7).
 
 ## Unit 01: what later units must know
 
@@ -9,13 +12,36 @@
 - **Deviations from 01's text:** `ulid` 3 has `Ulid::generate()`, not `Ulid::new()`. `JsonError` and `JsonErrorKind` also derive `Clone, PartialEq, Eq`. `Hash::from_str` fails with `HashParseError`. The vector files carry extra cases beyond the minimum set, which Sol checked.
 - **Editing the vectors:** the tool layer that writes files can turn a `\uXXXX` escape into its character. Write escapes from code (`chr(92) + "u..."`), then check the decoded code points. `cargo xtask vectors` guards only profile validity, not intent.
 
-## Next session: unit 02 (after the plan revision lands)
+## Unit 02: what later units must know
 
-1. Read the index, `00-architecture.md`, `02-schema.md`, and this file.
-2. Task 0 is amendment 0004, which Sol reviews before any hash vector is frozen. 05a Task 1 (`bkbus-types`) is small and comes before 03.
-3. Follow the same loop as 01: one commit per task, the acceptance commands, a Sol review in the background, `reviews/02-sol.md`, update this file, push.
+- **Amendment 0004** (`docs/amendments/0004-schema-hashing-and-keywords.md`) defines §6.4/§6.5 exactly:
+  - root-first hash arrays;
+  - references only in schema positions;
+  - the key encoding and strict `bundle:` lookup;
+  - an exact keyword list with value shapes;
+  - root aliases resolved for every kind, with validation starting there too;
+  - an order-free step cost with exact formulas;
+  - an RE2-subset regex dialect with a portable pattern weight (1 000 per pattern, 10 000 per schema);
+  - the cycle graph;
+  - exact decimal `multipleOf`;
+  - the `view:` key, with `#` inside a view naming the document root;
+  - the wake-entry root exemption.
+- **API as built** matches 00's block. Additions:
+  - `ValidationError` and `SchemaError` derive `Clone, PartialEq, Eq`;
+  - `export()` keys resources by their encoded `bundle:` URI (`bundle:/` + the key-encoded path), the form `$ref`s resolve against.
+- **03:** insert every bundle file that parses under the JSON profile, whatever its suffix (Sol 0004 #7; 03's plan and gap #10 are updated). A reference to one that does not parse is `UnresolvedRef` with the raw `path`.
+- **07b:** `StepMeter::new(100_000)` per instance. Every `ValidationError` is `invalid-payload`. The validator charges the full evaluation, so it never short-circuits inside a branch, and it grows its stack on the heap (`stacker`) for deep `$ref` chains.
+- **Deviations from 02's text:**
+  - The regex subset is parsed and translated by `src/re2.rs`, not a `regex-syntax` AST whitelist. Task 2 check 5 in the plan is updated.
+  - Resolution, pointer and key tests are unit tests in `src/uri.rs`, because those functions are private.
+  - Two clarifications to 0004's regex bullet match RE2: a zero bound counts as 1 in the nested-repetition product, and a surrogate `\x{…}` escape is left out. They are recorded in the 0004 review file.
+- **Frozen vectors:** `conformance/vectors/schema/bundle-uri/expected.json` was written by `compute.py`, an independent stdlib Python implementation, and the Rust tests agree with it. `c1/task.json` must stay byte-identical with 03's copy.
 
-Next after 01: the plan revision has landed (commits `9ed5bba`, `c450b09`, `0a144d2`, `04a154b`), so unit 02 can start with amendment 0004 (Task 0), Sol-reviewed before any hash vector is frozen. Its status line keeps 0005 and 0006 (`Applied: 0001–0006`). 05a Task 1 (`bkbus-types`, now with `MAX_GRANTEE_CODE_BYTES` and `check_grantee_code_size`) is small and should come before 03.
+## Next session
+
+1. Read `reviews/02-sol.md` if it has landed and any fixes are open. Otherwise go on to the next unit.
+2. 05a Task 1 (`bkbus-types`, with `MAX_GRANTEE_CODE_BYTES` and `check_grantee_code_size`) is small and comes before 03. 03 starts with its hash text-form amendment, the next free number (0007).
+3. Follow the same loop: one commit per task, the acceptance commands, a Sol review in the background, a review file, update this file, push.
 
 ## Open items from the Sol plan reviews (rounds 2–7)
 
@@ -30,7 +56,6 @@ The revision session verified round-2 findings 2–25, fixed 00 first, then the 
   These fixes are narrow and not re-reviewed yet. Before 06 or 07a–c start, run one Sol pass on the round-7 commit. 02, 04, 05a, 05b, 08a, 08b, 10a and 10b do not wait for it.
 - **Shared rules units must keep** (all in 00): hooks never keep, and poison is checked before every commit; internal reports and connection closes are kept and re-run until committed; the `EndClass` table is the one mapping for breaker, outcome, code and inbox; approvals compare the display projection first; the primary hold is monotonic while running.
 - **Amendments the units write** (the next free number each): 03 hash text form (#66), 07a gaps #12/#18, 07c #30, 08a socket tiers and directory policy (§13.6 too), 09, 10a owner methods.
-- Line 8 of this file ("confirm it landed before 02") is satisfied.
 
 ## Decisions already made (still binding)
 

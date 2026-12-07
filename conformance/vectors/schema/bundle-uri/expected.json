@@ -53,5 +53,30 @@
     }
   },
   "version": 1,
-  "viewCases": {}
+  "viewCases": {
+    "pa-doc-b": {
+      "hash": "a8da45d6da8be100362afc27d3c5d100ae2f3bbf954486f6dacae7a298febdf2",
+      "key": "view:bundle:/schemas/pair.json#/$defs/a"
+    },
+    "t-id": {
+      "hash": "37d68a318972a1c5a1b41dfdaefb0097af2bba55221c526988298c180c24a644",
+      "key": "view:bundle:/schemas/task.json#"
+    },
+    "t-id-65": {
+      "hash": "b8da965b0a82d529ddd8cc4127bb88598fd9b27d2eb6a3a6f7c01526f6267a47",
+      "key": "view:bundle:/schemas/task.json#"
+    },
+    "t-id-tags": {
+      "hash": "8278564081853d200e611b68f224e09449b0010c4084920cb321448879cd2150",
+      "key": "view:bundle:/schemas/task.json#"
+    },
+    "t-id-tags-changed": {
+      "hash": "a8e9bde9089fb30cd83a1aed3f71c669493ada69b24c7783a3bfd3a2a72fd267",
+      "key": "view:bundle:/schemas/task.json#"
+    },
+    "t-parent": {
+      "hash": "4aff957826f6a0f553c96731dc4072850711fec2b73e162eb27d4dc81ea09abc",
+      "key": "view:bundle:/schemas/task.json#"
+    }
+  }
 }

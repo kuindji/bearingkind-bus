@@ -183,11 +183,46 @@ def resolved_root(resources, uri):
             return loc
 
 
+def view_hash(resources, root, fields):
+    """The view schema's key and hash (amendment 0004, decision 6)."""
+    topic = at(resources, root)
+    props = {f: topic["properties"][f] for f in fields}
+    view = {"type": "object", "properties": props}
+    required = sorted({r for r in topic.get("required", []) if r in props}, key=lambda r: r.encode("utf-8"))
+    if required:
+        view["required"] = required
+    view["additionalProperties"] = False
+    vkey = "view:" + key(*root)
+    seeds = set()
+    for f in fields:
+        floc = (root[0], root[1] + ("properties", f))
+        for pos, v in positions_below(floc, at(resources, floc)):
+            if isinstance(v, dict) and isinstance(v.get("$ref"), str):
+                seeds.add(resolve(pos[0], v["$ref"]))
+    locs = set()
+    for s in seeds:
+        locs |= closure(resources, s)
+    pairs = {key(*l): at(resources, l) for l in locs}
+    assert len(pairs) == len(locs) and vkey not in pairs
+    array = [[vkey, view]] + [[k, pairs[k]] for k in sorted(pairs, key=lambda k: k.encode("utf-8"))]
+    return vkey, digest(array)
+
+
 def compute():
     with open(os.path.join(HERE, "resources.json"), encoding="utf-8") as f:
         fixture = json.load(f)
     assert_restricted(fixture)
     resources = {uri[len("bundle:/"):]: v for uri, v in fixture["resources"].items()}
+    roots = {c["name"]: c["root"] for c in fixture["cases"]}
+    views = {}
+    for vc in fixture["viewCases"]:
+        res = dict(resources)
+        for uri, v in vc.get("replace", {}).items():
+            res[uri[len("bundle:/"):]] = v
+        vkey, h = view_hash(res, resolved_root(res, roots[vc["case"]]), vc["fields"])
+        views[vc["name"]] = {"key": vkey, "hash": h}
+    assert views["t-id"]["hash"] != views["t-id-65"]["hash"], "a bundled $ref change must change the view hash"
+    assert views["t-id-tags"]["hash"] != views["t-id-tags-changed"]["hash"]
     cases = {}
     for case in fixture["cases"]:
         root = resolved_root(resources, case["root"])
@@ -206,7 +241,7 @@ def compute():
     pb = arrays(resources, resolved_root(resources, "bundle:/.manifest/topic/pb/schema"))
     assert digest(pa[1]) == digest(pb[1]), "pa/pb: the fully sorted reading makes them equal"
     assert digest(pa[0]) != digest(pb[0]), "pa/pb: root-first must tell them apart"
-    return {"version": 1, "cases": cases, "viewCases": {}}
+    return {"version": 1, "cases": cases, "viewCases": views}
 
 
 def main():

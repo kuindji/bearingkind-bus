@@ -12,6 +12,7 @@ mod re2;
 mod resource;
 mod uri;
 mod validate;
+mod view;
 
 pub use compile::{CompiledSchema, RootKind, compile};
 pub use error::SchemaError;

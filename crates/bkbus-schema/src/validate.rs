@@ -74,8 +74,10 @@ impl CompiledSchema {
         if bkbus_json::depth(instance) > MAX_INSTANCE_DEPTH {
             return Err(ValidationError::TooDeep);
         }
-        let root = self.inner.root.clone();
-        let schema = self.inner.map.get(&root).expect("the root is checked");
+        let root = self.root.clone();
+        // A view's fields sit at the topic's own locations, so references
+        // inside them resolve against the original resources (decision 6).
+        let schema = self.root_value();
         let mut ev = Eval {
             schema: self,
             meter,

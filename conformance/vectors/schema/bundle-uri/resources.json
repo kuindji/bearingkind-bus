@@ -214,5 +214,123 @@
       "kind": "wake"
     }
   ],
-  "viewCases": []
+  "viewCases": [
+    {
+      "name": "t-id",
+      "case": "t",
+      "fields": [
+        "id"
+      ]
+    },
+    {
+      "name": "t-id-65",
+      "case": "t",
+      "fields": [
+        "id"
+      ],
+      "replace": {
+        "bundle:/schemas/common/id.json": {
+          "type": "string",
+          "maxLength": 65
+        }
+      }
+    },
+    {
+      "name": "t-id-tags",
+      "case": "t",
+      "fields": [
+        "id",
+        "tags"
+      ]
+    },
+    {
+      "name": "t-id-tags-changed",
+      "case": "t",
+      "fields": [
+        "id",
+        "tags"
+      ],
+      "replace": {
+        "bundle:/schemas/task.json": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title"
+          ],
+          "$defs": {
+            "tag": {
+              "type": "string",
+              "maxLength": 33
+            },
+            "node": {
+              "type": "object",
+              "properties": {
+                "children": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/node"
+                  }
+                }
+              }
+            }
+          },
+          "properties": {
+            "id": {
+              "$ref": "common/id.json",
+              "description": "Stable ID."
+            },
+            "title": {
+              "type": "string",
+              "examples": [
+                {
+                  "$ref": "common/unused.json"
+                }
+              ],
+              "description": "Title."
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/tag"
+              },
+              "description": "Tags."
+            },
+            "parent": {
+              "$ref": "#",
+              "description": "The parent task."
+            },
+            "tree": {
+              "$ref": "#/$defs/node",
+              "description": "A tree of nodes."
+            },
+            "kind": {
+              "enum": [
+                {
+                  "$ref": "common/unused.json"
+                },
+                "plain"
+              ],
+              "description": "Kind, with a $ref-shaped value as data."
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "t-parent",
+      "case": "t",
+      "fields": [
+        "parent"
+      ]
+    },
+    {
+      "name": "pa-doc-b",
+      "case": "pa",
+      "fields": [
+        "doc",
+        "b"
+      ]
+    }
+  ]
 }

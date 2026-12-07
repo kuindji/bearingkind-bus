@@ -25,14 +25,17 @@ pub enum RootKind {
 #[derive(Clone, Debug)]
 pub struct CompiledSchema {
     pub(crate) inner: Arc<Inner>,
+    /// The resolved root: root aliases followed (decision 8). For a view,
+    /// the topic's resolved root.
+    pub(crate) root: Loc,
+    /// A view's derived schema value (Task 5); `None` for a schema.
+    pub(crate) view: Option<Arc<Value>>,
 }
 
 #[derive(Debug)]
 pub(crate) struct Inner {
     /// The checked resources, whole.
     pub(crate) map: ResourceMap,
-    /// The resolved root: root aliases followed (decision 8).
-    pub(crate) root: Loc,
     pub(crate) regexes: HashMap<(Loc, String), Regex>,
     /// Each `$ref`'s target, by the schema position that holds it.
     pub(crate) refs: HashMap<Loc, Loc>,
@@ -72,10 +75,11 @@ pub fn compile(
     Ok(CompiledSchema {
         inner: Arc::new(Inner {
             map: checked.map,
-            root,
             regexes: checked.regexes,
             refs: checked.refs,
         }),
+        root,
+        view: None,
     })
 }
 
@@ -122,11 +126,17 @@ fn topic_root_rule(root: &Loc, value: &Value) -> Result<(), SchemaError> {
 }
 
 impl CompiledSchema {
-    fn root_value(&self) -> &Value {
-        self.inner
-            .map
-            .get(&self.inner.root)
-            .expect("the root is checked")
+    /// The value validation starts from: the view's, or the resolved root's.
+    pub(crate) fn root_value(&self) -> &Value {
+        match &self.view {
+            Some(v) => v,
+            None => self.topic_root_value(),
+        }
+    }
+
+    /// The resolved root's own value (for a view, the topic's).
+    pub(crate) fn topic_root_value(&self) -> &Value {
+        self.inner.map.get(&self.root).expect("the root is checked")
     }
 
     /// The top-level `properties` names of the resolved root, sorted.

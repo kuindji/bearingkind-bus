@@ -15,19 +15,23 @@ use crate::keywords;
 use crate::uri::{Loc, key};
 
 impl CompiledSchema {
-    /// The whole-schema hash: the resolved root is the subject.
+    /// The whole-schema hash: the resolved root is the subject. For a view,
+    /// the view schema under its `view:` key (decision 6).
     pub fn hash(&self) -> Hash {
-        bkbus_json::canonical_hash(&pairs(self.hash_input(&self.inner.root)))
+        let input = match &self.view {
+            Some(v) => self.view_input(v),
+            None => self.hash_input(&self.root),
+        };
+        bkbus_json::canonical_hash(&pairs(input))
     }
 
-    /// One hash per top-level field of the resolved root, the subject being
-    /// `<resolved root>/properties/<field>`.
+    /// One hash per top-level field of the resolved root (of the view, for a
+    /// view), the subject being `<resolved root>/properties/<field>`.
     pub fn field_hashes(&self) -> BTreeMap<String, Hash> {
         self.field_names()
             .into_iter()
             .map(|f| {
-                let mut subject = self.inner.root.clone();
-                subject.pointer.extend(["properties".to_owned(), f.clone()]);
+                let subject = self.field_loc(&f);
                 (
                     f,
                     bkbus_json::canonical_hash(&pairs(self.hash_input(&subject))),
@@ -36,25 +40,59 @@ impl CompiledSchema {
             .collect()
     }
 
+    pub(crate) fn field_loc(&self, field: &str) -> Loc {
+        let mut l = self.root.clone();
+        l.pointer
+            .extend(["properties".to_owned(), field.to_owned()]);
+        l
+    }
+
     /// The ordered pairs for `subject`.
     pub(crate) fn hash_input(&self, subject: &Loc) -> Vec<(String, Value)> {
-        let closure = self.closure(subject);
-        let value = |loc: &Loc| self.inner.map.get(loc).expect("checked position").clone();
-        let mut out = vec![(key(subject), value(subject))];
-        let mut rest: Vec<(String, Value)> = closure
-            .iter()
-            .filter(|l| *l != subject)
-            .map(|l| (key(l), value(l)))
-            .collect();
-        rest.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        out.extend(rest);
+        let closure = self.closure(vec![subject.clone()]);
+        let mut out = vec![(key(subject), self.value_at(subject))];
+        out.extend(self.sorted_pairs(closure.iter().filter(|l| *l != subject)));
         out
     }
 
-    /// `subject` and every location its references reach, transitively.
-    pub(crate) fn closure(&self, subject: &Loc) -> BTreeSet<Loc> {
-        let mut seen = BTreeSet::from([subject.clone()]);
-        let mut work = vec![subject.clone()];
+    /// The ordered pairs of a view: its own pair first, then everything the
+    /// copied fields reference, transitively, sorted.
+    pub(crate) fn view_input(&self, view: &Value) -> Vec<(String, Value)> {
+        let mut out = vec![(self.view_key(), view.clone())];
+        out.extend(self.sorted_pairs(self.view_closure().iter()));
+        out
+    }
+
+    pub(crate) fn view_key(&self) -> String {
+        format!("view:{}", key(&self.root))
+    }
+
+    /// Everything the view's copied fields reference, transitively. The
+    /// fields sit at the topic's own locations.
+    pub(crate) fn view_closure(&self) -> BTreeSet<Loc> {
+        let mut targets = Vec::new();
+        for f in self.field_names() {
+            let l = self.field_loc(&f);
+            let v = self.inner.map.get(&l).expect("checked field");
+            self.refs_below(&l, v, &mut targets);
+        }
+        self.closure(targets)
+    }
+
+    fn value_at(&self, loc: &Loc) -> Value {
+        self.inner.map.get(loc).expect("checked position").clone()
+    }
+
+    fn sorted_pairs<'a>(&self, locs: impl Iterator<Item = &'a Loc>) -> Vec<(String, Value)> {
+        let mut rest: Vec<(String, Value)> = locs.map(|l| (key(l), self.value_at(l))).collect();
+        rest.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        rest
+    }
+
+    /// The seeds and every location their references reach, transitively.
+    pub(crate) fn closure(&self, seeds: Vec<Loc>) -> BTreeSet<Loc> {
+        let mut seen: BTreeSet<Loc> = seeds.iter().cloned().collect();
+        let mut work = seeds;
         while let Some(loc) = work.pop() {
             let value = self.inner.map.get(&loc).expect("checked position");
             let mut targets = Vec::new();
@@ -121,7 +159,7 @@ mod tests {
     #[test]
     fn order_reading_is_pinned() {
         let s = t();
-        let mut subject = s.inner.root.clone();
+        let mut subject = s.root.clone();
         subject
             .pointer
             .extend(["properties".to_owned(), "tags".to_owned()]);
@@ -145,7 +183,7 @@ mod tests {
         )
         .unwrap();
         let subject = |f: &str| {
-            let mut l = s.inner.root.clone();
+            let mut l = s.root.clone();
             l.pointer.extend(["properties".to_owned(), f.to_owned()]);
             key(&l)
         };
@@ -159,7 +197,7 @@ mod tests {
         ] {
             assert_eq!(subject(f), format!("{base}{k}"));
         }
-        let mut ext = s.inner.root.clone();
+        let mut ext = s.root.clone();
         ext.pointer
             .extend(["properties".to_owned(), "ext".to_owned()]);
         let keys: Vec<String> = s.hash_input(&ext).into_iter().map(|p| p.0).collect();
@@ -173,7 +211,7 @@ mod tests {
     fn recursion_terminates() {
         let s = t();
         for f in ["parent", "tree"] {
-            let mut l = s.inner.root.clone();
+            let mut l = s.root.clone();
             l.pointer.extend(["properties".to_owned(), f.to_owned()]);
             let keys: Vec<String> = s.hash_input(&l).into_iter().map(|p| p.0).collect();
             let unique: BTreeSet<&String> = keys.iter().collect();
