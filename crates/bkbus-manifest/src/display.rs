@@ -50,6 +50,9 @@ pub fn check_display(field: &'static str, s: &str, max_chars: usize) -> Result<(
 /// each with [`NameKeys::collides`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameKeys {
+    /// A unit had more case-form combinations than the cap: the name is not
+    /// analysed and collides with every name (fails closed).
+    overlong: bool,
     /// Per unit (after NFD, a starter and the combining marks after it), its
     /// distinct pieces.
     positions: Vec<Vec<Vec<char>>>,
@@ -57,6 +60,9 @@ pub struct NameKeys {
 
 impl NameKeys {
     pub fn collides(&self, other: &NameKeys) -> bool {
+        if self.overlong || other.overlong {
+            return true;
+        }
         intersects(&Nfa::new(&self.positions), &Nfa::new(&other.positions))
     }
 }
@@ -132,23 +138,20 @@ fn case_forms(c: char) -> Vec<String> {
     v
 }
 
-/// Every combination of its characters' case forms, for one unit. Marks
-/// rarely have more than one form, so this stays small; past 256
-/// combinations the unit falls back to its four whole-unit forms.
-fn unit_forms(unit: &[char]) -> Vec<String> {
+/// Every combination of its characters' case forms, for one unit; `None`
+/// past 256 combinations. Real marks rarely have more than one form, so only
+/// a name built to defeat the check gets there, and its caller then fails
+/// closed instead of comparing fewer forms.
+fn unit_forms(unit: &[char]) -> Option<Vec<String>> {
     let mut out = vec![String::new()];
     for &c in unit {
         let forms = case_forms(c);
         if out.len() * forms.len() > 256 {
-            let whole: String = unit.iter().collect();
-            let mut v = vec![whole.clone(), whole.to_lowercase(), whole.to_uppercase(), fold(&whole)];
-            v.sort();
-            v.dedup();
-            return v;
+            return None;
         }
         out = out.iter().flat_map(|p| forms.iter().map(move |f| format!("{p}{f}"))).collect();
     }
-    out
+    Some(out)
 }
 
 /// Full Unicode case folding (`ß` folds to `ss`), not lowercasing.
@@ -178,17 +181,17 @@ pub fn name_keys(s: &str) -> NameKeys {
             _ => units.push(vec![c]),
         }
     }
-    let positions = units
-        .iter()
-        .map(|u| {
-            let mut pieces: Vec<Vec<char>> =
-                unit_forms(u).iter().map(|v| skeleton(&fold(&skeleton(v))).chars().collect()).collect();
-            pieces.sort();
-            pieces.dedup();
-            pieces
-        })
-        .collect();
-    NameKeys { positions }
+    let mut positions = Vec::with_capacity(units.len());
+    for u in &units {
+        let Some(forms) = unit_forms(u) else {
+            return NameKeys { overlong: true, positions: Vec::new() };
+        };
+        let mut pieces: Vec<Vec<char>> = forms.iter().map(|v| skeleton(&fold(&skeleton(v))).chars().collect()).collect();
+        pieces.sort();
+        pieces.dedup();
+        positions.push(pieces);
+    }
+    NameKeys { overlong: false, positions }
 }
 
 /// Names resembling the bus itself or the system, refused for participants

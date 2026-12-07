@@ -381,3 +381,7 @@ Target: `c139282..5499179`. Sol confirmed the `тaſile` fix, the sibling-drop a
 8. **Medium · later unit, pre-existing, accepted. `unregister` skipped re-evaluation and `grantsChanged`.** It applies steps 11 and 12's effects. Test `unregister_reevaluates_and_notifies`.
 
 Fixes: commit "03: Sol round 26 fixes".
+
+## Automated security review after round 26
+
+The commit security review flagged `unit_forms`' fallback (medium): past 256 case-form combinations a unit fell back to four whole-unit forms, comparing fewer forms than the rule promises, so a name could stack case-variant marks to slip past the uniqueness and reserved-name checks. Accepted. The fallback is gone: such a unit marks the name `overlong`, and an overlong name collides with every name (an automation is refused, a participant is asked for a local name). Gap #73 says so. Test: `Notes` with twelve U+0345 marks collides with an unrelated name and is reserved. Commit "03: name check fails closed on over-long units".

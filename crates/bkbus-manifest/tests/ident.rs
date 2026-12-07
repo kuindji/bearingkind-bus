@@ -108,6 +108,11 @@ fn skeleton_folds_confusables() {
     // comma below.
     assert!(name_keys("\u{00C7}\u{031B}").collides(&name_keys("c\u{031B}\u{0326}")));
     assert!(name_keys("c\u{031B}\u{0326}").collides(&name_keys("\u{00C7}\u{031B}")));
+    // A unit with too many case-form combinations fails closed: U+0345 (a
+    // combining mark with upper- and lowercase forms) stacked on one letter.
+    let stacked = format!("Notes{}", "\u{0345}".repeat(12));
+    assert!(name_keys(&stacked).collides(&name_keys("Anything")));
+    assert!(is_reserved_name(&stacked));
     assert!(!name_keys("Sile").collides(&name_keys("FILE")));
     let names = ["Invoice", "INVOICE", "invoice", "lnvoice", "LNVOICE", "1nvoice"];
     for a in names {
