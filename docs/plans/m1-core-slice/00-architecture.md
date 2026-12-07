@@ -246,11 +246,13 @@ pub struct BundleLimits { pub max_compressed: u64, pub max_expanded: u64, pub ma
 pub fn empty_bundle_hash() -> Hash;
 pub fn content_hash(manifest: &Value, bundle_hash: &Hash) -> Hash;
 pub enum Sym<T> { Declared(T), BusMax, AllCompatible }        // symbolic policy defaults; EffectivePolicy::declared_form() -> Value
-pub struct EntryContract { pub version: u32, pub schema_hash: Hash, pub doc_hash: Hash, pub max_per_hour: u32,
-    pub activates: bool, pub wakeable_by: WakeableBy }
-impl EntryContract { pub fn change_from(&self, old: &EntryContract) -> ContractChange; }  // Same | Narrowing (lower maxPerHour, activates off) | Changed (§10.1)
+pub use bkbus_proto::{EntryContract, ContractChange};          // defined in bkbus-proto, because Grant.entryContract holds it (03)
+// pub struct EntryContract { pub version: u32, pub schema_hash: Hash, pub doc_hash: Hash, pub max_per_hour: u32,
+//     pub activates: bool, pub wakeable_by: WakeableBy }
+// impl EntryContract { pub fn change_from(&self, old: &EntryContract) -> ContractChange;  // Same | Narrowing (lower maxPerHour, activates off) | Changed (§10.1)
+//                      pub fn contract_hash(&self) -> Hash; }
 ```
-`TopicPolicy` as written in a manifest is `PartialTopicPolicy` (every field optional, dotted keys renamed).
+`TopicPolicy` as written in a manifest is `PartialTopicPolicy` (every field optional, dotted keys renamed). `TopicPolicy` is the catalogue form with defaults filled in (Appendix E); `Grant.policySnapshot` is the JSON value of `EffectivePolicy::declared_form()` restricted to the relevant fields, since symbolic defaults (`"bus-max"`) do not fit the typed policy.
 
 ### bkbus-store (04)
 

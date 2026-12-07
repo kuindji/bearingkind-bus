@@ -41,6 +41,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bkbus-proto"
+version = "0.0.0"
+dependencies = [
+ "bkbus-json",
+ "bkbus-types",
+ "postcard",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "bkbus-schema"
 version = "0.0.0"
 dependencies = [

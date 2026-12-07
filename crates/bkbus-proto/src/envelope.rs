@@ -1,0 +1,76 @@
+//! Events, notifications and notification actions (Appendix A, §7.1, §10.4).
+
+use bkbus_json::JsonError;
+use bkbus_types::{NotificationAction, TraceInfo};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::present;
+
+/// An event as published (§7.1, Appendix A).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Envelope {
+    pub id: String,
+    pub topic: String,
+    pub schema_version: u32,
+    pub mode: String,
+    pub source: EnvelopeSource,
+    pub time: String,
+    pub expires_at: String,
+    pub trace: TraceInfo,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvelopeSource {
+    pub node: String,
+    pub participant: String,
+    pub verified: bool,
+}
+
+/// A notification (§10.4, Appendix A).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notification {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<NotificationButton>>,
+    #[serde(default, deserialize_with = "present::value", skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationButton {
+    pub id: String,
+    pub label: String,
+}
+
+/// The wire form of `bkbus_types::NotificationAction`: `data` is a JSON
+/// value here, JSON text there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireNotificationAction {
+    pub notification_id: String,
+    pub action_id: String,
+    #[serde(default, deserialize_with = "present::value", skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+    pub trace: TraceInfo,
+}
+
+impl TryFrom<&NotificationAction> for WireNotificationAction {
+    type Error = JsonError;
+
+    fn try_from(a: &NotificationAction) -> Result<Self, JsonError> {
+        Ok(WireNotificationAction {
+            notification_id: a.notification_id.clone(),
+            action_id: a.action_id.clone(),
+            data: a.data.as_deref().map(bkbus_json::parse).transpose()?,
+            trace: a.trace.clone(),
+        })
+    }
+}

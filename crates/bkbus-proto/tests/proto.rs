@@ -1,0 +1,346 @@
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use bkbus_proto::*;
+use serde_json::{Value, json};
+
+fn fixture(rel: &str) -> Value {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/fixtures").join(rel);
+    bkbus_json::parse_bytes(&std::fs::read(&p).unwrap()).unwrap()
+}
+
+const B4: [(ErrorCode, &str, i32); 21] = [
+    (ErrorCode::UnsupportedVersion, "unsupported-version", -32001),
+    (ErrorCode::NotPaired, "not-paired", -32002),
+    (ErrorCode::IdentityMismatch, "identity-mismatch", -32003),
+    (ErrorCode::NotPermitted, "not-permitted", -32004),
+    (ErrorCode::NotGranted, "not-granted", -32010),
+    (ErrorCode::PolicyForbids, "policy-forbids", -32011),
+    (ErrorCode::InvalidPayload, "invalid-payload", -32020),
+    (ErrorCode::InvalidManifest, "invalid-manifest", -32021),
+    (ErrorCode::InvalidBundle, "invalid-bundle", -32022),
+    (ErrorCode::ImmutableVersion, "immutable-version", -32023),
+    (ErrorCode::TooLarge, "too-large", -32024),
+    (ErrorCode::SchemaVersionConflict, "schema-version-conflict", -32025),
+    (ErrorCode::RateLimited, "rate-limited", -32030),
+    (ErrorCode::Overloaded, "overloaded", -32031),
+    (ErrorCode::HopLimit, "hop-limit", -32032),
+    (ErrorCode::KvQuotaExceeded, "kv-quota-exceeded", -32033),
+    (ErrorCode::UnknownTopic, "unknown-topic", -32040),
+    (ErrorCode::UnknownEntry, "unknown-entry", -32041),
+    (ErrorCode::NotRunning, "not-running", -32044),
+    (ErrorCode::ParticipantDisabled, "participant-disabled", -32050),
+    (ErrorCode::BusPaused, "bus-paused", -32051),
+];
+
+#[test]
+fn error_codes_match_b4() {
+    for (code, s, n) in B4 {
+        assert_eq!(code.as_str(), s);
+        assert_eq!(code.rpc_code(), n, "{s}");
+        assert_eq!(ErrorCode::from_str(s).unwrap(), code);
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(s));
+    }
+    let mut all: Vec<_> = ErrorCode::ALL.to_vec();
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), 21);
+    assert!(ErrorCode::from_str("bus-unavailable").is_err(), "client-side only, never sent by the bus");
+}
+
+#[test]
+fn masked_error_is_fixed() {
+    let triple: (i32, String, Value) = BusError::masked().into();
+    assert_eq!(triple, (-32010, "not granted".to_owned(), json!({"code": "not-granted"})));
+    assert_eq!(BusError::masked().data, None);
+}
+
+#[test]
+fn error_triple_keeps_data() {
+    let e = BusError::new(ErrorCode::RateLimited, "slow down").with_data("retryAfterMs", json!(500));
+    let (n, m, d): (i32, String, Value) = e.into();
+    assert_eq!((n, m.as_str()), (-32030, "slow down"));
+    assert_eq!(d, json!({"code": "rate-limited", "retryAfterMs": 500}));
+}
+
+#[test]
+fn error_wire_round_trip() {
+    for (code, _, _) in B4 {
+        let e = BusError::new(code, format!("m-{}", code.as_str()));
+        let back = BusError::from_wire(BusErrorWire::from(&e));
+        assert_eq!((back.code, back.message), (code, e.message.clone()));
+    }
+    let odd = BusError::from_wire(BusErrorWire { code: "made-up".into(), message: None });
+    assert_eq!(odd.code, ErrorCode::NotPermitted);
+    assert_eq!(odd.data, Some(json!({"wireCode": "made-up"})));
+}
+
+#[test]
+fn manifest_rejects_unknown_field() {
+    let mut m = fixture("participants/tasktray/manifest.json");
+    m["extra"] = json!(1);
+    assert!(serde_json::from_value::<Manifest>(m).is_err());
+
+    // Every manifest type is deny_unknown_fields.
+    let base = fixture("participants/tasktray/manifest.json");
+    let mut topic = base.clone();
+    topic["topics"][0]["extra"] = json!(1);
+    assert!(serde_json::from_value::<Manifest>(topic).is_err(), "TopicDeclaration");
+    let mut entry = base.clone();
+    entry["wakeEntries"][0]["extra"] = json!(1);
+    assert!(serde_json::from_value::<Manifest>(entry).is_err(), "WakeEntry");
+    let mut launch = base.clone();
+    launch["launch"]["extra"] = json!(1);
+    assert!(serde_json::from_value::<Manifest>(launch).is_err(), "Launch");
+    let mut policy = base.clone();
+    policy["topics"][0]["policy"]["extra"] = json!(1);
+    assert!(serde_json::from_value::<Manifest>(policy).is_err(), "PartialTopicPolicy");
+
+    let mut auto = fixture("automations/lupe-mail-js/automation.json");
+    assert!(serde_json::from_value::<AutomationManifest>(auto.clone()).is_ok());
+    auto["subscribe"][0]["extra"] = json!(1);
+    assert!(serde_json::from_value::<AutomationManifest>(auto).is_err(), "Subscription");
+    let mut auto = fixture("automations/lupe-mail-js/automation.json");
+    auto["extra"] = json!(1);
+    assert!(serde_json::from_value::<AutomationManifest>(auto).is_err(), "AutomationManifest");
+    let mut req = fixture("automations/lupe-mail-js/automation.json");
+    req["requests"][0]["extra"] = json!(1);
+    assert!(serde_json::from_value::<AutomationManifest>(req).is_err(), "Request");
+
+    let listener = json!({"id": "l", "module": "m.js", "subscribe": [], "extra": 1});
+    assert!(serde_json::from_value::<ListenerDeclaration>(listener).is_err(), "ListenerDeclaration");
+}
+
+#[test]
+fn c1_round_trips() {
+    let v = fixture("participants/tasktray/manifest.json");
+    let m: Manifest = serde_json::from_value(v.clone()).unwrap();
+    let back = serde_json::to_value(&m).unwrap();
+    assert_eq!(bkbus_json::canonical(&back), bkbus_json::canonical(&v));
+    assert_eq!(
+        m.launch.unwrap().macos,
+        Some(MacLaunch::BundleId { bundle_id: "com.bearingkind.tasktray".into() })
+    );
+}
+
+#[test]
+fn launch_variants() {
+    let l: Launch = serde_json::from_value(json!({"macos": {"command": ["/usr/local/bin/x"]}})).unwrap();
+    assert_eq!(l.macos, Some(MacLaunch::Command { command: vec!["/usr/local/bin/x".into()] }));
+    let l: Launch = serde_json::from_value(json!({"linux": {"flatpak": "com.example.App"}})).unwrap();
+    assert_eq!(l.linux, Some(LinuxLaunch::Flatpak { flatpak: "com.example.App".into() }));
+    let l: Launch = serde_json::from_value(json!({"macos": {"launchdLabel": "a.b"}, "linux": {"dbusName": "a.b"}})).unwrap();
+    assert_eq!(l.macos, Some(MacLaunch::LaunchdLabel { launchd_label: "a.b".into() }));
+    assert_eq!(l.linux, Some(LinuxLaunch::DbusName { dbus_name: "a.b".into() }));
+    assert!(serde_json::from_value::<Launch>(json!({"macos": {"bundleId": "a.b", "command": ["x"]}})).is_err());
+    assert!(serde_json::from_value::<Launch>(json!({"macos": {}})).is_err());
+    assert!(serde_json::from_value::<Launch>(json!({"linux": {"bundleId": "a.b"}})).is_err());
+}
+
+#[test]
+fn dotted_policy_keys() {
+    let p: PartialTopicPolicy =
+        serde_json::from_value(json!({"pipe.onStepFailure": "abort", "pipe.allowAbort": true})).unwrap();
+    assert_eq!(p.pipe_on_step_failure, Some(OnStepFailure::Abort));
+    assert_eq!(p.pipe_allow_abort, Some(true));
+    let p: PartialTopicPolicy = serde_json::from_value(json!({
+        "triggerableBy": "publisher-only", "grantableViews": {"observe": ["a"], "export": []},
+        "strategies": ["firstNonEmpty", "concat"], "collect.maxAnswerBytes": 10, "pipe.returnView": "v"
+    }))
+    .unwrap();
+    assert_eq!(p.triggerable_by, Some(TriggerableBy::PublisherOnly));
+    assert_eq!(p.strategies, Some(vec![Strategy::FirstNonEmpty, Strategy::Concat]));
+    assert_eq!(p.grantable_views.unwrap().keys().copied().collect::<Vec<_>>(), vec![Capability::Observe, Capability::Export]);
+    assert!(serde_json::from_value::<PartialTopicPolicy>(json!({"pipeOnStepFailure": "abort"})).is_err());
+}
+
+#[test]
+fn request_variants() {
+    let r: Request =
+        serde_json::from_value(json!({"capability": "wake", "target": "dev.taskflow/agent.run", "reason": "x"})).unwrap();
+    assert_eq!(r, Request::Wake { target: "dev.taskflow/agent.run".into(), entry_versions: None, reason: "x".into() });
+    let r: Request =
+        serde_json::from_value(json!({"capability": "observe", "topic": "a.b/c", "view": "full", "reason": "x"})).unwrap();
+    assert_eq!(r.capability(), Capability::Observe);
+    let r: Request = serde_json::from_value(json!({"capability": "import", "remoteTopic": "t", "view": "v", "reason": "x"})).unwrap();
+    assert_eq!(r.capability(), Capability::Import);
+    let r: Request = serde_json::from_value(json!({"capability": "wake", "target": "a.b/c", "entryVersions": [1, 2], "reason": "x"})).unwrap();
+    assert_eq!(serde_json::to_value(&r).unwrap()["entryVersions"], json!([1, 2]));
+    assert!(serde_json::from_value::<Request>(json!({"capability": "notify"})).is_err(), "reason is required");
+    assert!(serde_json::from_value::<Request>(json!({"capability": "launch", "reason": "x"})).is_err());
+}
+
+#[test]
+fn wake_delivery_shape() {
+    let mut d = WakeDeliveryParams {
+        wake_delivery_id: "d".into(),
+        wake_id: "w".into(),
+        entry: "agent.run".into(),
+        entry_version: 1,
+        payload: json!({"a": 1}),
+        source: EventSource { participant: "owner/lupe-mail".into(), verified: true },
+        timeout_ms: 1000,
+        trace_token: "t".into(),
+        idempotency_key: None,
+    };
+    let keys = |v: Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    let mut want = vec!["entry", "entryVersion", "payload", "source", "timeoutMs", "traceToken", "wakeDeliveryId", "wakeId"];
+    assert_eq!(keys(serde_json::to_value(&d).unwrap()), want);
+    d.idempotency_key = Some("k".into());
+    want.insert(2, "idempotencyKey");
+    assert_eq!(keys(serde_json::to_value(&d).unwrap()), want);
+
+    let w = WakeParams {
+        participant: "dev.taskflow".into(),
+        entry: "agent.run".into(),
+        entry_version: 1,
+        payload: json!({}),
+        trace_token: Some("t".into()),
+        idempotency_key: Some("k".into()),
+    };
+    assert_eq!(
+        keys(serde_json::to_value(&w).unwrap()),
+        vec!["entry", "entryVersion", "idempotencyKey", "participant", "payload", "traceToken"]
+    );
+}
+
+#[test]
+fn action_delivery_data_is_json() {
+    let a = NotificationAction {
+        notification_id: "n".into(),
+        action_id: "approve".into(),
+        data: Some("{\"a\":1}".into()),
+        trace: TraceInfo { trace_id: "T".into(), hops: 0 },
+    };
+    let wire = WireNotificationAction::try_from(&a).unwrap();
+    let p = ActionDeliveryParams { action_delivery_id: "ad".into(), action: wire, timeout_ms: 5000, trace_token: "t".into() };
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(v["action"]["data"], json!({"a": 1}));
+    assert_eq!(v["action"]["trace"], json!({"traceId": "T", "hops": 0}));
+    assert_eq!(v["actionDeliveryId"], json!("ad"));
+
+    let none = NotificationAction { data: None, ..a.clone() };
+    let v = serde_json::to_value(WireNotificationAction::try_from(&none).unwrap()).unwrap();
+    assert!(v.get("data").is_none());
+    let null = NotificationAction { data: Some("null".into()), ..a.clone() };
+    let w = WireNotificationAction::try_from(&null).unwrap();
+    assert_eq!(w.data, Some(Value::Null));
+    let back: WireNotificationAction = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(back.data, Some(Value::Null), "null data survives the round trip");
+    let bad = NotificationAction { data: Some("{".into()), ..a };
+    assert!(WireNotificationAction::try_from(&bad).is_err());
+}
+
+#[test]
+fn trace_warning_wire_value() {
+    let p = PublishResult { event_id: "e".into(), trace_warning: Some(TraceWarning::InvalidTraceToken) };
+    assert_eq!(serde_json::to_value(&p).unwrap(), json!({"eventId": "e", "traceWarning": "invalid-trace-token"}));
+    let p = PublishResult { event_id: "e".into(), trace_warning: None };
+    assert_eq!(serde_json::to_value(&p).unwrap(), json!({"eventId": "e"}));
+    let w = WakeResult { wake_id: "w".into(), trace_warning: Some(TraceWarning::InvalidTraceToken) };
+    assert_eq!(serde_json::to_value(&w).unwrap(), json!({"wakeId": "w", "traceWarning": "invalid-trace-token"}));
+    let w = WakeResult { wake_id: "w".into(), trace_warning: None };
+    assert_eq!(serde_json::to_value(&w).unwrap(), json!({"wakeId": "w"}));
+    let n = NotifyResult { notification_id: "n".into(), trace_warning: Some(TraceWarning::InvalidTraceToken) };
+    assert_eq!(serde_json::to_value(&n).unwrap(), json!({"notificationId": "n", "traceWarning": "invalid-trace-token"}));
+    let n = NotifyResult { notification_id: "n".into(), trace_warning: None };
+    assert_eq!(serde_json::to_value(&n).unwrap(), json!({"notificationId": "n"}));
+}
+
+#[test]
+fn trace_context_postcard_round_trip() {
+    let t = TraceContext {
+        trace_id: "T".into(),
+        generation: "G".into(),
+        caused_by: Some("W".into()),
+        hops: 3,
+        chain: vec![ChainKey([1; 8]), ChainKey([2; 8]), ChainKey([3, 4, 5, 6, 7, 8, 9, 10])],
+    };
+    let bytes = postcard::to_allocvec(&t).unwrap();
+    assert_eq!(postcard::from_bytes::<TraceContext>(&bytes).unwrap(), t);
+}
+
+#[test]
+fn reexports_are_types_crate() {
+    let _: bkbus_types::DeliveredEnvelope = bkbus_proto::DeliveredEnvelope {
+        id: "e".into(),
+        topic: "a.b/c".into(),
+        schema_version: 1,
+        mode: "dispatch".into(),
+        source: bkbus_proto::EventSource { participant: "a.b".into(), verified: false },
+        time: "t".into(),
+        expires_at: "t".into(),
+        trace: bkbus_proto::TraceInfo { trace_id: "T".into(), hops: 0 },
+        payload: "{}".into(),
+    };
+    let _: bkbus_types::BusErrorWire = bkbus_proto::BusErrorWire { code: "x".into(), message: None };
+    let _: Option<bkbus_types::NotificationAction> = None::<bkbus_proto::NotificationAction>;
+}
+
+#[test]
+fn kv_expected_null_is_a_value() {
+    let e: KvExpected = serde_json::from_value(json!({"found": true, "value": null})).unwrap();
+    assert_eq!(e, KvExpected::Found(Value::Null));
+    assert_eq!(serde_json::from_value::<KvExpected>(json!({"found": false})).unwrap(), KvExpected::NotFound);
+    assert!(serde_json::from_value::<KvExpected>(json!({"found": true})).is_err());
+    assert!(serde_json::from_value::<KvExpected>(json!({"found": false, "value": 1})).is_err());
+    assert_eq!(serde_json::to_value(KvExpected::Found(Value::Null)).unwrap(), json!({"found": true, "value": null}));
+    assert_eq!(serde_json::to_value(KvExpected::NotFound).unwrap(), json!({"found": false}));
+}
+
+#[test]
+fn grant_flattens_request() {
+    let g = json!({
+        "capability": "wake", "target": "dev.taskflow/agent.run", "reason": "r",
+        "grantee": "owner/lupe-mail",
+        "entryContract": {"version": 1, "schemaHash": "00".repeat(32), "docHash": "11".repeat(32),
+                          "maxPerHour": 20, "activates": false, "wakeableBy": "automations"},
+        "revision": 1, "originalApprovalId": "a", "approvedForVersion": "1.0.0", "approvedAt": "t", "suspended": false
+    });
+    let grant: Grant = serde_json::from_value(g.clone()).unwrap();
+    assert_eq!(grant.request.capability(), Capability::Wake);
+    assert_eq!(grant.entry_contract.as_ref().unwrap().wakeable_by, WakeableBy::Automations);
+    assert_eq!(serde_json::to_value(&grant).unwrap(), g);
+    let mut upper = g.clone();
+    upper["entryContract"]["schemaHash"] = json!("AA".repeat(32));
+    assert!(serde_json::from_value::<Grant>(upper).is_err(), "hashes are lowercase hex only (amendment 0008)");
+}
+
+#[test]
+fn dry_run_shapes() {
+    let input: DryRunInput = serde_json::from_value(fixture("participants/gmailtray-starred/example-1.json")).unwrap();
+    assert!(matches!(input, DryRunInput::Event { ref topic, source: None, .. } if topic == "com.bearingkind.gmailtray/mail.starred"));
+    let a: DryRunInput = serde_json::from_value(json!({"kind": "action", "actionId": "approve"})).unwrap();
+    assert_eq!(a, DryRunInput::Action { action_id: "approve".into(), data: None });
+
+    let call = DryRunCall::Wake {
+        target: "com.bearingkind.tasktray/task.create".into(),
+        payload: json!({"title": "Re: invoice"}),
+        result: CallJudgement::WouldAccept,
+    };
+    let v = serde_json::to_value(&call).unwrap();
+    assert_eq!(v, json!({"call": "wake", "target": "com.bearingkind.tasktray/task.create",
+                         "payload": {"title": "Re: invoice"}, "result": "would-accept"}));
+    assert_eq!(serde_json::from_value::<DryRunCall>(v).unwrap(), call);
+    let refused = DryRunCall::Kv { op: KvOpName::CompareAndSet, key: Some("n".into()) };
+    assert_eq!(serde_json::to_value(&refused).unwrap(), json!({"call": "kv", "op": "compareAndSet", "key": "n"}));
+    let j: CallJudgement = serde_json::from_value(json!({"refused": "not-granted"})).unwrap();
+    assert_eq!(j, CallJudgement::Refused("not-granted".into()));
+    assert!(serde_json::from_value::<CallJudgement>(json!("maybe")).is_err());
+
+    let abstain = DryRunHandlerResult::Collect { answer: None, abstain: true };
+    assert_eq!(serde_json::to_value(&abstain).unwrap(), json!({"mode": "collect", "abstain": true}));
+    let null_answer = DryRunHandlerResult::Collect { answer: Some(Value::Null), abstain: false };
+    assert_eq!(serde_json::to_value(&null_answer).unwrap(), json!({"mode": "collect", "answer": null}));
+    let s = AutomationStatus {
+        id: "a".into(),
+        state: AutomationState::Proposed,
+        content_hash: bkbus_json::sha256(b""),
+        rows: None,
+        subscriptions: vec![],
+        requests: vec![],
+        refused_downstream: RefusedDownstreamCounts { last_24h: 1, since_approval: 2 },
+        recent: vec![],
+    };
+    assert_eq!(serde_json::to_value(&s).unwrap()["refusedDownstream"], json!({"last24h": 1, "sinceApproval": 2}));
+}

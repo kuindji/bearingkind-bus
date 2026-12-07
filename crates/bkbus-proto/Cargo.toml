@@ -1,0 +1,20 @@
+[package]
+name = "bkbus-proto"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Wire types of Appendices A, B, C and E: manifests, JSON-RPC params and results, error codes, owner CLI formats"
+
+[dependencies]
+bkbus-json = { path = "../bkbus-json" }
+bkbus-types = { path = "../bkbus-types" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+postcard.workspace = true
+
+# 07a Task 5 adds `dev-approval`; 03 defines no features.
+[features]
