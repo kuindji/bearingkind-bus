@@ -202,3 +202,16 @@ Target: `00640a6..7c23049`. Sol confirmed every round-13 fix and found no furthe
 3. **Medium, accepted. The guide lacked §6.5's `schemaVersion` warning.** The guide's TypeScript, which is the SDK's `index.d.ts`, documents on `Envelope.schemaVersion` that it is the active version, possibly outside the subscription's range, and must not be branched on.
 
 Fixes: commit "03: Sol round 14 fixes".
+
+## Round 15 dispositions
+
+Target: `7c23049..c2da026`. Sol confirmed the round-14 fixes and, for the third round running, found no defect in the two crates, the shared fixtures or 0008. Its report is `reviews/03-sol-round15.md`. Claude checked each finding. All six are accepted. Findings 1, 2, 5 and 6 follow from unit 03's configurable-limits changes; 3 and 4 were already in the 10a and 07b plans and are fixed here because the change is small.
+
+1. **High, accepted. The CLI applied the default bundle limits.** `read_automation_dir` takes the limits: draft commands use the node's `limits.bundle` from `guide`, and export verification uses the exported bundle's own size and compares the file set and content hash. New 10b test `draft_uses_node_bundle_limits`.
+2. **High, accepted. Event dry runs ignored the topic cap.** 10a's dry-run deadline is 07b's live formula, with the topic cap for events and without it for actions. New test `dry_run_deadline_uses_topic_cap`.
+3. **High, accepted (pre-existing in 10a). `automation check` looked only in the snapshot.** Subscriptions resolve the draft's own topics first, as 07a's proposal check does.
+4. **High, accepted (pre-existing in 07b). A decodable cursor the bus never issued reached the store.** A cursor must decode to a valid key (non-empty, at most `kv_key_bytes`, UTF-8), else invalid params before any query. New test `list_cursor_never_issued_refused`.
+5. **Medium, accepted. Dry-run judging used a fixed 64 KiB.** 07c's step-0 sizes use `limits.payload_bytes` and `limits.kv_key_bytes` through the live size checks.
+6. **Medium, accepted. More guide fields than consumers read `Limits`.** KV rate, key size and quota, the invocation bucket, and the proposal window now read `Limits`; linear memory is reported as fixed in the slice (06's 16 MiB). New boundary tests: `publish_buckets_are_configured`, `kv_list_default_is_configured` (07b), `notify_limits_are_configured` (07c).
+
+Fixes: commit "03: Sol round 15 fixes".

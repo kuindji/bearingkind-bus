@@ -172,6 +172,7 @@ Order (00 "Authorization"); every refusal below is `Keep`, since nothing the tur
   - `label_33_chars_refused`, `four_actions_refused`, `duplicate_action_ids_refused` (through `Session::notify`, the codes from step 9);
   - `actions_without_handler_not_permitted` (hosted, `HandlerSet.action == false`);
   - `notify_burst_5_then_rate_limited` (granted notifier, other limits with headroom);
+  - `notify_limits_are_configured` (`notify_burst = 2`, `notify_per_hour = 3`: two at once, the third `RateLimited`; after the bucket refills, the fourth in the hour is refused by the window);
   - `refused_notify_charges_nothing` (5 notifies refused at step 9, then 5 valid ones pass before the burst is empty);
   - `notify_child_of_event` (hosted notify from an invocation of event `E3` with hops 4: notification `caused_by == "E3"`, hops 5);
   - `notify_forged_token_warns` (API notify with a tampered token: accepted, `traceWarning` set; the token record names the notification);
@@ -319,7 +320,7 @@ The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recor
 | Check | Applied |
 |---|---|
 | JSON-profile decoding of the call's JSON texts | yes |
-| Step 0 sizes: payload 64 KiB, wake payload 64 KiB, notification 64 KiB, KV key 256 bytes | yes |
+| Step 0 sizes: payload, wake payload and notification at most `limits.payload_bytes`, KV key at most `limits.kv_key_bytes` (the node's configured values, through the same size checks live publish, wake, notify and KV use) | yes |
 | Step 0 rate limits (publish, notify, KV), step 10 limits (idempotency, `maxPerHour` and shares, per-topic rate, node budgets) | no |
 | Step 1 pause, step 2 caller active | no (the draft is judged as an enabled automation) |
 | Step 3 target active, step 4 object exists | yes, against the current snapshot |
