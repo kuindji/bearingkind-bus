@@ -481,3 +481,17 @@ Target: `c9e430b..de9588a`. Sol confirmed the resolved-row cap, the atomic reque
 7. **Medium · later unit, pre-existing, accepted. A decline marked every row declined.** The version's decline is recorded in `automation_versions.state`; only the named rows become `Declined`. Test `decline_identifies_row_in_status`.
 
 Fixes: commit "03: Sol round 33 fixes".
+
+## Round 34 dispositions
+
+Target: `de9588a..ae97029`. Sol confirmed kept declines, `fx()` for both §17.4 fixtures, per-row decline status and the reason-independent wake rule; no finding in the crates, fixtures or 0008 (all 11 frozen hash files recomputed). Its report is `reviews/03-sol-round34.md`. Claude checked each finding. All seven are accepted.
+
+1. **High · unit 03, accepted. Gap #74 let the queue exceed 64.** Revised: revocation and expiry stay immediate and the request is kept, but `dev_requests` lists at most `pending_per_grantee` open rows per grantee (oldest first); a kept request is listed as a slot opens. Test `revoked_request_waits_for_a_slot`.
+2. **High · unit 03, accepted. `wake_request_compatible` required a grant.** It takes `Option<&GrantView>`; explicit versions are compared regardless, an omitted list uses the grant's recorded version or, with no grant, the active one. Two grantless tests.
+3. **High · unit 03, accepted. A late re-declaration could keep an overdue removal grant.** A late re-declaration deletes overdue `removed` grants before reactivating the target; a timely one clears `suspended_until_ms` and keeps the grant for review. Tests for both, including the original grantee's view.
+4. **High · later unit, pre-existing, accepted. Default `dev approve` sent a declined member's rows.** The CLI's default and the TS driver skip declined members; the router's completeness check is unchanged. Test `approve_after_declining_a_member`.
+5. **Medium · unit 03, accepted. Expiry precedence at step 7.** The step-8 exception needs an unexpired grant (00, 07b). Test at 1 ms before and at `expiresAt`.
+6. **Medium · later unit, pre-existing, accepted. Declines had no expiry transition.** Tick deletes declines past 30 days and re-resolves still-submitted requests; the test runs across a store reopen.
+7. **Medium · unit 03, accepted. §17.4 discarded the hash.** Both proposals assert `proposals[0].contentHash` against the source fixture's `expected.json` (`expectedHash`).
+
+Fixes: commit "03: Sol round 34 fixes".

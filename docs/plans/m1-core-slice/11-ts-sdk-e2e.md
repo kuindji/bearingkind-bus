@@ -219,7 +219,7 @@ test("__proto__ is an own member", () => {                                 // TS
 
 **Interfaces:**
 - Consumes: the B.2/B.3 methods and notifications (07a, 07b, 07c, 09); `bkbus dev requests` and `bkbus dev approve <id> --rows …` (10b, over `dev.decide`, which sends each named row as `DevRowDecision { index, shown }` with `shown` exactly as fetched, prints the `DevDecideResult`, and exits 1 when a row is stale); `conformance/fixtures/owner/dev-wire.json` (07a Task 5); `dev trace` (07c, 10a, 10b). `dev trace <id>` (a trace ID, or any node or token-use record ID in it) returns `TraceNodeInfo[]` as 00 "Owner wire types" defines it: `id` for every node, `kind` (`event | delivery | wake | notification | action | denial | drop | token`), `traceId`, `generation`, `causedBy`, `hops`, `chain` (`{ grantee, listenerId }[]`), `topic`, `target`, `presentedBy`, `token` (`"valid" | "stale" | "forged" | "unverifiable"`), `staleParent` (`{ traceId, nodeId }`), and for wakes `outcome`, written onto the wake's own node when the wake is final (04's `trace_set_outcome`: one node per ID, never a second node). A token-use record (kind `token`, one per presenting operation, 00 "Trace codec") also has `operation` (`publish | wake | notify`) and `result` (`{ nodeId }`, `{ repeatOf }` or `{ refused }`); it sits under the origin's trace for `valid` and `stale`, otherwise under the created node's trace.
-- Produces, in `conformance/e2e/lib/bus.ts` (the fixture driver; every test that approves uses it): `approvableRows(req: DevRequest): DevRowDecision[]` (the rows with `approvable: true`, as `{ index, shown }` with `shown` unchanged) and `approve(bus, req): Promise<DevDecideResult>`, which asserts that every row is either `approvable: true` or `state: "informational"`, runs `bkbus dev approve <id> --rows <indexes of approvableRows(req)>`, and asserts `stale` is empty and `applied` equals those indexes.
+- Produces, in `conformance/e2e/lib/bus.ts` (the fixture driver; every test that approves uses it): `approvableRows(req: DevRequest): DevRowDecision[]` (the rows with `approvable: true`, as `{ index, shown }` with `shown` unchanged) and `approve(bus, req): Promise<DevDecideResult>`, which asserts that every row of a member not declined is either `approvable: true` or `state: "informational"` (a declined member's rows are skipped), runs `bkbus dev approve <id> --rows <indexes of approvableRows(req)>`, and asserts `stale` is empty and `applied` equals those indexes.
 - Produces (`src/index.ts` exports):
 
 ```ts
@@ -297,7 +297,7 @@ export type ActionDelivery = { action: NotificationAction; traceToken: string; s
 
 **Files:**
 - Create:
-  - `conformance/e2e/lib/bus.ts` additions: `startFixture(name, bus)` (each fixture is a child process speaking stdio JSON lines), `fx(name)` (stages a shared automation fixture by the README's bundle rule, the same files `automation_fixture` selects: everything except `expected.json`, `Cargo.toml`, `Cargo.lock`, `src/` and `target/`, so the Rust fixture contributes `automation.json` and its built `.wasm`, into a fresh temporary directory, and returns that path; the CLI's directory walk then sees exactly the bundle; where the fixture has `expected.json`, the test asserts the proposal's returned `contentHash` equals it);
+  - `conformance/e2e/lib/bus.ts` additions: `startFixture(name, bus)` (each fixture is a child process speaking stdio JSON lines), `expectedHash(name)` (the `contentHash` of the fixture's `expected.json`), `fx(name)` (stages a shared automation fixture by the README's bundle rule, the same files `automation_fixture` selects: everything except `expected.json`, `Cargo.toml`, `Cargo.lock`, `src/` and `target/`, so the Rust fixture contributes `automation.json` and its built `.wasm`, into a fresh temporary directory, and returns that path; the CLI's directory walk then sees exactly the bundle; where the fixture has `expected.json`, the test asserts the proposal's returned `contentHash` equals it);
   - `conformance/e2e/lib/zip.ts`: a deterministic stored-only (no compression) zip writer (`zlib.crc32`, fixed timestamps, sorted entries), for bundles;
   - `conformance/e2e/fixtures/gmailtray.ts`, `tasktray.ts`, `tasktray-cli.ts`, `taskflow.ts`;
   - `conformance/e2e/mail-to-review.test.ts`.
@@ -451,7 +451,8 @@ test("§17.4 an agent connects two apps", async () => {
   assert.equal(dry.outcome, "ok"); assert.equal(dry.calls.length, 1);
   assert.equal(dry.calls[0].target, "com.bearingkind.tasktray/task.create"); assert.equal(dry.calls[0].result, "would-accept");
   assert.equal(await tt.nextWake(1000), null);                       // the dry run performed nothing
-  await agent.run("automation","propose", dir);
+  const prop1 = await agent.run("automation","propose", dir);
+  assert.equal(prop1.proposals[0].contentHash, expectedHash("starred-to-task"));   // expected.json of the source fixture
   // the test, as the owner, approves; the rows show fields subject and threadId only, and the whole wake limit
   const [req] = (await bus.cli("dev","requests")).filter(r => r.grantee === "owner/starred-to-task");
   const row = (cap) => req.rows.find(r => r.shown.kind === "grant" && r.shown.capability === cap);
@@ -465,7 +466,7 @@ test("§17.4 an agent connects two apps", async () => {
   assert.deepEqual(w.payload, { title: "Re: invoice", notes: "Gmail thread t_1" });
 });
 test("§17.4 the handler never receives fromAddress", async () => {   // §7.2 field subset, on the real path
-  // propose starred-to-task-probe the same way (writeAutomation, so through fx() and its expected.json), approve with the driver, publish one starred mail
+  // propose starred-to-task-probe the same way and assert prop.proposals[0].contentHash === expectedHash("starred-to-task-probe"), approve with the driver, publish one starred mail
   assert.equal((await tt.nextWake(5000)).payload.notes, "subject,threadId");
 });
 ```
