@@ -366,3 +366,18 @@ Target: `dd8227f..c139282`. Sol confirmed the removal re-declaration guard, the 
 7. **Low · unit 03, accepted. 03 Task 3 named the old two keys.** It points at 00's contract.
 
 Fixes: commit "03: Sol round 25 fixes".
+
+## Round 26 dispositions
+
+Target: `c139282..5499179`. Sol confirmed the `тaſile` fix, the sibling-drop admission, the rollback rule, activation's effects and 04's keyless lookup. Its report is `reviews/03-sol-round26.md`. Claude checked each finding. All eight are accepted.
+
+1. **High · unit 03, accepted (code). Combining marks reordered across characters.** A skeleton can change a mark's combining class (cedilla to comma below), and canonical ordering then moves it, so per-character pieces missed `Ç\u031B` / `c\u031B\u0326`. Pieces are now computed per unit, a starter with the combining marks after it (ordering never crosses a starter), over every combination of the unit's case forms (capped at 256, then whole-unit forms). Gap #73 says so. Test: that pair, both directions; it fails without units.
+2. **High · unit 03, accepted. Admission refused requests a sibling's draft makes valid.** A request on a sibling's prefix is admitted when either the installed target or the sibling's projected declaration permits it, refused only when neither does. Tests `group_request_on_sibling_first_declaration`, `group_request_permitted_only_by_sibling_v2`.
+3. **High · unit 03, accepted. Turn C could suspend a grant it had just approved.** Turn C is one ordered recipe: stage topic changes; write decided grants (each replacing the grantee's earlier grant for that request key); `contract_check` only surviving grants the decision did not replace; then the topic-change effects. The regression starts with B holding the v1 grant. (Round 25's insertion had also left the drop-path details attached to the wrong clause; the rewrite fixes that.)
+4. **High · later unit, pre-existing, accepted. Proposals did not store their bundles.** Step 5 calls `put_bundle` in the same transaction. Test `proposal_survives_reopen_then_exports`.
+5. **High · later unit, pre-existing, accepted. Proposals bypassed `pending_per_grantee`.** Each member's derived capability requests (version row excluded) are counted. Test `proposal_64_requests_ok_65_refused`.
+6. **High · later unit, pre-existing, accepted. A dispatch subscription could carry `band`.** `DerivedRequest::Subscription` carries `band`, and `check_request` refuses it on a dispatch topic (own topics included). Test `dispatch_subscription_with_band_refused`.
+7. **Medium · unit 03, accepted. 10a's check had its own subscription check.** It routes subscriptions through `check_request`, then adds its version diagnostics.
+8. **Medium · later unit, pre-existing, accepted. `unregister` skipped re-evaluation and `grantsChanged`.** It applies steps 11 and 12's effects. Test `unregister_reevaluates_and_notifies`.
+
+Fixes: commit "03: Sol round 26 fixes".

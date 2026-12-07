@@ -103,6 +103,11 @@ fn skeleton_folds_confusables() {
         assert!(name_keys("Tafile").collides(&name_keys(v)), "symmetric: {v}");
     }
     assert!(!name_keys("Tasile").collides(&name_keys("Tafile")));
+    // A skeleton can change a mark's combining class; canonical ordering then
+    // moves it (Sol 03 round 26 #1): C with cedilla and horn, c with horn and
+    // comma below.
+    assert!(name_keys("\u{00C7}\u{031B}").collides(&name_keys("c\u{031B}\u{0326}")));
+    assert!(name_keys("c\u{031B}\u{0326}").collides(&name_keys("\u{00C7}\u{031B}")));
     assert!(!name_keys("Sile").collides(&name_keys("FILE")));
     let names = ["Invoice", "INVOICE", "invoice", "lnvoice", "LNVOICE", "1nvoice"];
     for a in names {

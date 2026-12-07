@@ -50,7 +50,8 @@ pub fn check_display(field: &'static str, s: &str, max_chars: usize) -> Result<(
 /// each with [`NameKeys::collides`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameKeys {
-    /// Per character (after NFD), its distinct pieces.
+    /// Per unit (after NFD, a starter and the combining marks after it), its
+    /// distinct pieces.
     positions: Vec<Vec<Vec<char>>>,
 }
 
@@ -131,6 +132,25 @@ fn case_forms(c: char) -> Vec<String> {
     v
 }
 
+/// Every combination of its characters' case forms, for one unit. Marks
+/// rarely have more than one form, so this stays small; past 256
+/// combinations the unit falls back to its four whole-unit forms.
+fn unit_forms(unit: &[char]) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for &c in unit {
+        let forms = case_forms(c);
+        if out.len() * forms.len() > 256 {
+            let whole: String = unit.iter().collect();
+            let mut v = vec![whole.clone(), whole.to_lowercase(), whole.to_uppercase(), fold(&whole)];
+            v.sort();
+            v.dedup();
+            return v;
+        }
+        out = out.iter().flat_map(|p| forms.iter().map(move |f| format!("{p}{f}"))).collect();
+    }
+    out
+}
+
 /// Full Unicode case folding (`ß` folds to `ss`), not lowercasing.
 fn fold(s: &str) -> String {
     caseless::default_case_fold_str(s)
@@ -146,11 +166,23 @@ fn skeleton(s: &str) -> String {
 pub fn name_keys(s: &str) -> NameKeys {
     let shown = sanitize_display(s, usize::MAX);
     use unicode_normalization::UnicodeNormalization;
-    let positions = shown
-        .nfd()
-        .map(|c| {
+    use unicode_normalization::char::canonical_combining_class;
+    // Units: a starter with the combining marks after it. A skeleton can
+    // change a mark's combining class, and canonical ordering then moves it,
+    // but never past a starter, so a unit is the smallest piece whose
+    // skeleton does not depend on its neighbours (Sol 03 round 26 #1).
+    let mut units: Vec<Vec<char>> = Vec::new();
+    for c in shown.nfd() {
+        match units.last_mut() {
+            Some(u) if canonical_combining_class(c) != 0 => u.push(c),
+            _ => units.push(vec![c]),
+        }
+    }
+    let positions = units
+        .iter()
+        .map(|u| {
             let mut pieces: Vec<Vec<char>> =
-                case_forms(c).iter().map(|v| skeleton(&fold(&skeleton(v))).chars().collect()).collect();
+                unit_forms(u).iter().map(|v| skeleton(&fold(&skeleton(v))).chars().collect()).collect();
             pieces.sort();
             pieces.dedup();
             pieces
