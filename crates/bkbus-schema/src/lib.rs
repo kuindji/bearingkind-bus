@@ -2,10 +2,14 @@
 //! the `bundle:` resource map, registration checks, metered validation
 //! (§11.5 step 9), schema hashes (§6.5) and view schemas.
 
+mod check;
+mod compile;
 mod error;
+mod keywords;
+mod re2;
 mod resource;
-#[allow(dead_code)] // used by compile from Task 2 on
 mod uri;
 
+pub use compile::{CompiledSchema, RootKind, compile};
 pub use error::SchemaError;
 pub use resource::ResourceMap;

@@ -20,6 +20,15 @@ Claude checked each finding against the spec and the plan. All nine are accepted
 
 Sol's report follows.
 
+## Clarifications made while implementing (Task 2)
+
+These two make the regex bullet match RE2 exactly. Neither reopens a decision.
+
+- **A bound of 0 counts as 1** in the nested-repetition product, as in RE2, which skips zero bounds. Without this, `(?:(?:a{100}){0}){11}` would pass the product check, but RE2 rejects it.
+- **A `\x{…}` escape naming a surrogate** is left out of the dialect. RE2 accepts it, and in UTF-8 text it can never match. Rust's `regex` rejects it, so the subset lists it, like the other syntax the two engines treat differently.
+
+`\p{Cs}` stays allowed, because it is a general category. Rust's `regex` has no `Cs`, so the translation writes it as an empty class, and `\P{Cs}` as the full range. A unit test compiles every allowed category in Rust.
+
 ## Round 1: Sol's report
 
 **Changes required.** The diff matches the proposed spec edits and amendment. The root-first hash order, the `view:` key within each hash array, and the wake-entry exemption are clear. Appendix C.1’s `task.update` schema fits the exemption. The findings below affect which schemas register, what they accept, or which hash they produce. The review was read-only.

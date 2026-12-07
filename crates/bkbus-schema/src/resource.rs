@@ -28,15 +28,18 @@ impl ResourceMap {
         Ok(())
     }
 
+    /// Adds a resource under an already-parsed raw path.
+    pub(crate) fn insert_raw(&mut self, path: &str, schema: Value) {
+        self.resources.insert(path.to_owned(), schema);
+    }
+
     /// The whole resource at `path`.
-    #[allow(dead_code)] // used by compile (Task 2)
     pub(crate) fn resource(&self, path: &str) -> Option<&Value> {
         self.resources.get(path)
     }
 
     /// The value `loc` points at, if the resource exists and the pointer
     /// resolves (RFC 6901: array tokens are `0` or digits without a leading zero).
-    #[allow(dead_code)] // used by compile (Task 2)
     pub(crate) fn get(&self, loc: &Loc) -> Option<&Value> {
         let mut v = self.resources.get(&loc.path)?;
         for token in &loc.pointer {

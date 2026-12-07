@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "summaryFields": [
+    "taskId",
+    "title",
+    "attributes",
+    "revision"
+  ],
+  "cases": [
+    {
+      "name": "with-notes",
+      "payload": {
+        "taskId": "t-1",
+        "title": "Write the plan",
+        "attributes": [
+          "agent"
+        ],
+        "revision": 3,
+        "createdAt": "2026-12-05T11:40:02.113Z",
+        "notes": "Draft first, then review."
+      },
+      "summary": {
+        "taskId": "t-1",
+        "title": "Write the plan",
+        "attributes": [
+          "agent"
+        ],
+        "revision": 3
+      }
+    },
+    {
+      "name": "minimal",
+      "payload": {
+        "taskId": "t-2",
+        "title": "Buy milk",
+        "attributes": [],
+        "revision": 0,
+        "createdAt": "2026-12-06T08:00:00Z"
+      },
+      "summary": {
+        "taskId": "t-2",
+        "title": "Buy milk",
+        "attributes": [],
+        "revision": 0
+      }
+    }
+  ]
+}

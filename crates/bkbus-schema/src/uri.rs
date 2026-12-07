@@ -21,6 +21,7 @@ impl Loc {
     }
 
     /// The location one token further down.
+    #[allow(dead_code)] // used by validate (Task 3)
     pub(crate) fn child(&self, token: &str) -> Loc {
         let mut pointer = self.pointer.clone();
         pointer.push(token.to_owned());
@@ -251,7 +252,11 @@ pub(crate) fn resolve_ref(base: &Loc, reference: &str) -> Result<Loc, SchemaErro
         remove_dot_segments(before)
     } else {
         // RFC 3986 §4.2 path-noscheme: a relative path's first segment has no `:`.
-        if before.split('/').next().is_some_and(|seg| seg.contains(':')) {
+        if before
+            .split('/')
+            .next()
+            .is_some_and(|seg| seg.contains(':'))
+        {
             return Err(SchemaError::BadUri(reference.to_owned()));
         }
         let base_path = format!("/{}", encode(&base.path));
@@ -407,18 +412,40 @@ mod tests {
 
     #[test]
     fn lookup_rules() {
-        for r in ["x.json?rev=1", "dir%2Fx.json", "dir%2fx.json", "a/%2E%2E/x.json", "%2e/x.json"] {
-            assert_eq!(resolve_ref(&base(), r), Err(SchemaError::BadUri(r.to_owned())), "{r}");
+        for r in [
+            "x.json?rev=1",
+            "dir%2Fx.json",
+            "dir%2fx.json",
+            "a/%2E%2E/x.json",
+            "%2e/x.json",
+        ] {
+            assert_eq!(
+                resolve_ref(&base(), r),
+                Err(SchemaError::BadUri(r.to_owned())),
+                "{r}"
+            );
         }
         // path-noscheme: `1:x.json` is not a relative reference; these are.
-        assert_eq!(resolve_ref(&base(), "1:x.json"), Err(SchemaError::BadUri("1:x.json".into())));
-        assert_eq!(resolve_ref(&base(), "./1:x.json").unwrap(), Loc::root("schemas/1:x.json"));
-        assert_eq!(resolve_ref(&base(), "1%3Ax.json").unwrap(), Loc::root("schemas/1:x.json"));
+        assert_eq!(
+            resolve_ref(&base(), "1:x.json"),
+            Err(SchemaError::BadUri("1:x.json".into()))
+        );
+        assert_eq!(
+            resolve_ref(&base(), "./1:x.json").unwrap(),
+            Loc::root("schemas/1:x.json")
+        );
+        assert_eq!(
+            resolve_ref(&base(), "1%3Ax.json").unwrap(),
+            Loc::root("schemas/1:x.json")
+        );
         // A literal `%` in a file name is encoded in its key and in references to it.
         let lit = Loc::root("schemas/a%20b.json");
         assert_eq!(key(&lit), "bundle:/schemas/a%2520b.json#");
         assert_eq!(resolve_ref(&base(), "a%2520b.json").unwrap(), lit);
-        assert_eq!(resolve_ref(&base(), "a%20b.json").unwrap(), Loc::root("schemas/a b.json"));
+        assert_eq!(
+            resolve_ref(&base(), "a%20b.json").unwrap(),
+            Loc::root("schemas/a b.json")
+        );
     }
 
     #[test]
