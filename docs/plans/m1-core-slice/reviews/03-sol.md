@@ -455,3 +455,15 @@ Target: `b152f68..fb3879f`. Sol confirmed the repeated-version fix (arrays kept 
 5. **Low · later unit, pre-existing, accepted. The summary test assumed TaskTray first.** It selects TaskTray by ID.
 
 Fixes: commit "03: Sol round 31 fixes".
+
+## Round 32 dispositions
+
+Target: `fb3879f..c9e430b`. Sol confirmed the view-and-field resolution before the predicate, registration's single derivation, and the three test fixes; no finding in the crates, fixtures or 0008. Its report is `reviews/03-sol-round32.md`. Claude checked each finding. All five are accepted.
+
+1. **High · unit 03, accepted. The registration cap counted requests carried grants cover.** The cap counts only rows that would be stored `Pending`, `WaitingObject` or `Forbidden` after resolving carried grants and declines (§13.7 is about pending requests). Test `carried_grants_not_counted`.
+2. **High · unit 03, accepted. A dropped request came back for approval.** Step 11 replaces the request set atomically: rows the new manifest no longer derives are deleted with their declines, and their grants are revoked without the revocation's re-offer. Automation activation uses the same rule. Test `dropped_request_not_reoffered`.
+3. **High · unit 03, accepted. The CLI would hash different files from the fixture rule.** Claude confirmed that the automation fixture directories hold `expected.json`, which the bundle rule excludes. 11's `fx(name)` stages the bundle-rule files into a fresh directory and the test asserts the returned `contentHash` against `expected.json`.
+4. **High · later unit, pre-existing, accepted. A removed-then-restored entry skipped the schema check.** `Incompatible` and 00/07b's step-8 exception apply to a suspended `wake` grant whatever the suspension reason once the entry is active again. Tests `restored_entry_new_schema_incompatible` (07a), `step8_restored_entry_incompatible` (07b).
+5. **Medium · later unit, pre-existing, accepted. The status test compared enums to strings.** It uses `AutomationState::Proposed` and `catalogue::RowState::Pending`.
+
+Fixes: commit "03: Sol round 32 fixes".

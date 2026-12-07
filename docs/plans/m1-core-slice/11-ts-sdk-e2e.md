@@ -297,7 +297,7 @@ export type ActionDelivery = { action: NotificationAction; traceToken: string; s
 
 **Files:**
 - Create:
-  - `conformance/e2e/lib/bus.ts` additions: `startFixture(name, bus)` (each fixture is a child process speaking stdio JSON lines), `fx(name)` (path of a shared fixture);
+  - `conformance/e2e/lib/bus.ts` additions: `startFixture(name, bus)` (each fixture is a child process speaking stdio JSON lines), `fx(name)` (stages a shared automation fixture by the README's bundle rule, the same files `automation_fixture` selects: everything except `expected.json`, `Cargo.toml`, `Cargo.lock`, `src/` and `target/`, so the Rust fixture contributes `automation.json` and its built `.wasm`, into a fresh temporary directory, and returns that path; the CLI's directory walk then sees exactly the bundle; where the fixture has `expected.json`, the test asserts the proposal's returned `contentHash` equals it);
   - `conformance/e2e/lib/zip.ts`: a deterministic stored-only (no compression) zip writer (`zlib.crc32`, fixed timestamps, sorted entries), for bundles;
   - `conformance/e2e/fixtures/gmailtray.ts`, `tasktray.ts`, `tasktray-cli.ts`, `taskflow.ts`;
   - `conformance/e2e/mail-to-review.test.ts`.

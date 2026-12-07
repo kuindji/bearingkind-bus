@@ -285,7 +285,7 @@ The amendment states, from the rows of `spec-gaps.md`:
 }
 #[tokio::test] async fn status_of_a_proposal() {                         // after proposing lupe-mail-js
     let s = ops.automation_status("lupe-mail").await.unwrap();
-    assert_eq!(s.state, "proposed"); assert!(s.rows.unwrap().iter().all(|r| r.state == "pending"));
+    assert_eq!(s.state, AutomationState::Proposed); assert!(s.rows.unwrap().iter().all(|r| r.state == catalogue::RowState::Pending));
 }
 #[tokio::test] async fn export_of_unknown_id() { /* unknown-entry (gap #29); a proposed but never approved ID is unknown-entry too */ }
 #[tokio::test] async fn pause_refuses_publish() { /* after pause, a session publish → bus-paused */ }
