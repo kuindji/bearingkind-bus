@@ -281,3 +281,17 @@ Target: `d608e14..e4612ab`. Sol confirmed the remaining round-18 fixes (judge an
 9. **Medium · later unit, pre-existing, accepted. The decline test omitted `state`.** It sends `{kind, rowKey, state}` from the listed `shown`.
 
 Fixes: commit "03: Sol round 19 fixes".
+
+## Round 20 dispositions
+
+Target: `e4612ab..0af836e`. Sol confirmed the version row in 00 and the fixture, the CLI's manifest dependency and shared bundle hash, and the `maxPerHour` code change; the deferred items stay deferred. Its report is `reviews/03-sol-round20.md`. Claude checked each finding. All seven are accepted.
+
+1. **High · unit 03, accepted. A zero wake limit had no valid refusal.** `rate-limited` requires `retryAfterMs`, which no window can give at 0. 09's step 10(b) refuses with `policy-forbids` after the idempotency check (spec-gaps #71, implementation choice); 09's test re-registers with a changed label and the same version, and checks a fresh wake and a repeated key.
+2. **High · unit 03, accepted. The shared encoder could not write errors.** `bkbus_proto::owner` has `encode_result` for successes and `encode_error(Option<&RpcId>, ..)` for errors (`"id": null` for an unreadable or refused id). `RpcId::decode` and `escaped_id_bound` move to 10b Task 2, the envelope task.
+3. **High · later unit, pre-existing, accepted. `check` could clear a trigger request that proposal rejects.** 10a's check calls 07a's proposal step 2 function, `check_request`; §9.6's rule (no automation `trigger` on collect or pipe, whatever `triggerableBy` says) is in it once. Test `check_refuses_trigger_proposal_refuses`.
+4. **Medium · unit 03, accepted. Approval retries omitted the version row.** 10a selects rows by member, kind and capability, never by index; every "all rows of a member" includes its version row; the decline test targets the changed `wake` row.
+5. **Medium · unit 03, accepted. Helpers returned the wrong type.** `group`, `single` and `single_variant` return `ProposeParams`.
+6. **Medium · unit 03, accepted. A literal 8 MiB in 10b Task 1.** It names `WS_MESSAGE_BYTES`; gap #59's title covers single drafts.
+7. **Medium · later unit, pre-existing, accepted. Fixtures missing for `lupe-mail-js`.** 10a's approval tests register `taskflow`; the consent test builds its targets from the manifest IDs.
+
+Fixes: commit "03: Sol round 20 fixes".
