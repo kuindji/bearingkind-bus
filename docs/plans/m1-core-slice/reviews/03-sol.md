@@ -401,3 +401,18 @@ Target: `5499179..ab73460`, and the follow-up `05a1891`. Sol confirmed the cedil
 9. **Medium · later unit, pre-existing, accepted. A lowered share in a group approval sent no `grantsChanged`.** Turn C queues it for every grantee whose grants changed in the turn, lowered shares included. Test `group_lowering_share_notifies`.
 
 Fixes: commit "03: Sol round 27 fixes".
+
+## Round 28 dispositions
+
+Target: `ab73460..5b94903`. Sol confirmed the mapped-starter boundary, the over-long refusal at pairing, Turn C's hooks and notifications, and unregister's bundle release; for the first time in seven rounds it found nothing new in the name check. Its report is `reviews/03-sol-round28.md`. Claude checked each finding. All eight are accepted.
+
+1. **High · unit 03, accepted. `derive_requests` lost the listener ID and `reason`.** It takes `(listener ID, Subscription)` pairs; `DerivedRequest::Subscription` carries `reason` through storage, both rechecks and the grant.
+2. **High · unit 03, accepted. An explicit `trigger` on the draft's own topic counted toward the cap.** The ownership rule (own-topic subscriptions and explicit `trigger` on an own dispatch topic are `Implicit`) runs before counting. Test `own_topic_requests_not_counted` covers both.
+3. **High · later unit, pre-existing, accepted. An active automation's suspended grant had no re-approval row.** Activation stores the automation's derived requests; `dev_requests` lists one `Consent` request per active automation as for participants, bound to its installed content hash. Test `active_automation_suspended_grant_reapproved`.
+4. **Medium · unit 03, accepted. 07a's regression needed 07b's queue.** 07a asserts the hook call; 07b's `new_topic_version_drops_old_events` adds the group-activation case where only `on_topic_version` can drop the event.
+5. **Medium · unit 03, accepted. Bundle cleanup gaps.** No `put_bundle` for a member stored declined at once; activation releases the old bundle after switching `active_content_hash`.
+6. **Medium · unit 03, accepted. Gap #47 still said "approvable".** It says the rows' eligibility is recomputed; the older supersession test uses independent members.
+7. **Medium · later unit, pre-existing, accepted. A reverted name left its rename open.** A `name` equal to the approved one clears the pending name. Test `reverted_name_clears_pending_rename`.
+8. **Low · unit 03, accepted. 00 still described per-character pieces.** It points at gap #73's units and fail-closed cap.
+
+Fixes: commit "03: Sol round 28 fixes".

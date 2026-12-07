@@ -320,7 +320,7 @@ Rules:
   - `revocation_discards_queue` (07a's `revoke_grant` → the listener's queued events are dropped and recorded);
   - `grant_expiry_discards_only_that_listener` (07a's `set_grant_expiry` on one of two listeners' grants, then a tick: only that listener's queue is dropped);
   - `pause_discards_queues`;
-  - `new_topic_version_drops_old_events` (07a's register of v2 → queued v1 events dropped, drops in the trace log);
+  - `new_topic_version_drops_old_events` (07a's register of v2 → queued v1 events dropped, drops in the trace log; and the same through a group activation that revises an automation's own topic while a subscriber's grant on it is replaced, not suspended, so only `on_topic_version` can drop the event);
   - `inactive_subscription_version_not_in_range`;
   - `view_hash_exception_keeps_subscription_active` (v2 changes only a field outside the view: still active, `schemaVersion` 2 in the envelope);
   - `delivery_ids_unique_per_attempt` (two events → two `delivery_id`s, each ≠ `envelope.id`, each in the trace log);
