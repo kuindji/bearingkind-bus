@@ -101,15 +101,17 @@ Every release calls `release_wake_key(scope, key, wake_id)`, a no-op unless the 
 
 ---
 
-### Task 0: Amendment for gaps #19, #55 and #58
+### Task 0: Amendment for gaps #19, #55, #58 and #71
 
 **Files:**
 - Create: `docs/amendments/NNNN-wake-delivery.md` (the next free number; follow `docs/amendments/README.md`)
 
-The amendment states three rules:
+The amendment states four rules:
 - **#19, §10.2 step 1:** the 60 s re-offer window is measured from acceptance, for a wake delivered at once, for one first held and then delivered, and for one whose connection closed while no other connection served (it waits for a serving connection until the window ends, then fails `ConnectionLost`, key kept).
 - **#55, primary disconnects during a hold:** a never-delivered held wake fails with `not-running` (key released) when the participant's primary component disconnects and no serving connection remains, since the hold of step 1 needs the primary connected and a participant without a launch target cannot be woken while not running.
 - **#58, delivered default key:** a default key reaches the recipient as `"default:" + hex(SHA-512(canonical {causeId, listenerId, ordinal}))`, 136 characters. It is longer than any explicit key may be (128, §10.2), so a recipient de-duplicating on `(source, idempotencyKey)` never confuses a default key with an explicit one, and the causing event or action ID stays hidden.
+
+- **#71, a zero wake limit (§10.1, §13.7):** an entry may declare `maxPerHour: 0`; a wake to it (after authorization and the idempotency check) is refused with `policy-forbids`, not `rate-limited`, since no `retryAfterMs` could be true. §13.7's rate-limit rule gains this exception.
 
 Gap #18's amendment (window clock) is written by 07a, which hits it first; 09 implements it.
 
@@ -211,8 +213,9 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 
 // wake_accept.rs
 #[tokio::test] async fn zero_max_per_hour_refuses_every_wake() { // §10.1: 0 is valid (03), the entry stays, no wake passes
-    // tasktray-create re-registers task.create (same version, a changed name label) with maxPerHour 0 → accepted, the grant kept;
-    // a fresh authorized wake → policy-forbids (spec-gaps #71); a repeat of an earlier accepted key → its original result (idempotency first)
+    // a granted waker's keyed wake (key "k1") is accepted and delivered; tasktray-create re-registers with a new manifest
+    // `version` label, task.create's entry version unchanged, maxPerHour 0 → accepted (a narrowing), the grant kept;
+    // a fresh authorized wake → policy-forbids (spec-gaps #71); repeating key "k1" → its original result (idempotency first)
 }
 #[tokio::test] async fn wake_payload_cap_is_configured() { // §13.7 "Wake payload", separate from payload_bytes
     // node with payload_bytes = 32 KiB and wake_payload_bytes = 48 KiB: a 40 KiB wake is accepted, a 50 KiB wake is too-large

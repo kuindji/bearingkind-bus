@@ -241,9 +241,11 @@ pub(crate) fn resolve(
     }
 
     let collect_max_answer_bytes = match (mode, p.collect_max_answer_bytes) {
-        (TopicMode::Collect, Some(n)) if (1..=MAX_ANSWER_BYTES).contains(&n) => Some(n),
+        // §6.3 sets only the upper bound: 0 is valid (every answer fails,
+        // abstentions still count).
+        (TopicMode::Collect, Some(n)) if n <= MAX_ANSWER_BYTES => Some(n),
         (TopicMode::Collect, Some(n)) => {
-            return Err(bad(&format!("{at}/collect.maxAnswerBytes"), format!("{n} is not in 1..={MAX_ANSWER_BYTES}")));
+            return Err(bad(&format!("{at}/collect.maxAnswerBytes"), format!("{n} is over {MAX_ANSWER_BYTES}")));
         }
         (TopicMode::Collect, None) => Some(MAX_ANSWER_BYTES),
         _ => None,

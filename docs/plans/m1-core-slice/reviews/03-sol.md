@@ -295,3 +295,17 @@ Target: `e4612ab..0af836e`. Sol confirmed the version row in 00 and the fixture,
 7. **Medium · later unit, pre-existing, accepted. Fixtures missing for `lupe-mail-js`.** 10a's approval tests register `taskflow`; the consent test builds its targets from the manifest IDs.
 
 Fixes: commit "03: Sol round 20 fixes".
+
+## Round 21 dispositions
+
+Target: `0af836e..436607a`. Sol confirmed `check_request`, the version rows in the approval retries, the decline test, the Taskflow setup for groups, the helpers and `WS_MESSAGE_BYTES`. Its report is `reviews/03-sol-round21.md`. Claude checked each finding. All seven are accepted.
+
+1. **High · unit 03, accepted. A zero wake limit departs from §13.7.** Gap #71 is now an amendment row: 09's Task 0 amendment states the `policy-forbids` exception. 09's test changes the manifest `version` label with the entry version kept, and starts from a delivered keyed wake so the retained key is exercised.
+2. **High · unit 03, accepted. `encode_error` took only `BusError`.** It takes `RpcError` (`Protocol { code: ParseError | InvalidRequest | MethodNotFound | InvalidParams, message }` or `Bus(BusError)`); the id is kept whenever it was read and valid, `null` only for a parse error or an unreadable or refused id.
+3. **High · unit 03, accepted (code). `collect.maxAnswerBytes: 0` was refused.** §6.3 sets only the upper bound. The validator accepts `0..=65 536`; `timeouts_default_bus_max` checks an explicit 0 is kept and shown, and 65 537 refused. Claude also checked the crate's other lower bounds. The spec states none for `schemaVersion`, an entry's `version`, or the timeouts, so their minimum of 1 is an implementation choice, now recorded as spec-gaps #72 (with the reasons); the launch and version-label lengths are non-empty strings.
+4. **Medium · unit 03, accepted. The stale-target test still named row 1.** It derives the `wake` row's index from the listing, before and after the refresh.
+5. **Medium · later unit, pre-existing, accepted. A participant cannot register an `observe` request.** The test seeds the pending `observe` row with a new `TestNode::seed_pending_request` (07a) and registers the `wake` request normally.
+6. **Medium · later unit, pre-existing, accepted. 10a Task 2 proposed `agent-tasks` without Taskflow.** Its setup registers the `taskflow` fixture.
+7. **Medium · later unit, pre-existing, accepted. 07a's group stale test expected one stale row.** Both members request `agent.run`, so both `wake` rows are stale; the retry approves every pending row of both members, version rows included.
+
+Fixes: commit "03: Sol round 21 fixes".

@@ -254,6 +254,11 @@ fn timeouts_default_bus_max() {
     assert_eq!(form["strategies"], json!("all-compatible"));
     assert_eq!(form["bands"], json!("default"));
     assert_eq!(form["collect.maxAnswerBytes"], json!("default"));
+    // §6.3: only an upper bound; an explicit 0 is kept and shown as declared.
+    let zero = ok_one("collect", json!({"resultSchema": {"type": "array"}, "policy": {"collect.maxAnswerBytes": 0}}));
+    assert_eq!(zero.topics[0].policy.collect_max_answer_bytes, Some(0));
+    assert_eq!(zero.topics[0].policy.declared_form()["collect.maxAnswerBytes"], json!(0));
+    manifest_err(&one_topic("collect", json!({"resultSchema": {"type": "array"}, "policy": {"collect.maxAnswerBytes": 65537}})), &Bundle::default());
     assert_eq!(collect.topics[0].policy.bands, vec![bkbus_proto::Band::Normal]);
     let declared = ok_one("dispatch", json!({"policy": {"maxListenerTimeoutMs": 300}}));
     assert_eq!(declared.topics[0].policy.declared_form()["maxListenerTimeoutMs"], json!(300));
