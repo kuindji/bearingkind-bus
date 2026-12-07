@@ -93,7 +93,7 @@ bkbus-json
             bkbus-worker = runtime + worker-proto
 bkbus-core = json, types, schema, proto, manifest, store, worker-proto   (never bkbus-runtime: the pool talks to workers only through frames)
 bkbus-api  = core            bkbus-owner = core + api (peer admission)
-bkbusd, bkbusd-fixture = core + api + owner          bkbus-cli = proto (+ json)
+bkbusd, bkbusd-fixture = core + api + owner          bkbus-cli = proto + manifest (+ json)   (manifest: `BundleLimits` for the directory reader and `Bundle` for export verification)
 ```
 
 ### Module and table ownership
@@ -221,7 +221,7 @@ pub struct TraceContext { pub trace_id: String, pub generation: String, pub caus
 pub struct ChainEntry { pub grantee: String, pub listener_id: String }   // names, for the trace log and for computing a ChainKey
 pub enum TraceWarning { InvalidTraceToken }                    // the only wire value, "invalid-trace-token" (§12.2)
 ```
-Owner-socket types live in `bkbus_proto::owner`: 07a Task 5 creates the module with the `dev-approval`-gated `Dev*` types and `Resume`, 07c adds `InboxEntry` and `TraceNodeInfo`, and 10a adds `FilesParam`, `CatalogueParams`, `CatalogueSummary`, `CheckParams`, `TestParams`, `ProposeParams`, `IdParams`, `AutomationExport`, `Guide` (see "Owner wire types" below).
+Owner-socket types live in `bkbus_proto::owner`: 07a Task 5 creates the module with the `dev-approval`-gated `Dev*` types and `Resume`, 07c adds `InboxEntry` and `TraceNodeInfo`, 07a Task 7 adds `AutomationExport` and the one JSON-RPC response encoder, `owner::encode_result(id: &RpcId, result: &impl Serialize) -> String` with `RpcId` (number or string, `MAX_ID_TOKEN_BYTES = 64` serialized), which 07a's export bound, 10a and 10b's server all use, and 10a adds `FilesParam`, `CatalogueParams`, `CatalogueSummary`, `CheckParams`, `TestParams`, `ProposeParams`, `IdParams`, `Guide` (see "Owner wire types" below).
 
 ### bkbus-manifest (03)
 
@@ -596,6 +596,7 @@ pub struct StaleParent { pub trace_id: String, pub node_id: String }
 `ShownHashes` shapes (every one has `kind`, `rowKey` and `state`, the row's `DevRowState` when shown; an approval compares the whole object, a decline compares `rowKey` and `state`):
 - grant row (consent and automation group): `{ kind: "grant", rowKey: <request key>, granteeVersion, capability, object, view?: { name, fields: { <field>: <field schema hash> } }, contractHash: <hash> | null /* null: the target no longer exists */, entryContract?, policy: <the §6.5 fields relevant to the capability, as declared>, wakeShares?: { <grantee>: <share> } }`. `wakeShares` is the **whole allocation** for the entry after this decision (contract "Approval binding"), this grantee included.
 - rename row: `{ kind: "rename", rowKey: sha256(canonical {kind, participant, pendingName}), granteeVersion, approvedName, pendingName }`.
+- version row (automation group, one per member, approvable while the member is pending): `{ kind: "version", rowKey: sha256(canonical {kind, automation id}), member, granteeVersion: <the member's content hash> }`. It binds every member, including one with no grant rows, to the content shown; approval completeness counts it like any row, and a decline of it declines the member. It is a consent-screen row only: `AutomationStatus.rows` (Appendix E, every row a `Request`) never lists it.
 - launch-target row (informational): `{ kind: "launch", rowKey: sha256(canonical {kind, participant, launch}), granteeVersion, launch }`.
 - pairing row: `{ kind: "pairing", rowKey: <pairing ID>, participantId, component, name, nameCollides }`, decided only by `dev_confirm_pairing`; conflict rows: `{ kind: "pairing-conflict", rowKey: <audit record ID>, … }`, informational.
 

@@ -101,6 +101,8 @@ fn entry_change_same() {
 
 #[test]
 fn entry_change_lower_max_per_hour_is_narrowing() {
+    let zero = EntryContract { max_per_hour: 0, ..base() };
+    assert_eq!(zero.change_from(&base()), ContractChange::Narrowing, "lowering to 0 stops wakes without a new version");
     let new = EntryContract { max_per_hour: 30, ..base() };
     assert_eq!(new.change_from(&base()), ContractChange::Narrowing);
 }

@@ -367,9 +367,12 @@ fn example_over_4kib_rejected() {
 #[test]
 fn max_per_hour_3601_rejected() {
     let (mut m, b) = c1();
-    m["wakeEntries"][0]["maxPerHour"] = json!(3600);
-    validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap();
-    for bad in [3601, 0] {
+    for ok in [3600, 0] {
+        // §10.1: "at most 3 600"; 0 stops new wakes while keeping the entry.
+        m["wakeEntries"][0]["maxPerHour"] = json!(ok);
+        validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap();
+    }
+    for bad in [json!(3601), json!(-1), json!(1.5)] {
         m["wakeEntries"][0]["maxPerHour"] = json!(bad);
         manifest_err(&m, &b);
     }

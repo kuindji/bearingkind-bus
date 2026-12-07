@@ -377,7 +377,7 @@ Cases written here:
 The accept loop, in order:
 1. Accept on the listener from `bind_unix` (Task 1), then `admission.admit(&stream)`. A refused peer is dropped before any byte is read or written, so `tls_started` does not move.
 2. Take a pending-handshake permit with `try_acquire` from a semaphore of `max_pending_handshakes`; none free → drop the stream.
-3. Under one `handshake_timeout`: increment `tls_started`, TLS accept, compute the exporter, WebSocket accept (`accept_hdr_async`: an `Origin` header → 403, a path other than `/` → 404; `max_message_size = max_frame_size = 8 MiB`). Release the permit.
+3. Under one `handshake_timeout`: increment `tls_started`, TLS accept, compute the exporter, WebSocket accept (`accept_hdr_async`: an `Origin` header → 403, a path other than `/` → 404; `max_message_size = max_frame_size = bkbus_proto::WS_MESSAGE_BYTES`). Release the permit.
 4. If `!node.is_paired(spki)`, take an unpaired permit (`try_acquire` from a semaphore of `max_unpaired`); none free → close the WebSocket (1008, "too many unpaired connections"). The permit is held by the connection task until the connection closes or becomes a session.
 5. Allocate a `ConnId` from a process-wide `AtomicU64` and spawn the connection task with `ConnInfo { conn_id, component_key: spki, transport: Transport::UnixSocket, peer_pid }` and the exporter.
 

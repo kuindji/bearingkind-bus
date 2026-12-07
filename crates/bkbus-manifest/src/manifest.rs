@@ -358,8 +358,9 @@ fn validate_entries(res: &Resources, entries: &[WakeEntry]) -> Result<Vec<Valida
         let schema = res.compile(&format!("{at}/schema"), &format!(".manifest/wake/{}/schema", e.name), RootKind::WakeEntry)?;
         check_display("doc", &e.doc, MAX_DOC).map_err(at_path(&format!("{at}/doc")))?;
         check_examples(&at, e.examples.as_ref(), &schema)?;
-        if !(1..=MAX_PER_HOUR).contains(&e.max_per_hour) {
-            return Err(bad(&format!("{at}/maxPerHour"), format!("{} is not in 1..={MAX_PER_HOUR}", e.max_per_hour)));
+        // §10.1 sets only the upper bound: 0 keeps the entry and accepts no wakes.
+        if e.max_per_hour > MAX_PER_HOUR {
+            return Err(bad(&format!("{at}/maxPerHour"), format!("{} is over {MAX_PER_HOUR}", e.max_per_hour)));
         }
         let contract = EntryContract {
             version: e.version,

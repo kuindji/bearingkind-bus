@@ -265,3 +265,19 @@ Target: `ef6b7b4..d608e14`. Sol confirmed the closed `TopicMode`, `--json`, the 
 10. **Medium · later unit, pre-existing, accepted. Two 10a tests contradicted 04 and 07a.** The window test proposes distinct content (`single_variant`); the supersession test proposes changed content and asserts the sibling stays pending and approvable.
 
 Fixes: commit "03: Sol round 18 fixes".
+
+## Round 19 dispositions
+
+Target: `d608e14..e4612ab`. Sol confirmed the remaining round-18 fixes (judge and the owned limits, the one notification stage, the wake input check, empty and duplicate groups, the cursor tests, the split status reasons). Its report is `reviews/03-sol-round19.md`. Claude checked each finding: seven accepted, two deferred.
+
+1. **High · unit 03, accepted. The version row was missing from the shared contract.** 00's `ShownHashes` defines it (approvable while the member is pending, counted by approval completeness, never in `AutomationStatus.rows`); 07a's fixture description includes it; 07a's tests now go through completeness (`not-permitted` without it, `stale` with a wrong hash); 10a's approval test expects it in `applied`.
+2. **High · unit 03, accepted. The export bound used a serializer from a later crate.** 07a Task 7 adds `AutomationExport`, `RpcId` (`MAX_ID_TOKEN_BYTES = 64`) and `owner::encode_result` to `bkbus_proto::owner`; 07a's bound, 10a and 10b's server use them, and 10b's envelope decoder parses `id` through `RpcId`. 10a's owner-wire amendment states the id rule. `escaped_id_bound` uses NUL.
+3. **High · unit 03, accepted. `bkbus-cli` could not name `BundleLimits`.** 00 lets `bkbus-cli` depend on `bkbus-manifest`; export verification uses `Bundle::from_files(..).hash()`, the bus's own hash.
+4. **High · unit 03, accepted (code). `maxPerHour: 0` was refused.** §10.1 says only "at most 3 600". The validator accepts `0..=3600`; `max_per_hour_3601_rejected` accepts 0 and refuses 3601, -1 and 1.5; `entry_change_lower_max_per_hour_is_narrowing` covers 1 → 0. 09 adds `zero_max_per_hour_refuses_every_wake`.
+5. **High · later unit, pre-existing, deferred to 07a.** `Limits.participants` and `Limits.automations` (200 each) are declared but no plan enforces them. Choosing the refusal code and where the count is taken (activation, registration) is 07a's; recorded in the handoff's open items.
+6. **High · later unit, pre-existing, deferred to 10a/10b with round-17 finding 6.** A dry-run report can exceed one owner message (Sol measured 129 × 64 KiB publish payloads at 8.47 MB). Same design item as the full catalogue: bounded delivery of large owner responses.
+7. **Medium · unit 03, accepted. The supersession test could not run as written.** It moves to `owner_approved.rs` (`dev-approval`), reads the superseded version by hash through the test store, and approves the sibling through `dev_decide`.
+8. **Medium · unit 03, accepted. A single draft can exceed the message size with raised bundle limits.** 10b's request bound covers every draft command (test `single_draft_over_message_refused`); 10b, 08a and `guide` name `WS_MESSAGE_BYTES`.
+9. **Medium · later unit, pre-existing, accepted. The decline test omitted `state`.** It sends `{kind, rowKey, state}` from the listed `shown`.
+
+Fixes: commit "03: Sol round 19 fixes".

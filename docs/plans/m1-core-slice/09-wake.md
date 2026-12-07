@@ -210,6 +210,9 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
     assert_eq!(choose_conn(&[(c(1), true, false)]), None); }
 
 // wake_accept.rs
+#[tokio::test] async fn zero_max_per_hour_refuses_every_wake() { // §10.1: 0 is valid (03), the entry stays, no wake passes
+    // tasktray-create re-registers task.create (same version) with maxPerHour 0 → accepted; a wake → rate-limited without retryAfterMs
+}
 #[tokio::test] async fn wake_payload_cap_is_configured() { // §13.7 "Wake payload", separate from payload_bytes
     // node with payload_bytes = 32 KiB and wake_payload_bytes = 48 KiB: a 40 KiB wake is accepted, a 50 KiB wake is too-large
 }
