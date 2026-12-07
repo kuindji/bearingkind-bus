@@ -254,7 +254,15 @@ pub(crate) fn resolve_ref(base: &Loc, reference: &str) -> Result<Loc, SchemaErro
         let dir = &base_path[..=base_path.rfind('/').expect("starts with /")];
         remove_dot_segments(&format!("{dir}{before}"))
     };
+    // One path per target (amendment 0004): no encoded separator, and no dot
+    // segment that decoding would reveal.
+    if path.to_ascii_uppercase().contains("%2F") {
+        return Err(SchemaError::BadUri(reference.to_owned()));
+    }
     let raw_path = percent_decode(path.strip_prefix('/').unwrap_or(&path), reference)?;
+    if raw_path.split('/').any(|seg| seg == "." || seg == "..") {
+        return Err(SchemaError::BadUri(reference.to_owned()));
+    }
     let at = key(base);
     let pointer = parse_pointer(&percent_decode(fragment, reference)?, reference, &at)?;
     Ok(Loc {
@@ -391,6 +399,18 @@ mod tests {
         let b = Loc::root("dir 1/50%.json");
         assert_eq!(resolve_ref(&b, "x.json").unwrap().path, "dir 1/x.json");
         assert_eq!(resolve_ref(&b, "#/a").unwrap().path, "dir 1/50%.json");
+    }
+
+    #[test]
+    fn lookup_rules() {
+        for r in ["x.json?rev=1", "dir%2Fx.json", "dir%2fx.json", "a/%2E%2E/x.json", "%2e/x.json"] {
+            assert_eq!(resolve_ref(&base(), r), Err(SchemaError::BadUri(r.to_owned())), "{r}");
+        }
+        // A literal `%` in a file name is encoded in its key and in references to it.
+        let lit = Loc::root("schemas/a%20b.json");
+        assert_eq!(key(&lit), "bundle:/schemas/a%2520b.json#");
+        assert_eq!(resolve_ref(&base(), "a%2520b.json").unwrap(), lit);
+        assert_eq!(resolve_ref(&base(), "a%20b.json").unwrap(), Loc::root("schemas/a b.json"));
     }
 
     #[test]
