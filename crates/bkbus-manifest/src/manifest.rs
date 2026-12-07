@@ -423,8 +423,10 @@ fn validate_launch(id: &str, launch: &Launch) -> Result<(), BusError> {
 /// written is `host[:port]` with a decimal port naming the URL's port, where
 /// the host is one of:
 /// - the parser's ASCII host, up to ASCII case (`Docs.Example`, `127.0.0.1`);
-/// - the Unicode form of the parser's punycode host, up to case, each label
-///   in a single script (`Bücher.example`; not a Cyrillic/Latin mix);
+/// - the Unicode form of the parser's punycode host, up to case, each
+///   non-ASCII label in a single script and with a UTS #39 skeleton that is
+///   not all ASCII (`Bücher.example`; not a Cyrillic/Latin mix, nor an
+///   all-Cyrillic `аррӏе` that reads as `apple`);
 /// - an IPv6 literal naming the parser's address (`[2001:0db8::1]`).
 ///
 /// So userinfo, percent-encoding, non-canonical IPv4 (`0x7f.1`), and IDNA
@@ -470,7 +472,14 @@ fn docs_url_ok(url: &str) -> bool {
                 return host.eq_ignore_ascii_case(ascii);
             }
             let (unicode, errors) = idna::domain_to_unicode(ascii);
-            errors.is_ok() && host.to_lowercase() == unicode && unicode.split('.').all(|label| label.is_single_script())
+            errors.is_ok()
+                && host.to_lowercase() == unicode
+                && unicode.split('.').all(|label| {
+                    // One script, and not a stand-in for an ASCII label
+                    // (whole-script confusables: Cyrillic `аррӏе` is `apple`).
+                    label.is_ascii()
+                        || (label.is_single_script() && !unicode_security::skeleton(label).all(|c| c.is_ascii()))
+                })
         }
         None => false,
     }
