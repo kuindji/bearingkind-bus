@@ -35,6 +35,7 @@ Every other section of this plan relies on this file. A section may add private 
 - **Limits:** the slice implements payload, message, queue, slot (32 per node, per grantee as §9.2 derives from its listeners, at most 4), rate (publish, invocations, KV, wakes with `maxPerHour` and shares, collect/pipe n/a), hop and repetition limits. The CPU-time budget, the per-caller schema-validation step budget (#14), worker memory reservations (#21), worker container cleanup (#22) and audit-log caps come later.
 - **Schema versions:** as in M1, any schema change suspends every grant on the topic (no per-field carry-over, §20).
 - Collect and pipe are M4/M5. In the slice the router refuses `collect` and `pipe` with `policy-forbids`, and the runtime still exports their handlers and refuses `act` from them (compute-only). Retries, rollback, key replacement, `bus/` topics, token-based joins and trace-key rotation are M2. Linux packaging is M3; placement machinery is M4/M5.
+- **The WebSocket message size is fixed at 8 MiB** (`bkbus_proto::WS_MESSAGE_BYTES`; §13.7 lists it as owner-configurable): the owner socket's server and client, 08's API socket, 07a's export bound and `guide`'s `ownerMessageBytes` all use the constant. Replaced by the Owner UI plan, which adds the setting with a negotiated cap.
 - **Linear memory per invocation is fixed at 16 MiB** (§13.7 lists it as owner-configurable): 06's worker passes 16 MiB to the runtime and `bkbus guide` reports it as fixed. Replaced by the Owner UI plan, which adds the setting and plumbs it through `WorkerSpec`.
 
 ## Sections, units and their acceptance commands
@@ -212,6 +213,7 @@ pub enum ErrorCode { UnsupportedVersion, NotPaired, IdentityMismatch, NotPermitt
     Overloaded, HopLimit, KvQuotaExceeded, UnknownTopic, UnknownEntry, NotRunning, ParticipantDisabled, BusPaused }
 impl ErrorCode { pub fn as_str(&self) -> &'static str; pub fn rpc_code(&self) -> i32; } // B.4 strings and integers
 pub struct BusError { pub code: ErrorCode, pub message: Option<String>, pub data: Option<Value> } // data carries retryAfterMs etc.
+pub const WS_MESSAGE_BYTES: usize = 8 * 1024 * 1024;   // §13.7 WebSocket message, fixed in the slice (slice simplifications)
 impl BusError { pub fn new(code: ErrorCode, msg: impl Into<String>) -> Self; pub fn masked() -> Self; /* not-granted, fixed message, no data */ }
 impl From<BusError> for (i32, String, Value);                  // JSON-RPC error triple; data gets "code": <string>
 pub struct ChainKey(pub [u8; 8]);                              // keyed hash of (grantee, listener ID), §12.2

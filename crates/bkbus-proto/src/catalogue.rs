@@ -381,11 +381,19 @@ pub struct StatusRow {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum InactiveReason {
+pub enum SubscriptionInactiveReason {
     Version,
     GrantSuspended,
     NotGranted,
     PublisherInactive,
+}
+
+/// Appendix E gives requests their own closed set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestInactiveReason {
+    Version,
+    GrantSuspended,
     TargetInactive,
 }
 
@@ -394,9 +402,8 @@ pub enum InactiveReason {
 pub struct SubscriptionActivity {
     pub topic: String,
     pub active: bool,
-    /// `version`, `grant-suspended`, `not-granted` or `publisher-inactive`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<InactiveReason>,
+    pub reason: Option<SubscriptionInactiveReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,9 +411,8 @@ pub struct SubscriptionActivity {
 pub struct RequestActivity {
     pub request: Request,
     pub active: bool,
-    /// `version`, `grant-suspended` or `target-inactive`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<InactiveReason>,
+    pub reason: Option<RequestInactiveReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

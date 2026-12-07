@@ -553,3 +553,28 @@ fn typed_optional_params_refuse_null() {
     assert!(decode::<ServeParams>(&json!({"wakeEntries": null})).is_err());
     assert!(decode::<KvListParams>(&json!({"limit": null})).is_err());
 }
+
+#[test]
+fn status_reasons_are_per_field() {
+    // Appendix E: a subscription's reason and a request's reason are different closed sets.
+    for r in ["version", "grant-suspended", "not-granted", "publisher-inactive"] {
+        let v = json!({"topic": "a.b/c", "active": false, "reason": r});
+        let s: SubscriptionActivity = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&s).unwrap(), v);
+    }
+    assert!(serde_json::from_value::<SubscriptionActivity>(json!({"topic": "a.b/c", "active": false, "reason": "target-inactive"})).is_err());
+    let request = json!({"capability": "wake", "target": "dev.taskflow/agent.run", "reason": "r"});
+    for r in ["version", "grant-suspended", "target-inactive"] {
+        let v = json!({"request": request, "active": false, "reason": r});
+        let q: RequestActivity = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&q).unwrap(), v);
+    }
+    for r in ["not-granted", "publisher-inactive"] {
+        assert!(serde_json::from_value::<RequestActivity>(json!({"request": request, "active": false, "reason": r})).is_err(), "{r}");
+    }
+}
+
+#[test]
+fn ws_message_bytes_is_8_mib() {
+    assert_eq!(WS_MESSAGE_BYTES, 8_388_608);
+}

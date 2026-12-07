@@ -14,6 +14,11 @@ use crate::manifest::{Grant, Launch, ListenerStatus, Pending, Strategy};
 use crate::present;
 use crate::trace::TraceWarning;
 
+/// The largest WebSocket message, either direction, on the API and owner
+/// sockets (§13.7 "WebSocket message"). Fixed in the slice; the Owner UI
+/// plan makes it a setting.
+pub const WS_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+
 // ---- B.1
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

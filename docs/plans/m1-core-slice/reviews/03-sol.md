@@ -248,3 +248,20 @@ Target: `2977008..ef6b7b4`. Sol confirmed the round-15 and round-16 fixes and wi
 10. **Medium · unit 03, accepted. The wake cap was missing from `guide` and untested live.** `guide` reports `wakePayloadBytes` (and `ownerMessageBytes`); 07c's judge test sets the two caps apart; 09 adds `wake_payload_cap_is_configured`.
 
 Fixes: commit "03: Sol round 17 fixes".
+
+## Round 18 dispositions
+
+Target: `ef6b7b4..d608e14`. Sol confirmed the closed `TopicMode`, `--json`, the group cap, the oversize-submission refusal and the wake cap. Its report is `reviews/03-sol-round18.md`. Claude checked each finding. All ten are accepted.
+
+1. **High · unit 03, accepted, by reverting.** Making the owner-socket message size configurable kept producing transport mismatches (and a lowered cap could not carry `guide` itself). The message size is now fixed at 8 MiB in the slice: `bkbus_proto::WS_MESSAGE_BYTES`, recorded in 00's slice simplifications. 07a's export bound, 10b's server and client and `guide` use the constant; `Limits::ws_message_bytes`, the CLI reconnect and the duplicate `ownerMessageBytes` are gone. Test `ws_message_bytes_is_8_mib`.
+2. **High · unit 03, accepted. JSON escaping was unaccounted for in the id bound.** 10b limits an `id` by its serialized token (as the response serializer writes it, quotes and escapes included) to 64 bytes, and 07a's bound uses the same serializer with a 64-byte token. Test `escaped_id_bound`.
+3. **High · unit 03, accepted. `judge` contract.** 10a's interface list has the `&Limits` argument; the recorder holds an owned `Limits` clone and the snapshot `Arc`.
+4. **High · unit 03, accepted. Notification checks had two stages.** 07c's step 0 has no notification size check; §10.4's action and `data` limits are 07b's step 9 only (`InvalidPayload`), live and in `judge`. 10a's `judging_codes` now expects a 70 000-character body to be `would-accept` and cut, and 5 KiB of `data` to be `invalid-payload`.
+5. **High · later unit, pre-existing, accepted. The dry run skipped the wake key length.** 09's step 0 and `judge` share `check_wake_input` (payload size and the 128-character key). Tests `wake_key_128_ok_129_refused` (09) and `judge_wake_key_length` (07c).
+6. **High · later unit, pre-existing, accepted. A member with no grant rows was bound to no shown content.** Every group member gets a `version` row carrying its content hash, compared like any row; a member activates only when it is approved. Tests `zero_request_member_needs_version_row`, `standalone_zero_request_proposal`.
+7. **High · later unit, pre-existing, accepted. Empty groups and duplicate IDs.** Turn A requires at least one member; preparation refuses two members with one automation ID (`InvalidManifest`). Tests `empty_group_refused`, `group_duplicate_id_refused`.
+8. **Medium · unit 03, accepted. The cursor test could not obtain its cursor.** It now issues a genuine cursor under prefix `"a\u0000"` and presents it under `"a"`; unit test `cursor_mac_input_is_injective` checks the HMAC input directly.
+9. **Medium · unit 03, accepted (code). Status reasons shared one enum.** `SubscriptionInactiveReason` and `RequestInactiveReason` follow Appendix E's two sets. Test `status_reasons_are_per_field`.
+10. **Medium · later unit, pre-existing, accepted. Two 10a tests contradicted 04 and 07a.** The window test proposes distinct content (`single_variant`); the supersession test proposes changed content and asserts the sibling stays pending and approvable.
+
+Fixes: commit "03: Sol round 18 fixes".
