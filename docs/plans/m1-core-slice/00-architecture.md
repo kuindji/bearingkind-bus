@@ -146,7 +146,7 @@ pub struct TraceInfo { pub trace_id: String, pub hops: u32 }
 pub enum TopicMode { Dispatch, Collect, Pipe }   // "dispatch" | "collect" | "pipe" (§6.2, A); bkbus-proto::manifest re-exports it
 pub struct EventSource { pub participant: String, pub verified: bool }          // B.3 wake source (no node)
 pub struct EnvelopeSource { pub node: String, pub participant: String, pub verified: bool }   // an event's source (§7.1, A, D.1 event-source)
-pub type ContractVersion = u64;   // a topic schema version or wake-entry contract version: any positive JSON-profile integer (≤ 2^53 − 1); every crate, store row and wire type uses it (Sol 03 round 35 #4)
+pub type ContractVersion = u32;   // a topic schema version or wake-entry contract version, 1..=u32::MAX: Appendix D.1's WIT types `schema-version` u32, so manifests refuse larger (spec-gaps #72); every crate, store row, router hook and wire type uses this name
 pub struct DeliveredEnvelope { pub id: String, pub topic: String, pub schema_version: ContractVersion, pub mode: TopicMode, pub source: EnvelopeSource,
     pub time: String, pub expires_at: String, pub trace: TraceInfo, pub payload: String /* JSON text, projected */ }
 pub struct NotificationAction { pub notification_id: String, pub action_id: String, pub data: Option<String /* JSON text */>, pub trace: TraceInfo }

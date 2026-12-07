@@ -190,6 +190,7 @@ fn subscription_shapes() {
     for (key, bad) in [
         ("schemaVersions", json!([])),
         ("schemaVersions", json!([0])),
+        ("schemaVersions", json!([4_294_967_296u64])), // above u32::MAX (spec-gaps #72)
         ("fields", json!(["subject", "subject"])),
         ("view", json!("Headers")),
         ("topic", json!("mail.starred")),

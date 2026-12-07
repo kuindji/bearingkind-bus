@@ -508,3 +508,16 @@ Target: `ae97029..2c2e4d6`. Sol confirmed the optional-grant compatibility rule,
 6. **Medium · unit 03, accepted. Hash checks in 11 were comments.** §17.1's setup asserts each proposal with an `expected.json` (matched by ID); the probe test asserts its hash in code.
 
 Fixes: commit "03: Sol round 35 fixes".
+
+## Round 36 dispositions
+
+Target: `2c2e4d6..445cfc2`. Sol confirmed the Rust widening was complete and the 64-plus-`version` listing; frozen hashes and 0008 unchanged. Its report is `reviews/03-sol-round36.md`. Claude checked each finding. All seven are accepted; #4 and #5 are resolved by reversing round 35's widening.
+
+1. **High · unit 03, accepted. Tick's removal expiry wrote a 65th open request.** One function, `reopen_request`, resolves every reopened request and stores `Deferred` at the cap; revocation, expiry, decline expiry, removal-grant deletion, `reevaluate_waiting` and promotion all call it. Test `removal_expiry_at_cap_defers`.
+2. **High · unit 03, accepted. An automation's installed version and its draft had separate budgets.** Proposal admission counts the draft's consent rows plus the grantee's open and deferred requests of its installed version; later reopens past that budget defer.
+3. **High · unit 03, accepted. Activation skipped the restoration deadline rules.** `install_topics`/`install_entries` own the rule (delete overdue removal grants, clear the deadline on timely ones), so registration and activation share it. Tests for automation restoration before and after the deadline.
+4–5. **High · unit 03, accepted, resolved by a cap. Interfaces and the hosted WIT were still `u32`.** Claude checked the spec: Appendix D.1's normative WIT types `schema-version` as `u32` in the envelope and `act.publish`. Widening the WIT would amend the spec for versions no real topic reaches; the spec-consistent reading is that versions are at most `u32::MAX`. `ContractVersion` is now `u32`; manifests and drafts refuse a larger version (`invalid-manifest`); gap #72 records the bound; 03's plan states it; 04, 07a and 07b's remaining interfaces use the `ContractVersion` name. Tests `versions_capped_at_u32` (`u32::MAX` accepted, `u32::MAX + 1` refused as a schema version, an entry version and in `entryVersions`) and a subscription `schemaVersions` case. This supersedes round 35 #4's `u64`.
+6. **Medium · later unit, pre-existing, accepted. Decisions did not update the request row.** The decision transaction sets `Approved` or `Declined` with `set_request_state` and promotes deferred requests; Task 1's Tick runs Task 6's list.
+7. **Medium · unit 03, accepted. Hash assertions had gaps.** §17.1 asserts the exact ID set and each expected hash by ID (only the Rust build exempt); the probe test has its own setup and executable approval and publish steps.
+
+Fixes: commit "03: Sol round 36 fixes".

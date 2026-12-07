@@ -381,14 +381,14 @@ fn bundle_referenced(&self, hash: &Hash) -> Result<bool, StoreError>;
 fn topic(&self, name: &str) -> Result<Option<TopicRow>, StoreError>;
 fn topics(&self) -> Result<Vec<TopicRow>, StoreError>;
 fn topics_of(&self, publisher: &str) -> Result<Vec<TopicRow>, StoreError>;
-fn topic_version(&self, name: &str, v: u32) -> Result<Option<TopicVersionRow>, StoreError>;
+fn topic_version(&self, name: &str, v: ContractVersion) -> Result<Option<TopicVersionRow>, StoreError>;
 fn topic_versions(&self, name: &str) -> Result<Vec<TopicVersionRow>, StoreError>;          // ascending
-fn topic_highest_version(&self, name: &str) -> Result<Option<u32>, StoreError>;
+fn topic_highest_version(&self, name: &str) -> Result<Option<ContractVersion>, StoreError>;
 fn entry(&self, target: &str) -> Result<Option<EntryRow>, StoreError>;
 fn entries_of(&self, owner: &str) -> Result<Vec<EntryRow>, StoreError>;
 fn entry_contract(&self, target: &str, version: ContractVersion) -> Result<Option<EntryContractRow>, StoreError>;   // the latest of that version
 fn entry_contracts(&self, target: &str) -> Result<Vec<EntryContractRow>, StoreError>;                 // history: by version, then seq
-fn entry_highest_version(&self, target: &str) -> Result<Option<u32>, StoreError>;
+fn entry_highest_version(&self, target: &str) -> Result<Option<ContractVersion>, StoreError>;
 fn listeners(&self) -> Result<Vec<ListenerRow>, StoreError>;
 fn listeners_of(&self, grantee: &str) -> Result<Vec<ListenerRow>, StoreError>;
 fn has_loaded(&self, grantee: &str, listener_id: &str, version: &Hash) -> Result<bool, StoreError>;   // loaded_version == version: a failure now is a later load (§9.2)

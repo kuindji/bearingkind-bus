@@ -7,10 +7,11 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A topic schema version or wake-entry contract version: any positive
-/// integer of the spec's JSON profile (at most 2^53 - 1, which `bkbus_json`
-/// enforces), so 64 bits (Sol 03 round 35 #4).
-pub type ContractVersion = u64;
+/// A topic schema version or wake-entry contract version. Appendix D.1's
+/// WIT types `schema-version` as `u32`, so a version above `u32::MAX` could
+/// never reach hosted code; manifests refuse one (spec-gaps #72, Sol 03
+/// rounds 35 #4 and 36 #5).
+pub type ContractVersion = u32;
 
 /// A component's compiled code (§9.2); `compile_component` refuses more.
 pub const MAX_CODE_BYTES: u64 = 16 << 20;
