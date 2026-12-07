@@ -259,3 +259,13 @@ fn automation_size_limit_is_the_callers() {
     assert_eq!(e.code, ErrorCode::TooLarge, "{e}");
     validate_automation(with_index(&m), &ManifestLimits { max_manifest_bytes: 512 * 1024, ..Default::default() }).unwrap();
 }
+
+#[test]
+fn automation_topic_count_limit_is_the_callers() {
+    let mut m = starred();
+    m["topics"] = (0..65).map(|i| own_topic(&format!("t{i}"), "dispatch")).collect();
+    let msg = manifest_err(with_index(&m));
+    assert!(msg.starts_with("/topics"), "{msg}");
+    let raised = ManifestLimits { max_topics: 128, ..Default::default() };
+    assert_eq!(validate_automation(with_index(&m), &raised).unwrap().topics.len(), 65);
+}

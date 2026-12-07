@@ -180,3 +180,15 @@ Target: `89e94e1..33dfe44`. Sol confirmed `.keep()?` in 09, the 03 size and comm
 Also corrected: 03's summary called the listener count fixed; §13.7 lists it too (M1 accepts only `listeners: []`).
 
 Fixes: commit "03: Sol round 12 fixes".
+
+## Round 13 dispositions
+
+Target: `33dfe44..00640a6`. Sol confirmed the 10a dry-run sequence (charge, configured bundle, `validate_automation` before projection), the 00 signatures, `Limits::manifest()` and its call sites; no discrepancy in the frozen hashes or 0008. Its report is `reviews/03-sol-round13.md`. Claude checked each finding. All five are accepted.
+
+1. **High, accepted. `OwnerOps::limits` would have stayed `todo!()`.** 10a Task 1 now implements it (`self.node.limits()`) with test `limits_are_the_nodes` on a non-default bundle limit.
+2. **High, accepted. The null check skipped any member named `schema`, `resultSchema` or `examples`.** A component keyed `schema` with `macosSigningIdentifier: null` passed. The walker now tracks its path and exempts only the data positions (`/topics/*/schema`, `/topics/*/resultSchema`, `/topics/*/examples`, `/wakeEntries/*/schema`, `/wakeEntries/*/examples`). Test: `null_is_refused_under_a_member_named_like_data` (and `null` inside a schema `enum` still allowed).
+3. **Medium, accepted. The guide's limits were incomplete, and the dry run used fixed values.** The guide adds `kvListPage`, `publishPerSecond` and `notifications`, every value read from `Node::limits()` (test `guide_reports_configured_limits` on non-default settings); the dry-run deadline uses `limits.dispatch_default_ms` and `limits.dispatch_max_ms`.
+4. **Medium, accepted. Count limits were tested for participant topics only.** New tests `wake_entry_count_limit_is_the_callers` (33 entries) and `automation_topic_count_limit_is_the_callers` (65 topics), each refused by default and accepted when raised; 03 Task 6 names the `automation.json` size and topic checks.
+5. **Medium, accepted. Two codes for one bundle limit.** B.4 gives `invalid-bundle` for a bundle that is too large. 07a's base64 precheck now refuses with `InvalidBundle`, as `Bundle::from_zip` does; `TooLarge` stays the manifest's.
+
+Fixes: commit "03: Sol round 13 fixes".

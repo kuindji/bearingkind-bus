@@ -123,10 +123,26 @@ pub(crate) fn at_path(at: &str) -> impl Fn(BusError) -> BusError + '_ {
     move |e| BusError { message: Some(format!("{at}: {}", e.message.unwrap_or_default())), ..e }
 }
 
+/// The positions that hold data, where `null` is a value: schemas and
+/// examples. Matched by position, never by member name alone, so a component
+/// keyed `schema` is still checked. `*` is any array element.
+const DATA_POSITIONS: &[&[&str]] = &[
+    &["topics", "*", "schema"],
+    &["topics", "*", "resultSchema"],
+    &["topics", "*", "examples"],
+    &["wakeEntries", "*", "schema"],
+    &["wakeEntries", "*", "examples"],
+];
+
 /// Appendix C has no `null` member: an optional member is absent, never
-/// `null` (serde would read `null` as absent). Schemas and examples are data,
-/// where `null` is a value, so they are not searched.
-fn reject_null_members(v: &Value, at: &str) -> Result<(), BusError> {
+/// `null` (serde would read `null` as absent). Data positions are not searched.
+fn reject_null_members(v: &Value, at: &str, path: &mut Vec<String>) -> Result<(), BusError> {
+    let is_data = |path: &[String]| {
+        DATA_POSITIONS.iter().any(|p| {
+            p.len() == path.len()
+                && p.iter().zip(path).all(|(want, got)| *want == "*" && got.parse::<usize>().is_ok() || *want == got)
+        })
+    };
     match v {
         Value::Object(m) => {
             for (k, x) in m {
@@ -134,14 +150,18 @@ fn reject_null_members(v: &Value, at: &str) -> Result<(), BusError> {
                 if x.is_null() {
                     return Err(bad(&xat, "null is not a value here; leave the member out"));
                 }
-                if !matches!(k.as_str(), "schema" | "resultSchema" | "examples") {
-                    reject_null_members(x, &xat)?;
+                path.push(k.clone());
+                if !is_data(path) {
+                    reject_null_members(x, &xat, path)?;
                 }
+                path.pop();
             }
         }
         Value::Array(a) => {
             for (i, x) in a.iter().enumerate() {
-                reject_null_members(x, &format!("{at}/{i}"))?;
+                path.push(i.to_string());
+                reject_null_members(x, &format!("{at}/{i}"), path)?;
+                path.pop();
             }
         }
         _ => {}
@@ -152,7 +172,7 @@ fn reject_null_members(v: &Value, at: &str) -> Result<(), BusError> {
 /// Deserializes a manifest-shaped value through `bkbus_proto::decode` (object
 /// positions, then serde), with the JSON path of the failing member in the message.
 pub(crate) fn deserialize<T: Inbound>(v: &Value) -> Result<T, BusError> {
-    reject_null_members(v, "")?;
+    reject_null_members(v, "", &mut Vec::new())?;
     bkbus_proto::decode(v).map_err(|e| bad(&e.path, e.message))
 }
 

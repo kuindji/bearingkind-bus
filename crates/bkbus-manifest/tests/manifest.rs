@@ -660,3 +660,33 @@ fn topic_count_limit_is_the_callers() {
     let raised = ManifestLimits { max_topics: 128, ..Default::default() };
     assert_eq!(validate_manifest(&m, Bundle::default(), &raised).unwrap().topics.len(), 65);
 }
+
+#[test]
+fn null_is_refused_under_a_member_named_like_data() {
+    // A component keyed `schema` is a component, not schema data.
+    let (mut m, b) = c1();
+    m["components"] = json!({"schema": {"name": "CLI", "macosSigningIdentifier": null}});
+    let msg = manifest_err(&m, &b);
+    assert!(msg.starts_with("/components/schema/macosSigningIdentifier"), "{msg}");
+    // Schema data keeps its nulls (a const or enum may be null).
+    let v = ok_one("dispatch", json!({"schema": {"type": "object", "additionalProperties": false,
+        "properties": {"q": {"enum": ["a", null], "description": "Q."}}}, "views": {}}));
+    assert_eq!(v.topics.len(), 1);
+}
+
+#[test]
+fn wake_entry_count_limit_is_the_callers() {
+    let (mut m, b) = c1();
+    let entry = m["wakeEntries"][0].clone();
+    m["wakeEntries"] = (0..33)
+        .map(|i| {
+            let mut e = entry.clone();
+            e["name"] = json!(format!("e{i}"));
+            e
+        })
+        .collect();
+    let msg = manifest_err(&m, &b);
+    assert!(msg.starts_with("/wakeEntries"), "{msg}");
+    let raised = ManifestLimits { max_wake_entries: 64, ..Default::default() };
+    assert_eq!(validate_manifest(&m, b, &raised).unwrap().entries.len(), 33);
+}
