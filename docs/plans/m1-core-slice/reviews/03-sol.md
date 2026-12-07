@@ -568,3 +568,16 @@ Target: `9e88b66..a709860`. Sol confirmed registration's count of `Review` and `
 4. **Medium · later unit, pre-existing, accepted. A close after a contract change kept a stale key.** After the ack-deadline check the close path compares the bound contract; a change finals `ContractChanged` and releases the key. Test `close_after_contract_change_finals_contract_changed`.
 
 Fixes: commit "03: Sol round 40 fixes".
+
+## Round 41 dispositions
+
+Target: `a709860..a085108`. Sol confirmed the decline check in `reopen_request`, the expiry cutoff rule and the close path's contract check; frozen hashes and 0008 unchanged. Its report is `reviews/03-sol-round41.md`. Claude checked each finding. All six are accepted.
+
+1. **High · unit 03, accepted. A full backlog blocked an immediate re-offer.** The close path re-offers at once through Task 4's send checks when another connection serves the bound version; the backlog cap applies only to a wake that must wait. Test `immediate_reoffer_ignores_full_backlog`.
+2. **High · unit 03, accepted (code). An unknown large offered version hid a supported one.** `HelloParams.versions` is `Vec<i64>` (any JSON-profile integer), so negotiation sees every offer. Tests: `hello_offers_cover_json_integers` (bkbus-proto) and 08a's `hello_offer_with_unknown_large_version` (`[1, 2^32]` → 1; `[2^32]` → `unsupported-version`).
+3. **Medium · unit 03, accepted. The allocation had no clock.** `wake_allocation` and `shown_for` take `now_ms`, the turn's wall time, for listing, comparison and grant writes. Test `shown_share_stale_at_expiry`.
+4. **Medium · unit 03, accepted. Revocation and expiry summaries still said `Pending`.** Both bullets and gap #44 point to `reopen_request`.
+5. **Medium · later unit, pre-existing, accepted. An idle secondary kept a held wake alive.** "Primary gone" checks primary presence and serving of the bound entry version. Test `primary_gone_with_idle_secondary_fails_held`.
+6. **Medium · later unit, pre-existing, accepted. A revoked wake could be queued on close.** The close path rechecks authorization before admitting a re-offer; a denial finals `Revoked` with the key kept. Test `close_after_revocation_finals_revoked`.
+
+Fixes: commit "03: Sol round 41 fixes".

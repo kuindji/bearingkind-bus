@@ -24,7 +24,9 @@ pub const WS_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HelloParams {
-    pub versions: Vec<u32>,
+    /// Offered protocol versions: any JSON-profile integers, so an unknown
+    /// large one cannot hide a supported one (B.1; Sol 03 round 41 #2).
+    pub versions: Vec<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

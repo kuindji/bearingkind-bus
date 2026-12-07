@@ -397,6 +397,9 @@ In `Unpaired`, a method outside the unpaired whitelist (§5.1) gets `not-paired`
     assert_eq!(client_unpaired().await.call("hello", json!({"versions":[1]})).await.unwrap(), json!({"version":1,"paired":false})); }
 #[tokio::test] async fn unsupported_version() {
     assert_eq!(client_unpaired().await.call("hello", json!({"versions":[2]})).await.unwrap_err()["code"], -32001); }
+#[tokio::test] async fn hello_offer_with_unknown_large_version() {   // B.1 highest common version; offers decode as any JSON-profile integer (03)
+    assert_eq!(client_unpaired().await.call("hello", json!({"versions":[1, 4294967296u64]})).await.unwrap(), json!({"version":1,"paired":false}));
+    assert_eq!(client_unpaired().await.call("hello", json!({"versions":[4294967296u64]})).await.unwrap_err()["code"], -32001); }
 #[tokio::test] async fn origin_header_rejected() { assert_eq!(ws_handshake_status(&sock, Some("https://evil.example")).await, 403); } // §13.1
 #[tokio::test] async fn wrong_ws_path_rejected() { assert_eq!(ws_handshake_status_path(&sock, "/x").await, 404); }
 #[tokio::test] async fn binary_frame_closes() {

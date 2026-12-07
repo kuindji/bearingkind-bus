@@ -533,6 +533,16 @@ fn pointer_keys_are_escaped() {
 }
 
 #[test]
+fn hello_offers_cover_json_integers() {
+    // Negotiation sees every offered version (B.1), so an unknown large one
+    // does not fail the decode (Sol 03 round 41 #2).
+    let h: HelloParams = decode(&json!({"versions": [1, 4294967296u64]})).unwrap();
+    assert_eq!(h.versions, vec![1, 4294967296]);
+    let h: HelloParams = decode(&json!({"versions": [9007199254740991u64, -3]})).unwrap();
+    assert_eq!(h.versions, vec![9007199254740991, -3]);
+}
+
+#[test]
 fn requested_versions_cover_json_integers() {
     // A request's version is compared at authorization, not refused at decode
     // (§8.2 schema-version-conflict; Sol 03 round 37 #3).
