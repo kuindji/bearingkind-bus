@@ -603,3 +603,12 @@ fn null_member_pointer_is_escaped() {
     let msg = manifest_err(&m, &Bundle::default());
     assert!(msg.starts_with("/topics/0/views/a~1b~0c"), "identifier check: {msg}");
 }
+
+#[test]
+fn launch_rules_callable_alone() {
+    // 08b checks a pairing's launch target with the same function.
+    let ok: bkbus_proto::Launch = serde_json::from_value(json!({"macos": {"bundleId": "com.example.app"}})).unwrap();
+    validate_launch("com.example.app", &ok).unwrap();
+    let other: bkbus_proto::Launch = serde_json::from_value(json!({"macos": {"bundleId": "com.example.other"}})).unwrap();
+    assert_eq!(validate_launch("com.example.app", &other).unwrap_err().code, bkbus_proto::ErrorCode::InvalidManifest);
+}

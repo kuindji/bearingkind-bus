@@ -120,3 +120,16 @@ Target: `a893a62..eef2c56`. Sol confirmed the null refusal in typed optional par
 4. **Medium, accepted. The export warning overstated what remains.** It now says that removing the previous export failed and that files may remain at the backup path.
 
 Fixes: commit "03: Sol round 7 fixes".
+
+## Round 8 dispositions
+
+Target: `eef2c56..7eed6a9`. Sol confirmed `source.node` through projection and dry runs, NFC after lowercasing, the export warning, and the 09 delivery path keeping its own names through the token's expiry; no fixture or 0008 mismatch. Its report is `reviews/03-sol-round8.md`. Claude checked each finding. All four are accepted.
+
+1. **High, accepted. 07c's stub wake token left its new chain key without a name row.** `stub_wake_token` now keeps the chain's names until the token's expiry in the same transaction as `issue_token`, as 09 does, so `caused_by == W1` and `hops == 2` hold.
+2. **High, accepted. Pairing could store a launch target registration would refuse.** `validate_launch` is public (`bkbus_manifest::validate_launch`, listed in 00), and 08b's `pair` runs it on a primary's `launch` after charging the window (`invalid-manifest`, `Refusal::Keep`). Tests: `launch_rules_callable_alone` here, `pair_launch_target_validated` in 08b.
+3. **Medium, accepted. 07b's name test needed the token codec, which arrives in 07c.** It now seeds a `TraceParent::Token` and the name rows; the real token round trip is 09's test.
+4. **Medium, accepted. The 09 test text was not updated in round 7** (the replacement missed, which the round-7 disposition did not notice). It now holds the wake, jumps the wall clock past the old horizon, runs the purge, asserts the rows are gone, then delivers and checks the trace, hops and names.
+
+Also fixed: a stray backtick in 08b's state-machine line from round 5.
+
+Fixes: commit "03: Sol round 8 fixes".

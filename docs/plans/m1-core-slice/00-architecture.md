@@ -239,6 +239,7 @@ pub struct ValidatedManifest { pub manifest: Manifest, pub bundle: Bundle, pub c
 pub struct ValidatedAutomation { pub manifest: AutomationManifest, pub bundle: Bundle /* includes automation.json */,
     pub content_hash: Hash, pub topics: Vec<ValidatedTopic> }
 pub fn validate_manifest(manifest_json: &Value, bundle: Bundle) -> Result<ValidatedManifest, BusError>;
+pub fn validate_launch(participant_id: &str, launch: &Launch) -> Result<(), BusError>;   // §10.1 target rules; registration and 08b's pair
 pub fn validate_automation(bundle: Bundle) -> Result<ValidatedAutomation, BusError>;
 pub fn sanitize_display(s: &str, max_chars: usize) -> String;  // §5.3: strip control and bidi formatting chars, cut
 pub fn check_identifier(kind: IdKind, s: &str) -> Result<(), BusError>;  // §5.3 grammar; callers check before forming any path or filename

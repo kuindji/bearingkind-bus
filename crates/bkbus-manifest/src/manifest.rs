@@ -397,7 +397,9 @@ fn launch_command(at: &str, command: &[String]) -> Result<(), BusError> {
 }
 
 /// §10.1. Accepted inertly in the slice: validated and returned, used for nothing.
-fn validate_launch(id: &str, launch: &Launch) -> Result<(), BusError> {
+/// The §10.1 launch-target rules, for a manifest's `launch` and for the
+/// target a primary component declares when pairing (08b).
+pub fn validate_launch(id: &str, launch: &Launch) -> Result<(), BusError> {
     match &launch.macos {
         Some(MacLaunch::BundleId { bundle_id }) if bundle_id != id => {
             return Err(bad("/launch/macos/bundleId", "an application bundle target names a bundle ID equal to the participant ID (§10.1)"));
