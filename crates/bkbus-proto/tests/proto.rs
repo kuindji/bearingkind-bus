@@ -266,7 +266,7 @@ fn reexports_are_types_crate() {
         id: "e".into(),
         topic: "a.b/c".into(),
         schema_version: 1,
-        mode: "dispatch".into(),
+        mode: TopicMode::Dispatch,
         source: bkbus_proto::EnvelopeSource { node: "n_x".into(), participant: "a.b".into(), verified: false },
         time: "t".into(),
         expires_at: "t".into(),
@@ -460,6 +460,36 @@ fn envelope_has_full_trace_and_signature() {
         b["signature"] = bad.clone();
         assert!(decode::<Envelope>(&b).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn envelope_mode_is_closed() {
+    // Appendix A: mode is "dispatch" | "collect" | "pipe", on the bus's
+    // envelope and on the listener's projection alike.
+    let v = json!({
+        "id": "e", "topic": "a.b/c", "schemaVersion": 1, "mode": "dispatch",
+        "source": {"node": "n_x", "participant": "a.b", "verified": false},
+        "time": "t", "expiresAt": "t",
+        "trace": {"traceId": "T", "generation": "g", "causedBy": null, "hops": 0, "chain": []},
+        "payload": {}, "signature": null
+    });
+    for (m, mode) in [("dispatch", TopicMode::Dispatch), ("collect", TopicMode::Collect), ("pipe", TopicMode::Pipe)] {
+        let mut ok = v.clone();
+        ok["mode"] = json!(m);
+        assert_eq!(decode::<Envelope>(&ok).unwrap().mode, mode);
+    }
+    for bad in ["event", "Dispatch", "action", ""] {
+        let mut b = v.clone();
+        b["mode"] = json!(bad);
+        assert!(decode::<Envelope>(&b).is_err(), "{bad}");
+    }
+    let d = bkbus_proto::DeliveredEnvelope {
+        id: "e".into(), topic: "a.b/c".into(), schema_version: 1, mode: TopicMode::Collect,
+        source: bkbus_proto::EnvelopeSource { node: "n_x".into(), participant: "a.b".into(), verified: false },
+        time: "t".into(), expires_at: "t".into(),
+        trace: bkbus_proto::TraceInfo { trace_id: "T".into(), hops: 0 }, payload: "{}".into(),
+    };
+    assert_eq!(serde_json::to_value(&d).unwrap()["mode"], json!("collect"));
 }
 
 #[test]

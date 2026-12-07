@@ -231,3 +231,20 @@ Target: `c2da026..2977008`. From this round the prompt states the unit's scope (
 9. **Medium · later unit, pre-existing, accepted. Linear memory is fixed while §13.7 lists it as configurable.** Recorded in 00's slice simplifications (06 passes 16 MiB; the Owner UI plan adds the setting).
 
 Fixes: commit "03: Sol round 16 fixes".
+
+## Round 17 dispositions
+
+Target: `2977008..ef6b7b4`. Sol confirmed the round-15 and round-16 fixes and withdrew round-16 finding 5 (Appendix E lists `trap` in status). Its report is `reviews/03-sol-round17.md`. Claude checked each finding: nine accepted (one deferred), none declined.
+
+1. **High · unit 03, accepted. Admission, server and CLI used different message limits.** One value, `limits.ws_message_bytes`, now governs all three: 07a's export bound counts the complete JSON-RPC frame with a 64-byte id (10b refuses longer string ids); the server applies it to every frame; the CLI reads `ownerMessageBytes` from `guide` and reconnects with it for drafts and export. Test `export_at_raised_message_limit` (9 MiB node, propose through export).
+2. **High · unit 03, accepted. 10a and 00 still called the old `judge`.** Both pass `&Limits`; the recorder is built with `Node::limits()`.
+3. **High · unit 03, accepted. NUL separators made the cursor tag ambiguous.** The HMAC input is length-prefixed (4-byte big-endian lengths). The never-issued test adds a NUL-prefix cursor presented under another prefix.
+4. **High · unit 03, accepted (code). `Envelope.mode` and `DeliveredEnvelope.mode` were open strings.** `TopicMode` moved to `bkbus-types` (re-exported by `bkbus_proto::manifest`); both envelopes use it. Test `envelope_mode_is_closed` (the three spellings decode, `"event"`, `"Dispatch"`, `"action"` and `""` are refused, the projection serializes `"collect"`); the `bkbus-types` fixture no longer uses `"event"`.
+5. **High · unit 03, accepted. The group setting could exceed §13.6's 10.** The effective cap is `min(proposal_group_max, 10)`; the test sets 11 and is still refused at 11.
+6. **High · later unit, pre-existing, deferred to 10a/10b.** A full catalogue can exceed one owner message (Sol measured 9.2 MiB of examples within every per-item limit). Bounded delivery of the unfiltered catalogue (paging, or an examples-free full form with per-topic reads) is a design choice for 10a; recorded in the handoff's open items for 10a. 10b's raised-limit plumbing from finding 1 does not solve it at the default.
+7. **High · later unit, pre-existing, accepted. `bkbus catalogue --json`.** Accepted as an alias (output is JSON either way); `agent_flow.rs` runs it first, as §17.4 does.
+8. **High · later unit, pre-existing, accepted. A whole-notification 64 KiB cap §10.4 does not have.** 07c's step 0 applies §10.4's own limits through `check_notification` (`data` ≤ 4 KiB, actions, labels); title and body are cut, never refused. Test `long_body_is_cut_not_refused`, live and dry run.
+9. **Medium · unit 03, accepted. A submission larger than the whole byte budget had no retry time.** It is refused with `TooLarge` before the window; the retry case is tested separately (1.5× budget).
+10. **Medium · unit 03, accepted. The wake cap was missing from `guide` and untested live.** `guide` reports `wakePayloadBytes` (and `ownerMessageBytes`); 07c's judge test sets the two caps apart; 09 adds `wake_payload_cap_is_configured`.
+
+Fixes: commit "03: Sol round 17 fixes".

@@ -210,6 +210,9 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
     assert_eq!(choose_conn(&[(c(1), true, false)]), None); }
 
 // wake_accept.rs
+#[tokio::test] async fn wake_payload_cap_is_configured() { // §13.7 "Wake payload", separate from payload_bytes
+    // node with payload_bytes = 32 KiB and wake_payload_bytes = 48 KiB: a 40 KiB wake is accepted, a 50 KiB wake is too-large
+}
 #[tokio::test] async fn own_entry_needs_no_grant() { // §10.1 implicit right
     assert!(t.target.session().wake(wp(TARGET, "do.it", 1, json!({"taskId":"t"}))).await.is_ok()); }
 #[tokio::test] async fn stranger_gets_masked_not_granted_for_unknown_entry() { // §11.5 no leak

@@ -77,23 +77,7 @@ pub enum LinuxLaunch {
     Command { command: Vec<String> },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TopicMode {
-    Dispatch,
-    Collect,
-    Pipe,
-}
-
-impl TopicMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TopicMode::Dispatch => "dispatch",
-            TopicMode::Collect => "collect",
-            TopicMode::Pipe => "pipe",
-        }
-    }
-}
+pub use bkbus_types::TopicMode;
 
 /// A topic as declared in a manifest (§6.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

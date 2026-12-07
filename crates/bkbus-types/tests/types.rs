@@ -22,7 +22,7 @@ fn envelope() -> DeliveredEnvelope {
         id: "01J0000000000000000000000E".into(),
         topic: "com.example.task".into(),
         schema_version: 3,
-        mode: "event".into(),
+        mode: TopicMode::Dispatch,
         source: EnvelopeSource {
             node: "n_abcdefghijklmnopqrstuvwxyz".into(),
             participant: "com.example.app".into(),

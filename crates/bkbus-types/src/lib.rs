@@ -83,6 +83,25 @@ pub struct TraceInfo {
     pub hops: u32,
 }
 
+/// A topic's delivery mode (§6.2) and an envelope's `mode` (Appendix A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TopicMode {
+    Dispatch,
+    Collect,
+    Pipe,
+}
+
+impl TopicMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TopicMode::Dispatch => "dispatch",
+            TopicMode::Collect => "collect",
+            TopicMode::Pipe => "pipe",
+        }
+    }
+}
+
 /// Who woke an entry (B.3 `wake`): no node, the waker is local.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,7 +127,7 @@ pub struct DeliveredEnvelope {
     pub id: String,
     pub topic: String,
     pub schema_version: u32,
-    pub mode: String,
+    pub mode: TopicMode,
     pub source: EnvelopeSource,
     pub time: String,
     pub expires_at: String,
