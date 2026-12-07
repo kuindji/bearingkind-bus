@@ -685,6 +685,39 @@ fn per_step_work_is_bounded() {
         s.validate(&json!("a".repeat(60_000)), &mut m),
         Err(ValidationError::StepLimit)
     );
+    // Sol round 3 #3: `uniqueItems` behind 97 `$ref`s, on one object whose
+    // 256 names share 236-byte prefixes and end in U+E000 or U+10000 (the
+    // two orders disagree). Nothing is sorted per application.
+    let s = schema(json!({"$defs": {"u": {"uniqueItems": true}},
+        "allOf": vec![json!({"$ref": "#/$defs/u"}); 97]}));
+    let obj: serde_json::Map<String, Value> = (0..256)
+        .map(|i| {
+            let end = if i % 2 == 0 { '\u{E000}' } else { '\u{10000}' };
+            (format!("{}{:03}{end}", "x".repeat(236), i / 2), json!(0))
+        })
+        .collect();
+    let inst = json!([obj]);
+    assert_eq!(bkbus_json::serialized_len(&inst), 63_363);
+    let (r, used) = run(&s, &inst);
+    assert_eq!((r, used), (Ok(()), 96_419));
+    // Sol round 3 #4: 5 000 patterns by 8 000 names reserve nothing ahead of
+    // the meter (the buffer once took 38 MiB before the first charge).
+    let pats: serde_json::Map<String, Value> = (0..5_000u32)
+        .map(|i| (char::from_u32(0x4E00 + i).unwrap().to_string(), json!(true)))
+        .collect();
+    let s = schema(json!({"patternProperties": pats}));
+    let names: serde_json::Map<String, Value> = (0..8_000u32)
+        .map(|i| {
+            let c = |k: u32| char::from(b'a' + u8::try_from(k % 26).unwrap());
+            (format!("{}{}{}", c(i / 676), c(i / 26), c(i)), json!(0))
+        })
+        .collect();
+    let names = Value::Object(names);
+    assert_eq!(
+        s.validate(&names, &mut StepMeter::new(0)),
+        Err(ValidationError::StepLimit)
+    );
+    assert_eq!(run(&s, &names).0, Err(ValidationError::StepLimit));
     assert!(
         started.elapsed() < std::time::Duration::from_secs(5),
         "{:?}",

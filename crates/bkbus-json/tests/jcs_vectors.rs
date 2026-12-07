@@ -59,3 +59,33 @@ fn round_trip_is_stable() {
         );
     }
 }
+
+#[test]
+fn equality_key_is_equality_by_value() {
+    use bkbus_json::equality_key;
+    let key = |s: &str| equality_key(&parse(s).unwrap());
+    // Member order and number spelling do not matter.
+    assert_eq!(
+        key(r#"{"b":1,"a":[1.0,{"y":0,"x":-0}]}"#),
+        key(r#"{"a":[1,{"x":0,"y":0}],"b":1}"#)
+    );
+    // UTF-8 and UTF-16 orders differ for U+E000 and U+10000: either way the
+    // key is the same for the same members.
+    let (e, s) = ("\u{e000}", "\u{10000}");
+    assert_eq!(
+        key(&format!(r#"{{"{e}":1,"{s}":2}}"#)),
+        key(&format!(r#"{{"{s}":2,"{e}":1}}"#))
+    );
+    for (a, b) in [
+        ("1", "\"1\""),
+        ("[1,2]", "[2,1]"),
+        (r#"{"a":1}"#, r#"{"a":2}"#),
+        ("{}", "[]"),
+    ] {
+        assert_ne!(key(a), key(b), "{a} {b}");
+    }
+    // The fast path: maps iterate sorted by UTF-8 bytes (no `preserve_order`).
+    let v = parse(&format!(r#"{{"b":0,"{s}":0,"{e}":0,"a":0}}"#)).unwrap();
+    let names: Vec<&String> = v.as_object().unwrap().keys().collect();
+    assert!(names.windows(2).all(|w| w[0] < w[1]), "{names:?}");
+}

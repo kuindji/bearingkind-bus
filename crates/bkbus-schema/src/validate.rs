@@ -75,6 +75,8 @@ impl CompiledSchema {
     /// or passed `bkbus_json::check_value`. The validator does not check the
     /// JSON profile.
     pub fn validate(&self, instance: &Value, meter: &mut StepMeter) -> Result<(), ValidationError> {
+        // The depth walk is not metered: it reads the instance once per call,
+        // in work linear in its size, like the decoding before it.
         if bkbus_json::depth(instance) > MAX_INSTANCE_DEPTH {
             return Err(ValidationError::TooDeep);
         }
@@ -241,13 +243,14 @@ impl<'a> Eval<'a> {
     }
 
     /// Whether each pattern matches each member name, charging each pair its
-    /// `pattern` cost. Only for an object with members.
+    /// `pattern` cost. Only for an object with members. The buffer grows with
+    /// the pairs paid for, never ahead of the meter.
     fn pattern_matches(
         &mut self,
         patterns: &[RegexId],
         m: &Map<String, Value>,
     ) -> Result<Matches, ValidationError> {
-        let mut hits = Vec::with_capacity(patterns.len() * m.len());
+        let mut hits = Vec::new();
         for &p in patterns {
             let (re, factor) = &self.program.regexes[p as usize];
             for name in m.keys() {
@@ -337,15 +340,15 @@ impl<'a> Eval<'a> {
             }
             (Kw::UniqueItems, Value::Array(a)) => {
                 let n = a.len() as u64;
-                // The charge is the spec's, one step per pair. The work is
-                // linear in the array's bytes: equal by value is equal in
-                // canonical form for profile values (`1.0` and `1` both
-                // serialize as `1`).
+                // The charge is the spec's, one step per pair plus the bytes.
+                // The work is linear in the array's bytes: the length sorts
+                // nothing, and each item's equality key is written once with
+                // members in the map's order (equal by value is equal key).
                 let b = bkbus_json::serialized_len(inst);
                 self.meter
                     .charge((n * n.saturating_sub(1) / 2).saturating_add(steps_for(b)))?;
                 let mut seen = std::collections::HashSet::with_capacity(a.len());
-                let ok = a.iter().all(|x| seen.insert(bkbus_json::canonical(x)));
+                let ok = a.iter().all(|x| seen.insert(bkbus_json::equality_key(x)));
                 self.check(ok, path, "uniqueItems", loud)
             }
             (Kw::Contains { sub, min, max }, Value::Array(a)) => {
