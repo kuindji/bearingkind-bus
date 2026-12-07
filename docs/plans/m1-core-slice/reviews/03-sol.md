@@ -416,3 +416,16 @@ Target: `ab73460..5b94903`. Sol confirmed the mapped-starter boundary, the over-
 8. **Low · unit 03, accepted. 00 still described per-character pieces.** It points at gap #73's units and fail-closed cap.
 
 Fixes: commit "03: Sol round 28 fixes".
+
+## Round 29 dispositions
+
+Target: `5b94903..c5a0927`. Sol confirmed listener-ID propagation, implicit own triggers, both bundle-cleanup cases, gap #47, reverted renames and 00's wording; no finding in the crates, fixtures or 0008. Its report is `reviews/03-sol-round29.md`. Claude checked each finding. All six are accepted.
+
+1. **High · unit 03, accepted. The submitted reason had no stable home.** 04's `requests` row gets `submitted_reason` (written only from the manifest or draft), separate from the state `reason`; the consent row, rechecks and grant read it. Test `submitted_reason_survives_restart_and_state_change`.
+2. **High · unit 03, accepted. A participant's explicit self-wake counted toward the cap.** The ownership rule also makes an explicit `wake` on the grantee's own entry `Implicit` (entries in the incoming manifest included), before counting, at registration and proposal. Test `own_wake_request_not_counted`.
+3. **High · unit 03, accepted. Re-approval could restore a grant the policy now forbids.** A row's `approvable` comes from resolving the stored request against the current target and policy, when listing and again at approval. Tests `suspended_grant_reapproved_when_still_permitted`, `suspended_grant_forbidden_after_policy_narrows`.
+4. **Medium · unit 03, accepted. 07a's activation tests published before 07b exists.** 07a checks the snapshot, grants, notifications and hooks; 07b's `new_topic_version_drops_old_events` runs the live publishes.
+5. **Medium · later unit, pre-existing, accepted. The view-hash test ignored M1's suspension.** It confirms the suspension, re-approves with `seed_grant`, then checks delivery of v2 envelopes.
+6. **Medium · later unit, pre-existing, accepted. The catalogue test compared an enum to a string.** It compares `TriggerableBy::PublisherOnly` and finds TaskTray by ID.
+
+Fixes: commit "03: Sol round 29 fixes".

@@ -117,7 +117,9 @@ CREATE TABLE requests (
   grantee TEXT NOT NULL, req_key TEXT NOT NULL, request_json TEXT NOT NULL,
   object TEXT,                                                            -- the topic or wake target the request names; NULL for notify
   state TEXT NOT NULL,                                                    -- pending | waiting-object | forbidden | approved | declined
-  reason TEXT, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (grantee, req_key));
+  reason TEXT,                                                            -- why the request is in its state (updated with the state)
+  submitted_reason TEXT,                                                  -- the grantee's own §11.3 reason, as submitted; written only from the manifest or draft, never by a state change
+  created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (grantee, req_key));
 CREATE INDEX requests_object ON requests(object);
 CREATE TABLE request_declines (grantee TEXT NOT NULL, req_key TEXT NOT NULL, declined_at_ms INTEGER NOT NULL, PRIMARY KEY (grantee, req_key));
 
@@ -456,7 +458,8 @@ pub enum RequestState { Pending, WaitingObject, Forbidden, Approved, Declined } 
 pub struct GrantRevisionRow { pub grant_id: String, pub revision: u32, pub grant: bkbus_proto::Grant, pub approved_contract_hash: Option<Hash>,
     pub expires_at_ms: Option<i64>, pub written_at_ms: i64 }
 pub struct RequestRow { pub grantee: String, pub req_key: String, pub request: Value /* Request or subscription-shaped Pending */,
-    pub object: Option<String>, pub state: RequestState, pub reason: Option<String> }
+    pub object: Option<String>, pub state: RequestState, pub reason: Option<String> /* state reason */,
+    pub submitted_reason: Option<String> /* the grantee's §11.3 reason; the consent row and the grant take it from here */ }
 // WriteTx
 fn put_grant(&mut self, g: &GrantRow, at_ms: i64) -> Result<(), StoreError>;
     // replaces the row for (grantee, capability, object, view) and appends (grant_id, revision) to grant_revisions with the contract hash

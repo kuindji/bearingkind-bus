@@ -114,13 +114,14 @@ The amendment states, from the rows of `spec-gaps.md`:
 #[tokio::test] async fn full_catalogue_matches_appendix_e() {
     let c: Catalogue = serde_json::from_value(ops.catalogue(Default::default()).await.unwrap()).unwrap();
     assert_eq!(c.catalogue_version, 1);
-    let t = c.participants[0].topics.iter().find(|t| t.name == "com.bearingkind.tasktray/task.created").unwrap();
+    let tasktray = c.participants.iter().find(|p| p.id == "com.bearingkind.tasktray").unwrap();
+    let t = tasktray.topics.iter().find(|t| t.name == "com.bearingkind.tasktray/task.created").unwrap();
     assert_eq!(t.schema.root, "bundle:/schemas/task.json#");
     assert!(t.schema.resources.contains_key("bundle:/schemas/task.json"));
     assert_eq!(t.views["summary"], vec!["taskId","title","attributes","revision"]);
     assert!(t.views.contains_key("full"));
-    assert_eq!(t.policy.triggerable_by, "publisher-only");                   // defaults filled in (Appendix E)
-    assert_eq!(c.participants[0].wake_entries[0].target, "com.bearingkind.tasktray/task.update");
+    assert_eq!(t.policy.triggerable_by, TriggerableBy::PublisherOnly);      // defaults filled in (Appendix E)
+    assert_eq!(tasktray.wake_entries[0].target, "com.bearingkind.tasktray/task.update");
     assert!(c.automations.is_empty());                                      // agent-tasks is only proposed
     assert!(!c.grants.is_empty());                                          // the seeded observe grant
 }
