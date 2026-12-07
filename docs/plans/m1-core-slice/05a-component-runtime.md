@@ -61,10 +61,10 @@ The crate holds exactly the types and constants of 00's **bkbus-types** block (i
 | `FuelExhausted` | `compile fuel budget exhausted` |
 | `Engine(m)` | `engine error: {m}` |
 
-- [ ] **Step 1: tests** `postcard_roundtrip_every_type` (one value of every type and every enum variant, `postcard::to_stdvec` then `from_bytes`, equal); `may_act_by_mode`; `handler_mode_matches_variant` (each `Handler` variant gives its `HandlerMode`); `load_error_display` (the table above, one assertion per row); `code_limits` (`MAX_CODE_BYTES == 16 << 20`, `MAX_GRANTEE_CODE_BYTES == 32 << 20`, `FRAME_OVERHEAD == 1 << 20`); `grantee_code_too_large` (`check_grantee_code_size(MAX_GRANTEE_CODE_BYTES + 1)` → `Err(LoadError::CodeTooLarge(MAX_GRANTEE_CODE_BYTES + 1))`; `MAX_GRANTEE_CODE_BYTES` → `Ok(())`; `MAX_CODE_BYTES + 1` → `Ok(())`, since the component limit does not apply here).
-- [ ] **Step 2:** `cargo test -p bkbus-types` → FAIL (crate missing).
-- [ ] **Step 3:** implement.
-- [ ] **Step 4:** PASS, and `cargo clippy -p bkbus-types -- -D warnings` clean. **Step 5:** commit `05a: bkbus-types`.
+- [x] **Step 1: tests** `postcard_roundtrip_every_type` (one value of every type and every enum variant, `postcard::to_stdvec` then `from_bytes`, equal); `may_act_by_mode`; `handler_mode_matches_variant` (each `Handler` variant gives its `HandlerMode`); `load_error_display` (the table above, one assertion per row); `code_limits` (`MAX_CODE_BYTES == 16 << 20`, `MAX_GRANTEE_CODE_BYTES == 32 << 20`, `FRAME_OVERHEAD == 1 << 20`); `grantee_code_too_large` (`check_grantee_code_size(MAX_GRANTEE_CODE_BYTES + 1)` → `Err(LoadError::CodeTooLarge(MAX_GRANTEE_CODE_BYTES + 1))`; `MAX_GRANTEE_CODE_BYTES` → `Ok(())`; `MAX_CODE_BYTES + 1` → `Ok(())`, since the component limit does not apply here).
+- [x] **Step 2:** `cargo test -p bkbus-types` → FAIL (crate missing).
+- [x] **Step 3:** implement.
+- [x] **Step 4:** PASS, and `cargo clippy -p bkbus-types -- -D warnings` clean. **Step 5:** commit `05a: bkbus-types`.
 
 ## Task 2: WIT packages
 

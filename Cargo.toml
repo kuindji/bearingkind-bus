@@ -18,4 +18,5 @@ ryu-js = "1"
 hex = "0.4"
 regex = "1"
 regex-syntax = "0.8"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 stacker = "0.1"

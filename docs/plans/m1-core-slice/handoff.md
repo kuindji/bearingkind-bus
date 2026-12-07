@@ -46,11 +46,19 @@
   - Two clarifications to 0004's regex bullet match RE2: a zero bound counts as 1 in the nested-repetition product, and a surrogate `\x{…}` escape is left out. They are recorded in the 0004 review file.
 - **Frozen vectors:** `conformance/vectors/schema/bundle-uri/expected.json` was written by `compute.py`, an independent stdlib Python implementation, and the Rust tests agree with it. `c1/task.json` must stay byte-identical with 03's copy.
 
-## Next session: 05a Task 1, then 03
+## Next session: 03
 
 Unit 02 is **closed** (2026-12-07). The owner closed its code review after Sol's round 5, which had no high finding; amendment 0007 is accepted. Its last text fix (the UTF-8 split rule's ASCII base case) and the deferred findings are in `reviews/02-sol.md`, "Closure".
 
-Next: 05a Task 1 (`bkbus-types`, with `MAX_GRANTEE_CODE_BYTES` and `check_grantee_code_size`), then 03. 03's amendment is now 0008.
+05a Task 1 is done: the `bkbus-types` crate. Next is 03 (`bkbus-proto`, manifests), whose amendment is now 0008. 05a Tasks 2–6 and 04 can follow in any order after it (00 crate graph).
+
+## 05a Task 1: what later units must know
+
+- `crates/bkbus-types` holds exactly 00's block, with `check_grantee_code_size` and the pinned `LoadError` texts. Dependencies are `serde` and `thiserror`; `postcard` (workspace dependency, `default-features = false`, `use-std`) is a dev-dependency.
+- Choices the block left open:
+  - every type derives `Serialize, Deserialize, Debug, Clone, PartialEq, Eq` with `rename_all = "camelCase"`, enums included, so variants serialize as `dispatch`, `javaScript`, `kvSet` and so on;
+  - `LogLevel`, `ModuleKind`, `HandlerSet` and `HandlerMode` are also `Copy` (`may_act` takes `self`);
+  - `LoadError` is serde too, so it can cross the worker channel as a typed value.
 
 ## Open items from the Sol plan reviews (rounds 2–7)
 
