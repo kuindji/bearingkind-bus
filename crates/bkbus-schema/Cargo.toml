@@ -1,0 +1,15 @@
+[package]
+name = "bkbus-schema"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Restricted JSON Schema 2020-12 subset of §6.4: resource map, registration checks, metered validation, schema hashes, view schemas"
+
+[dependencies]
+bkbus-json = { path = "../bkbus-json" }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
