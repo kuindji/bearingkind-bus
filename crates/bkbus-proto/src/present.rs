@@ -10,6 +10,13 @@ pub(crate) fn value<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D:
     Value::deserialize(d).map(Some)
 }
 
+/// For required members that may be `null`: missing is an error, `null` is
+/// `None`. Use with `#[serde(deserialize_with = "present::nullable")]` and
+/// no `default` (serde would otherwise read a missing member as `None`).
+pub(crate) fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(d)
+}
+
 /// For `Option<T>` members whose value may not be `null`: absent is `None`,
 /// present must be a `T` (so `null` is an error unless `T` accepts it).
 pub(crate) fn some<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {

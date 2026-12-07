@@ -23,9 +23,28 @@ pub struct Envelope {
     pub expires_at: String,
     pub trace: EnvelopeTrace,
     pub payload: Value,
-    /// Present only on events that crossed a bridge (§14.2); `null` otherwise, and always written.
-    #[serde(deserialize_with = "present::value")]
-    pub signature: Option<Value>,
+    /// Present only on events that crossed a bridge (§14.2); `null` otherwise.
+    /// Required and written in both cases.
+    #[serde(deserialize_with = "present::nullable")]
+    pub signature: Option<EventSignature>,
+}
+
+/// The origin node's signature over the export envelope (§14.2). The export
+/// envelope itself (`view`, `viewSchemaHash`, `trace.chainLength`) is a
+/// different type, added with bridges (M2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EventSignature {
+    /// The origin's node ID.
+    pub key_id: String,
+    pub alg: SignatureAlg,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignatureAlg {
+    #[serde(rename = "ES256")]
+    Es256,
 }
 
 /// The full trace context of §7.1 and §12.1. `chain` names the listeners
@@ -35,7 +54,8 @@ pub struct Envelope {
 pub struct EnvelopeTrace {
     pub trace_id: String,
     pub generation: String,
-    /// `null` for a node with no cause; always written.
+    /// `null` for a node with no cause; required and always written.
+    #[serde(deserialize_with = "present::nullable")]
     pub caused_by: Option<String>,
     pub hops: u32,
     pub chain: Vec<ChainEntry>,
@@ -54,9 +74,9 @@ pub struct EnvelopeSource {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Notification {
     pub title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<NotificationButton>>,
     #[serde(default, deserialize_with = "present::value", skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,

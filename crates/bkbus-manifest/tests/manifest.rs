@@ -437,7 +437,7 @@ fn docs_url_http_rejected() {
     for good in [format!("https://{}", "a".repeat(2040)), "https://Docs.Example/x?y#z".into(), "https://docs.example:443/".into(), "https://docs.example:8443/".into(),
         "https://[2001:0db8:0:0:0:0:0:1]/guide".into(), "https://docs.example:0443/guide".into(), "https://127.0.0.1/".into(),
         "https://docs.example:000443/guide".into(), "https://b\u{fc}cher.example/".into(), "https://[::1]:8443/".into(),
-        "https://xn--bcher-kva.example/".into(), "https://B\u{fc}cher.example/".into(), "https://\u{043f}\u{0440}\u{0438}\u{043c}\u{0435}\u{0440}.example/".into(), "https://\u{65e5}\u{672c}.example/".into()] {
+"https://bu\u{308}cher.example/".into(), "https://xn--bcher-kva.example/".into(), "https://B\u{fc}cher.example/".into(), "https://\u{043f}\u{0440}\u{0438}\u{043c}\u{0435}\u{0440}.example/".into(), "https://\u{65e5}\u{672c}.example/".into()] {
         m["docsUrl"] = json!(good);
         validate_manifest(&m, b.clone()).unwrap_or_else(|e| panic!("{good}: {e}"));
     }
@@ -590,4 +590,12 @@ fn positional_arrays_are_not_objects() {
     let (mut m, b) = c1();
     m["topics"][0]["policy"] = json!([]);
     manifest_err(&m, &b);
+}
+
+#[test]
+fn null_member_pointer_is_escaped() {
+    let mut m = one_topic("dispatch", json!({}));
+    m["topics"][0]["views"] = json!({"a/b~c": null});
+    let msg = manifest_err(&m, &Bundle::default());
+    assert!(msg.starts_with("/topics/0/views/a~1b~0c"), "{msg}");
 }

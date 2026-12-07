@@ -109,7 +109,7 @@ fn reject_null_members(v: &Value, at: &str) -> Result<(), BusError> {
     match v {
         Value::Object(m) => {
             for (k, x) in m {
-                let xat = format!("{at}/{k}");
+                let xat = format!("{at}/{}", bkbus_proto::decode::escape(k));
                 if x.is_null() {
                     return Err(bad(&xat, "null is not a value here; leave the member out"));
                 }
@@ -434,6 +434,7 @@ fn validate_launch(id: &str, launch: &Launch) -> Result<(), BusError> {
 /// refused: each would let the shown host differ from the opened one.
 fn docs_url_ok(url: &str) -> bool {
     use std::net::Ipv6Addr;
+    use unicode_normalization::UnicodeNormalization;
     use unicode_security::MixedScript;
     use url::Host;
     if url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
@@ -471,9 +472,12 @@ fn docs_url_ok(url: &str) -> bool {
             if host.is_ascii() {
                 return host.eq_ignore_ascii_case(ascii);
             }
+            // The parser's Unicode form is NFC; compare the written host in NFC too
+            // (canonical equivalence only, so no compatibility folding: `ｄ` stays refused).
             let (unicode, errors) = idna::domain_to_unicode(ascii);
+            let written: String = host.nfc().collect();
             errors.is_ok()
-                && host.to_lowercase() == unicode
+                && written.to_lowercase() == unicode
                 && unicode.split('.').all(|label| {
                     // One script, and not a stand-in for an ASCII label
                     // (whole-script confusables: Cyrillic `аррӏе` is `apple`).

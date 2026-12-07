@@ -143,7 +143,7 @@ pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewher
 
 **Staging (00 "Router parts and hooks").** `Pairings` changes its registry only through a per-turn stage: new pairings, state moves, owner and component confirmations, decline schedules, removals, and the `PairingEvent`s to send. `finish_turn(true)` applies the stage and then sends the staged events; `finish_turn(false)` drops it. A rolled-back turn leaves no pairing, no state move and no event. Every `PairingCmd` handler returns `TurnResult<T>`, and the hooks return `TurnResult<()>` (00), so a store failure in any of them (an audit append, the commit's inserts) aborts the turn through the same rollback. Session reservations are staged in `ctx.sessions` the same way.
 
-**The state machine.** The registry is actor state (`pairing::Pairings`), keyed by pairing ID and by `ConnId`. Each pairing moves through `AwaitCommit → AwaitReveal → Revealed { owner: Option<bool>, component_confirmed: bool } → Committed | Declined { deliver_at } | Withdrawn | Expired`. Every command names the `ConnId` (from the handle) and the `pairingId` (from the message); a pairing ID that is not the active one of that connection, a second `pair` on the connection, or any message out of order is `Close`, and a `Close` fault changes nothing. Commands are handled one at a time in the actor, so the following never race:
+**The state machine.** The registry is actor state (`pairing::Pairings`), keyed by pairing ID and by `ConnId`. Each pairing moves through `AwaitCommit → AwaitReveal → Revealed { owner: Option<OwnerDecision>, component_confirmed: bool }` (`OwnerDecision { approve: bool, local_name: Option<String> }`: the owner's decision, kept with its local name until the commit, which may come later from `pairConfirm`) ` → Committed | Declined { deliver_at } | Withdrawn | Expired`. Every command names the `ConnId` (from the handle) and the `pairingId` (from the message); a pairing ID that is not the active one of that connection, a second `pair` on the connection, or any message out of order is `Close`, and a `Close` fault changes nothing. Commands are handled one at a time in the actor, so the following never race:
 
 - **`pair`** (`pairing_begin`): first check and charge the rolling windows `pairing/pid/<pid or "unknown">` (`pairing_per_process_hour`) and `pairing/all` (`pairing_total_hour`) through 07a's `RollingWindow` on the WindowClock (`ctx.wnow_ms`, 00 "Time"): `check` both, then `record` both. Over either → `rate-limited`, `retryAfterMs` by 00's rule (the latest, over the refusing windows, of `window_free_at(bucket, since, need) + 1 h − now`, `need = sum + weight − limit`), returned with `Refusal::Keep`. Then check identifiers (`check_identifier(ParticipantId, …)`, `component` is `primary` or a `LocalName`, `check_display("name", …, 64)`), and `launch` from a non-primary component; failures → `invalid-manifest` with `Refusal::Keep`, so the window charge stays. The pairing's deadline is `expires_at = ctx.now − since_tls + pairing_ttl_ms`, on the node's clock: the five-minute limit runs from TLS completion, not from `pair`.
 - **`pairCommit`**: store the commitment (32 bytes after base64 decoding, else `Close`); answer a fresh `nonceB`.
@@ -158,7 +158,7 @@ pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewher
 - **Shown-name collision** (§5.3: a colliding participant is not refused; the owner gives it a local display name). The name a pairing would show is `local_name` if the owner gave one, else the manifest `name`. It collides when `name_key_owners(&name_keys(shown))` names anything other than a tombstoned row of the same `lower(id)` (which the commit replaces), or when another pairing the owner has approved but not yet committed shows a colliding name (`NameKeys::collides`), so two approvals cannot take one name.
 - **`confirm_pairing(id, code, approve, local_name: Option<&str>)`** (owner): after the expiry check, the pairing must be `Revealed` with no owner decision yet, else `not-paired` ("no such pending pairing"). The code must match (constant time), else `not-permitted` and nothing changes. `approve = false` → record the owner's decline by key hash (`record_pairing_decline`) and decline. `approve = true` → a given `local_name` must pass `check_display("localName", _, 64)`, be non-empty after `sanitize_display`, and not be `is_reserved_name`; then the shown name must not collide; any failure → `not-permitted` naming the reason ("the name collides with …; give a local name"), nothing changes and the owner may retry. Then record the decision with its `local_name`; if the component has confirmed, run the commit; else wait.
 - **`pairConfirm`** (component): after the expiry check, allowed in `Revealed` and in a declined state, where it is answered `{}` and changes nothing, so it looks the same. In `Revealed`, mark `component_confirmed`; if the owner approved, run the commit. Answer `{}`.
-- **The commit point** (one actor turn, inside the handler that completed both confirmations): (1) the expiry check; (2) the binding check again; if it fails, write only the `pairing-conflict` audit record and decline; (2b) the shown-name collision again (an automation or a rename approved since may have taken the name): if it collides, clear the owner's decision (`owner: None`, the component's confirmation kept), write nothing, and the pairing is back in `pending_pairings` with `name_collides: true` for the owner to give a local name; (3) reserve the session: `admit_in_actor(ctx, participant_id, true, &conn)`; if it fails, write nothing and decline (no audit record; to the component it is the same decline); (4) insert the participant with `approved_name` = the manifest `name`, `local_name`, and the `name_keys` of the shown name (or, for a tombstoned ID with the same key, `restore_participant(id, name, local_name, &keys)`, which sets the same three and clears `removed_at_ms`, so the stored keys are always those of the name shown; or delete an expired tombstone and insert anew), insert the `primary` component row with the key, store `launch` as an unapproved launch target, append audit record `pairing-approved`; (5) `open_reserved` and stage `PairingEvent::Approved(session)`. The event is sent by `finish_turn(true)`, after the transaction committed; a rolled-back turn sends nothing and leaves the reservation and the pairing as they were before the command. If the handle's receiver is gone when the event is sent, close that session at once (`Effect::CloseConn`); the binding stands.
+- **The commit point** (one actor turn, inside the handler that completed both confirmations): (1) the expiry check; (2) the binding check again; if it fails, write only the `pairing-conflict` audit record and decline; (2b) the shown-name collision again (an automation or a rename approved since may have taken the name): if it collides, clear the owner's decision (`owner: None`, the component's confirmation kept; a later approval brings its own `local_name`), write nothing, and the pairing is back in `pending_pairings` with `name_collides: true` for the owner to give a local name; (3) reserve the session: `admit_in_actor(ctx, participant_id, true, &conn)`; if it fails, write nothing and decline (no audit record; to the component it is the same decline); (4) insert the participant with `approved_name` = the manifest `name`, `local_name`, and the `name_keys` of the shown name (or, for a tombstoned ID with the same key, `restore_participant(id, name, local_name, &keys)`, which sets the same three and clears `removed_at_ms`, so the stored keys are always those of the name shown; or delete an expired tombstone and insert anew), insert the `primary` component row with the key, store `launch` as an unapproved launch target, append audit record `pairing-approved`; (5) `open_reserved` and stage `PairingEvent::Approved(session)`. The event is sent by `finish_turn(true)`, after the transaction committed; a rolled-back turn sends nothing and leaves the reservation and the pairing as they were before the command. If the handle's receiver is gone when the event is sent, close that session at once (`Effect::CloseConn`); the binding stands.
 - **Decline delivery.** Every decline, whatever its cause, sets `deliver_at = min(decided_at + uniform(decline_delay_ms), expires_at)` (`OsRng`) and sends `PairingEvent::Declined` on the first `Tick` at or after `deliver_at`, or from the expiry check of a confirmation handler (gap #53: the delay never outlives the five-minute limit).
 - **Close** (`PairingHandle::close` or drop): before the commit → `Withdrawn`, removed from the owner queue at once; later `confirm_pairing` → `not-paired`. After the commit → the record is dropped, the session opened for that connection is closed if the connection task never took it, and the binding stands.
 
@@ -197,18 +197,18 @@ pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewher
     let h = node.pairing_begin(req("com.example.app"), conn(1, &ka, 10)).await.unwrap();   // same ConnId: not a second pair
     assert_eq!(window_sum(&tn, "pairing/all"), 1); drop(h); }
 #[tokio::test] async fn owner_wrong_code_refused_and_state_kept() {
-    assert_eq!(node.confirm_pairing(&id, "000000", true).await.unwrap_err().code, ErrorCode::NotPermitted);
+    assert_eq!(node.confirm_pairing(&id, "000000", true, None).await.unwrap_err().code, ErrorCode::NotPermitted);
     assert_eq!(node.pending_pairings().await.len(), 1); }
 #[tokio::test] async fn happy_path_commits_and_opens_session() {
     let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await;
-    node.confirm_pairing(h.id(), &code, true).await.unwrap(); h.confirm(confirm_params(&h)).await.unwrap();
+    node.confirm_pairing(h.id(), &code, true, None).await.unwrap(); h.confirm(confirm_params(&h)).await.unwrap();
     let PairingEvent::Approved(s) = h.event().await else { panic!() };
     assert_eq!(s.participant(), "com.example.app"); assert!(node.is_paired(&spki(&ka))); }
 #[tokio::test] async fn competing_pairings_first_commit_wins() { // §5.3 uniqueness, re-checked at commit
     let (mut a, ca) = reveal_ok(&node, "com.example.app", &ka).await;
     let (mut b, cb) = reveal_ok(&node, "COM.example.App", &kb).await;             // case-insensitive duplicate
     assert_eq!(node.pending_pairings().await.len(), 2);                             // both unbound at reveal
-    node.confirm_pairing(a.id(), &ca, true).await.unwrap(); node.confirm_pairing(b.id(), &cb, true).await.unwrap();
+    node.confirm_pairing(a.id(), &ca, true, None).await.unwrap(); node.confirm_pairing(b.id(), &cb, true, None).await.unwrap();
     a.confirm(confirm_params(&a)).await.unwrap(); b.confirm(confirm_params(&b)).await.unwrap();
     assert!(matches!(a.event().await, PairingEvent::Approved(_)));
     advance(&tn, 60.s()).await; assert!(matches!(b.event().await, PairingEvent::Declined));
@@ -223,7 +223,7 @@ pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewher
     // at commit: KB revealed as com.example.fresh2, then bound to com.example.b, then both confirmations
     let (mut g, code) = reveal_ok(&node, "com.example.fresh2", &kb).await;
     tn.seeded_session("com.example.b", true, &spki(&kb)).await;
-    node.confirm_pairing(g.id(), &code, true).await.unwrap(); g.confirm(confirm_params(&g)).await.unwrap();
+    node.confirm_pairing(g.id(), &code, true, None).await.unwrap(); g.confirm(confirm_params(&g)).await.unwrap();
     advance(&tn, 60.s()).await; assert!(matches!(g.try_event(), Some(PairingEvent::Declined)));
     assert!(tn.node().snapshot().participant("com.example.fresh2").is_none());
     assert!(node.pairing_conflicts().await.iter().all(|c| c.reason == ConflictReason::KeyBoundElsewhere)); }
@@ -234,38 +234,38 @@ pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewher
        audit record, no conflict record; advance 1 min, pair again: commits */ }
 #[tokio::test] async fn disconnect_before_commit_withdraws() { // §5.1 "lives as long as its connection"
     let (h, code) = reveal_ok(&node, "com.example.app", &ka).await; let id = h.id().to_owned();
-    node.confirm_pairing(&id, &code, true).await.unwrap();                          // owner approved, component not yet
+    node.confirm_pairing(&id, &code, true, None).await.unwrap();                          // owner approved, component not yet
     h.close().await;
     assert!(node.pending_pairings().await.is_empty());
-    assert_eq!(node.confirm_pairing(&id, &code, true).await.unwrap_err().code, ErrorCode::NotPaired);
+    assert_eq!(node.confirm_pairing(&id, &code, true, None).await.unwrap_err().code, ErrorCode::NotPaired);
     assert!(!node.is_paired(&spki(&ka))); }
 #[tokio::test] async fn disconnect_after_commit_binding_stands() {
     let (h, code) = reveal_ok(&node, "com.example.app", &ka).await;
-    node.confirm_pairing(h.id(), &code, true).await.unwrap(); h.confirm(confirm_params(&h)).await.unwrap();
+    node.confirm_pairing(h.id(), &code, true, None).await.unwrap(); h.confirm(confirm_params(&h)).await.unwrap();
     h.close().await;                                                               // Approved never read
     assert!(node.is_paired(&spki(&ka))); assert_eq!(open_sessions_of(&tn, "com.example.app"), 0); }
 #[tokio::test] async fn close_racing_confirm_is_all_or_nothing() {
     for i in 0..50 { let (h, code) = reveal_ok(&node, &format!("com.example.a{i}"), &key(i)).await;
-        node.confirm_pairing(h.id(), &code, true).await.unwrap();
+        node.confirm_pairing(h.id(), &code, true, None).await.unwrap();
         let p = confirm_params(&h); let (r, ()) = tokio::join!(h.confirm(p), send_conn_closed(&tn, h.conn_id()));  // the command close() sends
         let bound = node.is_paired(&spki(&key(i)));
         assert_eq!(bound, component_row_exists(&tn, &key(i)));
         if r.is_err() { assert!(!bound); } } }                                     // a Close never leaves a half-applied binding
 #[tokio::test] async fn expiry_after_5_minutes() { // §5.1
     let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await;
-    node.confirm_pairing(h.id(), &code, true).await.unwrap();                      // component never confirms
+    node.confirm_pairing(h.id(), &code, true, None).await.unwrap();                      // component never confirms
     advance(&tn, 5.min()).await; assert!(matches!(h.event().await, PairingEvent::Expired));
-    assert!(node.confirm_pairing(h.id(), &code, true).await.is_err()); assert!(!node.is_paired(&spki(&ka))); }
+    assert!(node.confirm_pairing(h.id(), &code, true, None).await.is_err()); assert!(!node.is_paired(&spki(&ka))); }
 #[tokio::test] async fn component_confirm_at_limit_plus_1ms_without_tick() { // 00 "Pairing": expiry in the handler
     tn.hold_ticks().await; let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await;
-    node.confirm_pairing(h.id(), &code, true).await.unwrap();
+    node.confirm_pairing(h.id(), &code, true, None).await.unwrap();
     advance_no_tick(&tn, 5.min() + 1.ms()).await;
     assert!(matches!(h.confirm(confirm_params(&h)).await, Err(PairingFault::Close)));
     assert!(matches!(h.try_event(), Some(PairingEvent::Expired))); assert!(!node.is_paired(&spki(&ka))); }
 #[tokio::test] async fn owner_confirm_at_limit_plus_1ms_without_tick() {
     tn.hold_ticks().await; let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await; h.confirm(confirm_params(&h)).await.unwrap();
     advance_no_tick(&tn, 5.min() + 1.ms()).await;
-    assert_eq!(node.confirm_pairing(h.id(), &code, true).await.unwrap_err().code, ErrorCode::NotPaired);
+    assert_eq!(node.confirm_pairing(h.id(), &code, true, None).await.unwrap_err().code, ErrorCode::NotPaired);
     assert!(matches!(h.try_event(), Some(PairingEvent::Expired))); assert!(!node.is_paired(&spki(&ka))); }
 #[tokio::test] async fn limit_runs_from_tls_completion() {
     /* conn with since_tls = 4 min: the pairing expires 1 min after pair (advance 59 s: pending; advance 1 s more: Expired) */ }
@@ -279,7 +279,7 @@ pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewher
     assert_eq!(node.pairing_conflicts().await.len(), 1); }                         // only the binding conflict
 #[tokio::test] async fn decline_delay_capped_at_limit() { // gap #53, 08a's amendment
     let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await;
-    advance(&tn, 4.min() + 50.s()).await; node.confirm_pairing(h.id(), &code, false).await.unwrap();
+    advance(&tn, 4.min() + 50.s()).await; node.confirm_pairing(h.id(), &code, false, None).await.unwrap();
     advance(&tn, 9_999.ms()).await; assert!(h.try_event().is_none());
     advance(&tn, 1.ms()).await; assert!(matches!(h.try_event(), Some(PairingEvent::Declined))); }   // at the limit: Declined, not Expired
 #[tokio::test] async fn owner_decline_remembered_30_days() { // §5.1
@@ -340,7 +340,7 @@ The slot, driven by 08a's connection task in `Unpaired`:
     let mut c = client_unpaired().await; c.hello().await;
     let (id, code) = c.pair_until_code(pair_req("com.example.app", "primary")).await;
     assert_eq!(node.pending_pairings().await[0].code, code);                       // both sides computed the same code
-    node.confirm_pairing(&id, &code, true).await.unwrap();
+    node.confirm_pairing(&id, &code, true, None).await.unwrap();
     assert_eq!(c.call("pairConfirm", json!({"pairingId": id})).await.unwrap(), json!({}));
     assert_eq!(c.next_notification(1.s()).await.unwrap(), ("paired".into(), json!({"pairingId": id, "approved": true})));
     let mut c2 = TestClient::connect(&sock, &c.key_pkcs8, Some(c.bus_spki.clone())).await.unwrap();   // a reconnect is paired
@@ -359,9 +359,9 @@ The slot, driven by 08a's connection task in `Unpaired`:
 #[tokio::test] async fn disconnect_withdraws_request() {
     let (id, code) = c.pair_until_code(req).await; drop(c); settle().await;
     assert!(node.pending_pairings().await.is_empty());
-    assert!(node.confirm_pairing(&id, &code, true).await.is_err()); }
+    assert!(node.confirm_pairing(&id, &code, true, None).await.is_err()); }
 #[tokio::test] async fn lost_confirmation_binding_stands() { // §5.1 "Lost confirmation"
-    let (id, code) = c.pair_until_code(req).await; node.confirm_pairing(&id, &code, true).await.unwrap();
+    let (id, code) = c.pair_until_code(req).await; node.confirm_pairing(&id, &code, true, None).await.unwrap();
     c.send_call_no_wait("pairConfirm", json!({"pairingId": id})).await;
     wait_until(|| component_row_exists(&tn, &key), 2.s()).await;                // the binding is committed in the store …
     c.close_now().await;                                                          // … before the client drops, never reading paired

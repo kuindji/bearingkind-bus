@@ -14,7 +14,8 @@ use serde_json::Value;
 /// A type decoded from outside the bus.
 pub trait Inbound: DeserializeOwned {
     /// JSON pointer patterns of the members that must be objects; `""` is the
-    /// root, `*` any array element or object member.
+    /// root, `*` any array element or object member. A leading `?` allows
+    /// `null` there too (a required member that may be `null`).
     const OBJECTS: &'static [&'static str];
 }
 
@@ -26,9 +27,9 @@ pub struct DecodeError {
     pub message: String,
 }
 
-fn require(v: &Value, pattern: &[&str], at: &str) -> Result<(), DecodeError> {
+fn require(v: &Value, pattern: &[&str], nullable: bool, at: &str) -> Result<(), DecodeError> {
     let Some((first, rest)) = pattern.split_first() else {
-        return if v.is_object() {
+        return if v.is_object() || (nullable && v.is_null()) {
             Ok(())
         } else {
             Err(DecodeError { path: at.to_owned(), message: "must be an object".to_owned() })
@@ -41,7 +42,7 @@ fn require(v: &Value, pattern: &[&str], at: &str) -> Result<(), DecodeError> {
         _ => Vec::new(), // a wrong container is reported by the deserializer
     };
     for (k, x) in children {
-        require(x, rest, &format!("{at}/{k}"))?;
+        require(x, rest, nullable, &format!("{at}/{k}"))?;
     }
     Ok(())
 }
@@ -49,8 +50,12 @@ fn require(v: &Value, pattern: &[&str], at: &str) -> Result<(), DecodeError> {
 /// Checks the object positions of `T`.
 pub fn require_objects<T: Inbound>(v: &Value) -> Result<(), DecodeError> {
     for pattern in T::OBJECTS {
+        let (nullable, pattern) = match pattern.strip_prefix('?') {
+            Some(p) => (true, p),
+            None => (false, *pattern),
+        };
         let segments: Vec<&str> = pattern.split('/').skip(1).collect();
-        require(v, &segments, "")?;
+        require(v, &segments, nullable, "")?;
     }
     Ok(())
 }
@@ -62,8 +67,8 @@ pub fn decode<T: Inbound>(v: &Value) -> Result<T, DecodeError> {
     serde_path_to_error::deserialize(v).map_err(|e| DecodeError { path: pointer(e.path()), message: e.into_inner().to_string() })
 }
 
-/// One JSON pointer reference token (RFC 6901).
-fn escape(key: &str) -> String {
+/// One JSON pointer reference token (RFC 6901): `~` is `~0`, `/` is `~1`.
+pub fn escape(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
@@ -115,7 +120,7 @@ inbound! {
     // Hosted code's `notify` (07b decodes the host call's JSON text with `decode`).
     Notification => ["", "/actions/*"];
     // From a bridge (§14.2, M2).
-    Envelope => ["", "/source", "/trace", "/trace/chain/*"];
+    Envelope => ["", "/source", "/trace", "/trace/chain/*", "?/signature"];
     AckParams => [""];
     KvKeyParams => [""];
     KvSetParams => [""];

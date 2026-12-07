@@ -441,9 +441,25 @@ fn envelope_has_full_trace_and_signature() {
     let mut chained = v.clone();
     chained["trace"]["chain"] = json!([{"grantee": "owner/agent-tasks", "listenerId": "main"}]);
     decode::<Envelope>(&chained).unwrap();
-    let mut no_sig = v;
+    assert_eq!(e.signature, None, "null is no signature");
+    assert_eq!(e.trace.caused_by, None);
+    let mut no_sig = v.clone();
     no_sig.as_object_mut().unwrap().remove("signature");
-    assert!(decode::<Envelope>(&no_sig).is_err());
+    assert!(decode::<Envelope>(&no_sig).is_err(), "signature is required");
+    let mut no_cause = v.clone();
+    no_cause["trace"].as_object_mut().unwrap().remove("causedBy");
+    assert!(decode::<Envelope>(&no_cause).is_err(), "causedBy is required");
+    let mut signed = v.clone();
+    signed["signature"] = json!({"keyId": "n_abc", "alg": "ES256", "value": "c2ln"});
+    let e: Envelope = decode(&signed).unwrap();
+    assert_eq!(e.signature.as_ref().map(|s| s.alg), Some(SignatureAlg::Es256));
+    assert_eq!(serde_json::to_value(&e).unwrap(), signed);
+    for bad in [json!("sig"), json!(["n_abc", "ES256", "c2ln"]), json!({"keyId": "n", "alg": "ES384", "value": "v"}),
+                json!({"keyId": "n", "alg": "ES256", "value": "v", "x": 1})] {
+        let mut b = v.clone();
+        b["signature"] = bad.clone();
+        assert!(decode::<Envelope>(&b).is_err(), "{bad}");
+    }
 }
 
 #[test]
@@ -460,6 +476,10 @@ fn notification_is_closed() {
     positional["actions"][0] = json!(["a", "A"]);
     assert_eq!(decode::<Notification>(&positional).unwrap_err().path, "/actions/0");
     assert!(decode::<Notification>(&json!(["t"])).is_err());
+    // body and actions are absent or typed, never null; data may be null.
+    assert!(decode::<Notification>(&json!({"title": "t", "body": null})).is_err());
+    assert!(decode::<Notification>(&json!({"title": "t", "actions": null})).is_err());
+    assert_eq!(decode::<Notification>(&json!({"title": "t", "data": null})).unwrap().data, Some(Value::Null));
 }
 
 #[test]
