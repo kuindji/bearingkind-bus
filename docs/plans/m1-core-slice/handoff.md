@@ -4,6 +4,7 @@
 - Unit 01 is **done**, base `6b9cc02`: `a9e51b7` through the commit that adds `reviews/01-sol.md`. Sol reviewed it in four rounds (`reviews/01-sol.md`).
 - Unit 02 (`bkbus-schema`) is **implemented**, base `c3058a7`, commits `40e128b`..the commit that adds this note. Amendment 0004 was accepted after four Sol rounds (`reviews/02-amendment-0004-sol.md`). The code review is `reviews/02-sol.md`, when it lands.
 - The plan revision has landed (Sol plan rounds 2–7).
+- Unit 03 (`bkbus-proto`, `bkbus-manifest`, the shared fixtures, amendment 0008) is **done**, base `594c087`, commits `eea133f`..the commit that updates this handoff. Sol reviewed it in 45 rounds (`reviews/03-sol.md`); round 45 had no high finding, which closed it under the stopping rule agreed with the owner.
 
 ## Unit 01: what later units must know
 
@@ -46,11 +47,11 @@
   - Two clarifications to 0004's regex bullet match RE2: a zero bound counts as 1 in the nested-repetition product, and a surrogate `\x{…}` escape is left out. They are recorded in the 0004 review file.
 - **Frozen vectors:** `conformance/vectors/schema/bundle-uri/expected.json` was written by `compute.py`, an independent stdlib Python implementation, and the Rust tests agree with it. `c1/task.json` must stay byte-identical with 03's copy.
 
-## Next session: 03
+## Next session: 05a Tasks 2–6 or 04
 
-Unit 02 is **closed** (2026-12-07). The owner closed its code review after Sol's round 5, which had no high finding; amendment 0007 is accepted. Its last text fix (the UTF-8 split rule's ASCII base case) and the deferred findings are in `reviews/02-sol.md`, "Closure".
+Unit 03 is **closed** (2026-12-07): 145 tests in `bkbus-types`, `bkbus-proto` and `bkbus-manifest` pass (`cargo test -p bkbus-proto -p bkbus-manifest -p bkbus-types --features bkbus-manifest/testing`), clippy is clean, and `python3 -I conformance/fixtures/hash.py --check` and `cargo xtask vectors` pass. 05a Tasks 2–6 and 04 can follow in either order (00 crate graph). Read "Unit 03: what later units must know" below first; 04 depends on its store-facing notes (request states, `requests_naming`, `submitted_reason`, `prune_request_declines`, `ContractVersion`).
 
-05a Task 1 is done: the `bkbus-types` crate. Next is 03 (`bkbus-proto`, manifests), whose amendment is now 0008. 05a Tasks 2–6 and 04 can follow in any order after it (00 crate graph).
+The repo is not rustfmt-formatted: never run `cargo fmt` on a whole crate, which rewrites thousands of lines.
 
 ## 05a Task 1: what later units must know
 
@@ -59,6 +60,38 @@ Unit 02 is **closed** (2026-12-07). The owner closed its code review after Sol's
   - every type derives `Serialize, Deserialize, Debug, Clone, PartialEq, Eq` with `rename_all = "camelCase"`, enums included, so variants serialize as `dispatch`, `javaScript`, `kvSet` and so on;
   - `LogLevel`, `ModuleKind`, `HandlerSet` and `HandlerMode` are also `Copy` (`may_act` takes `self`);
   - `LoadError` is serde too, so it can cross the worker channel as a typed value.
+
+## Unit 03: what later units must know
+
+- **Amendment 0008** (`docs/amendments/0008-hash-text-form.md`): every content hash in JSON (content and bundle hashes, schema hashes of every kind, `docHash`, contract hashes, `approvedForVersion` when it is an automation hash, `ProposeResult.replaces`) is 64 lowercase hex characters, and only that form decodes (`bkbus_json::Hash`). Accepted. Base64 stays for commitments, nonces, proofs and keys.
+- **API as built** matches 00's blocks, with these additions (00 updated):
+  - `EntryContract` and `ContractChange` live in `bkbus-proto` (`Grant.entryContract` holds the type), with `change_from` and `contract_hash`; `bkbus-manifest` re-exports both.
+  - `Grant.policySnapshot` is a `serde_json::Value`: the relevant part of `EffectivePolicy::declared_form()`, whose bus-dependent defaults are the strings `"bus-max"` and `"all-compatible"`. Fixed defaults (`publisher-only`, `["normal"]`, `skip`, `false`, `full`, 65 536, the default `grantableViews`) are recorded as values (Sol round 1 #6, declined: an explicit default and an omission are the same policy).
+  - `bkbus_proto::TopicPolicy` is the catalogue form, every Appendix A field required; build it with `ValidatedTopic::catalogue_policy(bus_max_listener_ms, bus_max_total_ms)` (10a).
+  - `EffectivePolicy` has a public `mode`; `Sym<T>` serializes as the value, `"bus-max"` or `"all-compatible"`.
+  - `bkbus_schema::CompiledSchema::resolved_root()` (the §8.3 root-combinator rule).
+  - B.2/B.3 types: `KvExpected` (`NotFound` / `Found(Value)`, a stored `null` is `Found(Null)`) is the `kv.get` result and the `compareAndSet` `expected`; `GrantsChangedParams = GrantsResult`; `CollectResult` and `PipeResult` carry `traceWarning` too; `Empty` is `{}`.
+  - Appendix E: `DryRunHandlerResult::{CollectAnswer(Value), CollectAbstain, Pipe { .. }}`; `DryRunCall` with `CallJudgement::{WouldAccept, Refused(code)}`; `RunOutcome`; `ProposeResult.replaces: Option<Hash>`.
+  - Constants: `MAX_MANIFEST_BYTES`, `MAX_TOPICS`, `MAX_WAKE_ENTRIES`, `MAX_EXAMPLES`, `MAX_EXAMPLE_BYTES`, `MAX_PER_HOUR`, `STEPS_PER_INSTANCE`, `BUS_MAX_LISTENER_TIMEOUT_MS`, `BUS_MAX_TOTAL_TIMEOUT_MS`, `MAX_ANSWER_BYTES`, `AUTOMATION_JSON`.
+- **Validation rules later units rely on:**
+  - Optional manifest members are absent, never `null` (`null` is rejected outside schema and example data).
+  - Declared timeouts (`maxListenerTimeoutMs`, `maxTotalTimeoutMs`, an automation's `timeoutMs`) are caps ≥ 1 with no upper bound. **07b** computes a deadline as the smallest of the listener's `timeoutMs`, the topic's cap and the bus maximum for the mode (§8.5).
+  - Views and subscription `fields` may be empty; `fields` are payload property names, not identifiers.
+  - `listeners: []` is accepted; any listener is `invalid-manifest` (M2).
+  - Bundles: §9.5 plus the archive profile of spec-gaps #68 (UTF-8 names, no control characters, no file that is also a directory, regular files only, consistent zip headers, exact lengths). Directory entries count against the 256-entry limit.
+- **04** stores the `ValidatedManifest`/`ValidatedAutomation` pieces: the manifest JSON, the bundle files, `content_hash`, per-topic `contract_hash`, `schema.hash()`, `field_hashes()`, `EffectivePolicy::declared_form()`, each `EntryContract` with its `contract_hash`, and `launch` (inert). 04 calls `EntryContract::change_from` for its entry-history guard.
+- **07a** runs the checks deferred to proposal and approval: mode-dependent `band`/`fields`/handler checks, `trigger` on collect or pipe topics, and name uniqueness and reserved names through `NameKeys::collides` and `is_reserved_name` (below). 07a maps contract changes to error codes; `change_from` only classifies.
+- **05a** owns the `lupe-mail-rust` and `noop-dispatch-rust` crates and `cargo xtask fixtures`, which builds `conformance/fixtures/automations/lupe-mail-rust/lupe_mail.wasm` (gitignored). `automation_fixture` skips top-level `src/`, `target/`, `expected.json`, `Cargo.toml` and `Cargo.lock` before reading; `cargo xtask vectors` skips `target/` directories.
+- **Fixtures** (`conformance/fixtures/`, README there) are shared by 05a, 07a–c, 09, 10a, 10b and 11. Rust loads them only through `bkbus_manifest::testing::{participant_fixture, automation_fixture}`; 11 applies the README's bundle rules. Don't fork copies. `hash.py --check` must pass; if `fixture_hashes_frozen` disagrees with an `expected.json`, fix the wrong side, never rewrite `expected.json` from Rust output. Content chosen here: `mail.starred` example 1 is `{threadId: "t_1", subject: "Re: invoice", …}` (10a's dry-run assertions use it); `mail.starred.subject` is ≤ 500 characters so the §17.4 handler's title always fits `task.create`; `starred-to-task-probe` is named "Starred mail becomes a task (field probe)", since 10a proposes it with `starred-to-task` and names must not collide (§5.3); `spin` has `timeoutMs: 1000`.
+- **Deviations from 03's text:** the nine above (EntryContract placement, policySnapshot as a value, `fields` grammar, null members, the archive profile, the probe's name, the name-collision check, trace warnings on collect/pipe results, the root-combinator rule), plus the round-1 fixes in `reviews/03-sol.md`.
+- **Added during the Sol review (rounds 13–45; dispositions in `reviews/03-sol.md`):**
+  - **Versions.** `bkbus_types::ContractVersion = u32` types every installed topic schema version and wake-entry version (Appendix D.1's WIT carries `schema-version` as `u32`); manifests and drafts refuse a version above `u32::MAX` (gap #72). `bkbus_types::RequestedVersion = i64` types the version a caller names in `publish`, `collect`, `pipe` and `wake`, so any JSON-profile integer decodes and a mismatch is `schema-version-conflict` after the grant check (§8.2), never `-32602`. `HelloParams.versions` is `Vec<i64>` for the same reason. Repeated versions in `schemaVersions` and `entryVersions` are allowed and kept as submitted.
+  - **Names (gap #73).** `bkbus_manifest::name_keys(s)` builds a `NameKeys` over the sanitized name; `NameKeys::collides` is the one comparison (an automaton intersection over per-unit pieces `skeleton(casefold(skeleton(v)))` for every case-form combination, units split only at characters that stay starters after mapping). A unit past 256 case-form combinations is unanalysable: it collides with everything and `is_reserved_name` is true, so such a name is refused at pairing and for automations. 04 stores no name keys; it compares shown names pairwise.
+  - **Limits.** `maxPerHour: 0` and `collect.maxAnswerBytes: 0` are valid (gap #71: a zero wake cap is `rate-limited` without `retryAfterMs`, after idempotency, counted as refused-downstream). Versions start at 1 and declared timeouts at 1 ms (gap #72). `WS_MESSAGE_BYTES` (8 MiB) is fixed in the slice.
+  - **Types moved or added.** `TopicMode` lives in `bkbus-types` (re-exported by `bkbus-proto`); `DeliveredEnvelope.mode` and `Envelope.mode` use it. Catalogue status reasons are per field (`SubscriptionInactiveReason`, `RequestInactiveReason`). The owner wire (`bkbus_proto::owner`, used by 07a Task 7): `AutomationExport`, `RpcId` (≤ 64 serialized bytes), `encode_result`, `encode_error(Option<&RpcId>, &RpcError)`, `RpcError::{Protocol{..}, Bus(BusError)}`.
+  - **Bundles.** A zip entry with a Unicode Path extra field is refused (names are UTF-8 in the header).
+- **Plans of later units changed by this review.** Rounds 17–45 changed 00, 04, 07a, 07b, 07c, 08a, 08b, 09, 10a, 10b, 11 and spec-gaps (#30, #44, #47, #56, #59, #68, #71–#74). The largest change is 07a's consent model: one `derive_requests` path from the submitted subscriptions (with listener IDs, `band` and the submitted reason, stored as `submitted_reason`), the ownership rule against the incoming manifest's own objects, group proposals with a projected sibling contract, the Turn C order, the pending-request budget (gap #74: `RequestState::{Deferred, Review}`, `is_open`, one `reopen_request` path that checks a live decline first, shared by an automation's installed and proposed versions), removal-suspension expiry, and bundle release on decline, supersession, activation and unregister. Each later unit should re-read its own plan whole and have its own review check it, rather than trust the patches piecemeal.
+- **Deferred at close:** catalogue and dry-run report delivery past one owner message (10a/10b); the `Limits.participants` and `Limits.automations` caps (07a).
 
 ## Open items from the Sol plan reviews (rounds 2–7)
 
@@ -72,7 +105,7 @@ The revision session verified round-2 findings 2–25, fixed 00 first, then the 
   - four test fixes.
   These fixes are narrow and not re-reviewed yet. Before 06 or 07a–c start, run one Sol pass on the round-7 commit. 02, 04, 05a, 05b, 08a, 08b, 10a and 10b do not wait for it.
 - **Shared rules units must keep** (all in 00): hooks never keep, and poison is checked before every commit; internal reports and connection closes are kept and re-run until committed; the `EndClass` table is the one mapping for breaker, outcome, code and inbox; approvals compare the display projection first; the primary hold is monotonic while running.
-- **Amendments the units write** (the next free number each): 03 hash text form (#66), 07a gaps #12/#18, 07c #30, 08a socket tiers and directory policy (§13.6 too), 09, 10a owner methods.
+- **Amendments the units write** (the next free number each; 0008, 03's hash text form, is accepted): 07a gaps #12/#18, 07c #30, 08a socket tiers and directory policy (§13.6 too), 09, 10a owner methods.
 
 ## Decisions already made (still binding)
 
