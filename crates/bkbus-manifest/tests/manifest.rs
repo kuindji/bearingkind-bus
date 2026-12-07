@@ -700,3 +700,20 @@ fn wake_entry_count_limit_is_the_callers() {
     let raised = ManifestLimits { max_wake_entries: 64, ..Default::default() };
     assert_eq!(validate_manifest(&m, b, &raised).unwrap().entries.len(), 33);
 }
+
+#[test]
+fn versions_above_32_bits_accepted() {
+    // Any positive JSON-profile integer is a version (Sol 03 round 35 #4).
+    let big = 4_294_967_296u64;
+    let (mut m, b) = c1();
+    m["topics"][0]["schemaVersion"] = json!(big);
+    m["wakeEntries"][0]["version"] = json!(big);
+    m["requests"] = json!([{"capability": "wake", "target": "a.b/c", "entryVersions": [big], "reason": "r"}]);
+    let v = validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap();
+    assert_eq!(v.topics[0].decl.schema_version, big);
+    assert_eq!(v.entries[0].decl.version, big);
+    assert_eq!(v.entries[0].contract.version, big);
+    let max = 9_007_199_254_740_991u64; // 2^53 - 1
+    m["wakeEntries"][0]["version"] = json!(max);
+    validate_manifest(&m, b, &ManifestLimits::default()).unwrap();
+}

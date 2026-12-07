@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use bkbus_json::Hash;
-use bkbus_types::{EventSource, LogLevel};
+use bkbus_types::{ContractVersion, EventSource, LogLevel};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -55,7 +55,7 @@ pub struct CatalogueTopic {
     /// The full topic name.
     pub name: String,
     pub mode: TopicMode,
-    pub schema_version: u32,
+    pub schema_version: ContractVersion,
     pub schema: ExportedSchema,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_schema: Option<ExportedSchema>,
@@ -72,7 +72,7 @@ pub struct CatalogueTopic {
 pub struct CatalogueWakeEntry {
     /// `"<participant>/<entry>"`.
     pub target: String,
-    pub version: u32,
+    pub version: ContractVersion,
     pub wakeable_by: WakeableBy,
     pub schema: ExportedSchema,
     pub doc: String,
@@ -276,7 +276,7 @@ pub enum DryRunPipeStep {
 #[serde(tag = "call", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum DryRunCall {
     Wake { target: String, payload: Value, result: CallJudgement },
-    Publish { topic: String, schema_version: u32, payload: Value, result: CallJudgement },
+    Publish { topic: String, schema_version: ContractVersion, payload: Value, result: CallJudgement },
     Notify { notification: Notification, result: CallJudgement },
     Kv {
         op: KvOpName,

@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use bkbus_json::{Hash, canonical_hash};
+use bkbus_types::ContractVersion;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -85,7 +86,7 @@ pub use bkbus_types::TopicMode;
 pub struct TopicDeclaration {
     pub name: String,
     pub mode: TopicMode,
-    pub schema_version: u32,
+    pub schema_version: ContractVersion,
     pub schema: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_schema: Option<Value>,
@@ -255,7 +256,7 @@ pub struct Retry {
 pub struct Subscription {
     pub topic: String,
     pub view: String,
-    pub schema_versions: Vec<u32>,
+    pub schema_versions: Vec<ContractVersion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,7 +301,7 @@ pub enum WakeableBy {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WakeEntry {
     pub name: String,
-    pub version: u32,
+    pub version: ContractVersion,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wakeable_by: Option<WakeableBy>,
     pub schema: Value,
@@ -338,7 +339,7 @@ pub enum Request {
     Wake {
         target: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        entry_versions: Option<Vec<u32>>,
+        entry_versions: Option<Vec<ContractVersion>>,
         reason: String,
     },
     Notify {
@@ -434,7 +435,7 @@ pub struct SubscriptionStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EntryContract {
-    pub version: u32,
+    pub version: ContractVersion,
     pub schema_hash: Hash,
     /// `sha256(doc as UTF-8 bytes)`.
     pub doc_hash: Hash,
@@ -496,7 +497,7 @@ pub struct Grant {
     pub request: Request,
     pub grantee: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schema_version: Option<u32>,
+    pub schema_version: Option<ContractVersion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_fields: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

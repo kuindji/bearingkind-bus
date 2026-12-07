@@ -7,6 +7,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// A topic schema version or wake-entry contract version: any positive
+/// integer of the spec's JSON profile (at most 2^53 - 1, which `bkbus_json`
+/// enforces), so 64 bits (Sol 03 round 35 #4).
+pub type ContractVersion = u64;
+
 /// A component's compiled code (§9.2); `compile_component` refuses more.
 pub const MAX_CODE_BYTES: u64 = 16 << 20;
 /// A grantee's compiled code in total (§9.2).
@@ -126,7 +131,7 @@ pub struct EnvelopeSource {
 pub struct DeliveredEnvelope {
     pub id: String,
     pub topic: String,
-    pub schema_version: u32,
+    pub schema_version: ContractVersion,
     pub mode: TopicMode,
     pub source: EnvelopeSource,
     pub time: String,
@@ -271,7 +276,7 @@ pub enum ActCall {
     },
     Publish {
         topic: String,
-        schema_version: u32,
+        schema_version: ContractVersion,
         payload: String,
         /// Any positive JSON integer; the bus clamps it to 24 hours (§7.1).
         expires_in_ms: Option<u64>,

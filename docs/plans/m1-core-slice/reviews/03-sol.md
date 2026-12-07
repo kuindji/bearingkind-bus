@@ -495,3 +495,16 @@ Target: `de9588a..ae97029`. Sol confirmed kept declines, `fx()` for both §17.4 
 7. **Medium · unit 03, accepted. §17.4 discarded the hash.** Both proposals assert `proposals[0].contentHash` against the source fixture's `expected.json` (`expectedHash`).
 
 Fixes: commit "03: Sol round 34 fixes".
+
+## Round 35 dispositions
+
+Target: `ae97029..2c2e4d6`. Sol confirmed the optional-grant compatibility rule, the step-8 expiry boundary, the default approve rows and the timely re-declaration; the frozen hashes and 0008 are unchanged. Its report is `reviews/03-sol-round35.md`. Claude checked each finding. All six are accepted.
+
+1. **High · unit 03, accepted. Gap #74's listing cap still stored 65 pending rows.** Replaced by a `Deferred` request state (04): a request revocation, expiry, decline expiry or a returning target would reopen past the cap is kept but not open; the oldest are promoted as the open count drops. Test `revoked_request_deferred_then_promoted`.
+2. **High · unit 03, accepted. The listing cap could hide a required row.** With #1 the listing is no longer capped; an automation's `version` row is never counted or deferred. Test `proposal_64_requests_listed_and_activated`.
+3. **High · unit 03, accepted. Deleting an overdue removal grant stranded its request in `Approved`.** Tick's deletion makes the request `WaitingObject`; a late re-declaration re-resolves it against the new contract. Tests in both orders.
+4. **High · unit 03, accepted (code). Versions had a 32-bit ceiling.** The spec types versions as JSON numbers within its integer profile (≤ 2^53 − 1). `bkbus_types::ContractVersion = u64` now types every schema and entry version in `bkbus-types` and `bkbus-proto` (manifest, contract, grant, catalogue, envelope, wire), and the plans' store, router and wake interfaces use it. Protocol versions (`hello`), counters and `maxPerHour` stay `u32`. Test `versions_above_32_bits_accepted` (2^32 and 2^53 − 1 for a schema version, an entry version and `entryVersions`); without the change it does not compile. Fixture hashes are unchanged.
+5. **Medium · later unit, pre-existing, accepted. Decline expiry had no Tick path.** `prune_request_declines` returns the deleted keys; Tick re-resolves surviving requests in the same transaction; the restart regression is in Task 6's lifecycle tests.
+6. **Medium · unit 03, accepted. Hash checks in 11 were comments.** §17.1's setup asserts each proposal with an `expected.json` (matched by ID); the probe test asserts its hash in code.
+
+Fixes: commit "03: Sol round 35 fixes".

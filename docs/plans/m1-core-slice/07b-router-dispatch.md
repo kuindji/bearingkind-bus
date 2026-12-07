@@ -103,13 +103,13 @@ pub(crate) struct TraceRecord { pub trace_id: String, pub node_id: String,
 
 // authz.rs
 pub(crate) enum Op<'a> {
-    Trigger { topic: &'a str, schema_version: u32, payload: &'a Value },
-    Deliver { sub: &'a SubscriptionView, event_version: u32 },              // payload already validated at publish
-    Wake { participant: &'a str, entry: &'a str, entry_version: Option<u32> /* Some from the API, None hosted */, payload: &'a Value },
+    Trigger { topic: &'a str, schema_version: ContractVersion, payload: &'a Value },
+    Deliver { sub: &'a SubscriptionView, event_version: ContractVersion },              // payload already validated at publish
+    Wake { participant: &'a str, entry: &'a str, entry_version: Option<ContractVersion> /* Some from the API, None hosted */, payload: &'a Value },
     Notify { notification: &'a Value },
     ActionDelivery,                                                        // the notifier, at each action delivery and hosted action admission
 }
-pub(crate) struct Authorized { pub implicit: bool, pub grant: Option<GrantView>, pub version: u32 }
+pub(crate) struct Authorized { pub implicit: bool, pub grant: Option<GrantView>, pub version: ContractVersion }
 pub(crate) struct Denial { pub real: BusError, pub public: BusError /* real, or BusError::masked() */, pub step: u8 }   // 00
 impl Router { pub(crate) fn authorize(s: &NodeSnapshot, caller: &Grantee, op: &Op<'_>, now_ms: i64) -> Result<Authorized, Denial>; }
     // pure, no I/O; now_ms is the turn's wall time: a grant with expiresAt ≤ now_ms fails step 7 even before 07a's expiry tick revokes it.
@@ -281,7 +281,7 @@ Order:
 **Interfaces (produces):**
 ```rust
 pub(crate) struct ListenerQueue { /* VecDeque<Queued>, per-topic byte and count accounting */ }
-pub(crate) struct Queued { pub envelope: DeliveredEnvelope, pub bytes: usize, pub schema_version: u32, pub parent: TraceParent /* Node: the event */,
+pub(crate) struct Queued { pub envelope: DeliveredEnvelope, pub bytes: usize, pub schema_version: ContractVersion, pub parent: TraceParent /* Node: the event */,
     pub queued_at: Instant, pub expires_at_ms: i64 }
 impl ListenerQueue { pub fn push(&mut self, q: Queued, subscribed_topics: usize, limits: &Limits) -> Vec<Queued> /* dropped */;
                      pub fn pop_live(&mut self, now_ms: i64) -> (Option<Queued>, Vec<Queued> /* expired */); }

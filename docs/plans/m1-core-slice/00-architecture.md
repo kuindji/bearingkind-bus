@@ -146,7 +146,8 @@ pub struct TraceInfo { pub trace_id: String, pub hops: u32 }
 pub enum TopicMode { Dispatch, Collect, Pipe }   // "dispatch" | "collect" | "pipe" (§6.2, A); bkbus-proto::manifest re-exports it
 pub struct EventSource { pub participant: String, pub verified: bool }          // B.3 wake source (no node)
 pub struct EnvelopeSource { pub node: String, pub participant: String, pub verified: bool }   // an event's source (§7.1, A, D.1 event-source)
-pub struct DeliveredEnvelope { pub id: String, pub topic: String, pub schema_version: u32, pub mode: TopicMode, pub source: EnvelopeSource,
+pub type ContractVersion = u64;   // a topic schema version or wake-entry contract version: any positive JSON-profile integer (≤ 2^53 − 1); every crate, store row and wire type uses it (Sol 03 round 35 #4)
+pub struct DeliveredEnvelope { pub id: String, pub topic: String, pub schema_version: ContractVersion, pub mode: TopicMode, pub source: EnvelopeSource,
     pub time: String, pub expires_at: String, pub trace: TraceInfo, pub payload: String /* JSON text, projected */ }
 pub struct NotificationAction { pub notification_id: String, pub action_id: String, pub data: Option<String /* JSON text */>, pub trace: TraceInfo }
 pub enum Handler { Dispatch(DeliveredEnvelope), Action(NotificationAction), Collect(DeliveredEnvelope), Pipe(DeliveredEnvelope) }
@@ -165,7 +166,7 @@ pub fn check_grantee_code_size(total: u64) -> Result<(), LoadError>;   // CodeTo
 pub const FRAME_OVERHEAD: u64 = 1 << 20;                       // worker-channel framing allowance (06)
 pub enum ActCall { KvSet { key: String, value: String }, KvDelete { key: String }, KvCompareAndSet { key: String, expected: Option<String>, next: String },
     Wake { participant: String, entry: String, payload: String, idempotency_key: Option<String> },
-    Publish { topic: String, schema_version: u32, payload: String, expires_in_ms: Option<u64> },
+    Publish { topic: String, schema_version: ContractVersion, payload: String, expires_in_ms: Option<u64> },
     Notify { notification: String /* JSON text of Notification */ } }
 pub enum ActReply { Unit, Bool(bool), Id(String) }
 pub enum HostCall { KvGet { key: String }, KvList { prefix: Option<String>, cursor: Option<String>, limit: Option<u32> }, Act(ActCall) }   // logs are FromWorker::Log
@@ -259,7 +260,7 @@ pub fn empty_bundle_hash() -> Hash;
 pub fn content_hash(manifest: &Value, bundle_hash: &Hash) -> Hash;
 pub enum Sym<T> { Declared(T), BusMax, AllCompatible }        // symbolic policy defaults; EffectivePolicy::declared_form() -> Value
 pub use bkbus_proto::{EntryContract, ContractChange};          // defined in bkbus-proto, because Grant.entryContract holds it (03)
-// pub struct EntryContract { pub version: u32, pub schema_hash: Hash, pub doc_hash: Hash, pub max_per_hour: u32,
+// pub struct EntryContract { pub version: ContractVersion, pub schema_hash: Hash, pub doc_hash: Hash, pub max_per_hour: u32,
 //     pub activates: bool, pub wakeable_by: WakeableBy }
 // impl EntryContract { pub fn change_from(&self, old: &EntryContract) -> ContractChange;  // Same | Narrowing (lower maxPerHour, activates off) | Changed (§10.1)
 //                      pub fn contract_hash(&self) -> Hash; }
@@ -514,7 +515,7 @@ Hook rules that cross units (07a's trait lists them all):
 **Wakes (types in 07a's `router/wake_port.rs`; behaviour in 09).** 09's `Wakes` implements `WakePort` (`accept`) and `RouterPart`, and replaces 07a's `StubWakes` in `Node::start`. The types are 07a's so that 07b and 07c compile before 09.
 
 ```rust
-pub struct WakeRequest { pub waker: Grantee, pub participant: String, pub entry: String, pub entry_version: Option<u32> /* Some from the API, None hosted */,
+pub struct WakeRequest { pub waker: Grantee, pub participant: String, pub entry: String, pub entry_version: Option<ContractVersion> /* Some from the API, None hosted */,
     pub payload: Value, pub key: KeySpec, pub origin: TraceParent, pub listener: Option<ChainEntry> }
 pub enum TraceParent { Root, Stale { origin: TokenOrigin, presenter: String }, Token { origin: TokenOrigin, presenter: String, names: Vec<ChainEntry> /* empty from resolve_token; filled by 07b's attach_names */ },
     Node { node_id: String, ctx: TraceContext, names: Vec<ChainEntry> } }

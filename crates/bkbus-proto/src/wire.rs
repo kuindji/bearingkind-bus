@@ -4,7 +4,7 @@
 //! Binary protocol values (commitments, nonces, proofs) are standard padded
 //! base64 strings; decoding them is the caller's job (`bkbus_json::b64`).
 
-use bkbus_types::EventSource;
+use bkbus_types::{ContractVersion, EventSource};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -152,7 +152,7 @@ pub struct ServeParams {
 pub struct ServeEntry {
     pub name: String,
     /// Entry contract versions this component handles (§10.1).
-    pub versions: Vec<u32>,
+    pub versions: Vec<ContractVersion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172,7 +172,7 @@ pub type GrantsChangedParams = GrantsResult;
 #[serde(rename_all = "camelCase")]
 pub struct PublishParams {
     pub topic: String,
-    pub schema_version: u32,
+    pub schema_version: ContractVersion,
     pub payload: Value,
     #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     /// Any positive JSON integer; the bus clamps it to 24 hours (§7.1).
@@ -193,7 +193,7 @@ pub struct PublishResult {
 #[serde(rename_all = "camelCase")]
 pub struct CollectParams {
     pub topic: String,
-    pub schema_version: u32,
+    pub schema_version: ContractVersion,
     pub payload: Value,
     pub strategy: Strategy,
     #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
@@ -234,7 +234,7 @@ pub struct CollectResponse {
 #[serde(rename_all = "camelCase")]
 pub struct PipeParams {
     pub topic: String,
-    pub schema_version: u32,
+    pub schema_version: ContractVersion,
     pub payload: Value,
     #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     /// The caller's overall timeout, any positive JSON integer; the bus takes the minimum with the policy (§8.5).
@@ -281,7 +281,7 @@ pub enum PipeStepStatus {
 pub struct WakeParams {
     pub participant: String,
     pub entry: String,
-    pub entry_version: u32,
+    pub entry_version: ContractVersion,
     pub payload: Value,
     #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub trace_token: Option<String>,
@@ -446,7 +446,7 @@ pub struct WakeDeliveryParams {
     pub wake_delivery_id: String,
     pub wake_id: String,
     pub entry: String,
-    pub entry_version: u32,
+    pub entry_version: ContractVersion,
     pub payload: Value,
     pub source: EventSource,
     pub timeout_ms: u32,

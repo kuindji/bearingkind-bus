@@ -116,7 +116,7 @@ CREATE TABLE grant_revisions (                                            -- eve
 CREATE TABLE requests (
   grantee TEXT NOT NULL, req_key TEXT NOT NULL, request_json TEXT NOT NULL,
   object TEXT,                                                            -- the topic or wake target the request names; NULL for notify
-  state TEXT NOT NULL,                                                    -- pending | waiting-object | forbidden | approved | declined
+  state TEXT NOT NULL,                                                    -- pending | waiting-object | forbidden | approved | declined | deferred (spec-gaps #74)
   reason TEXT,                                                            -- why the request is in its state (updated with the state)
   submitted_reason TEXT,                                                  -- the grantee's own §11.3 reason, as submitted; written only from the manifest or draft, never by a state change
   created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (grantee, req_key));
@@ -343,16 +343,16 @@ fn pairing_declined_since(&self, key_hash: &Hash, since_ms: i64) -> Result<bool,
 
 **Interfaces (produces):**
 ```rust
-pub struct TopicRow { pub name: String, pub publisher: String, pub mode: Mode, pub active_version: Option<u32>, pub removed_at_ms: Option<i64>, pub examples: Option<Value> }
-pub struct TopicVersionRow { pub topic: String, pub schema_version: u32, pub contract_hash: Hash, pub schema_hash: Hash, pub result_schema_hash: Option<Hash>,
+pub struct TopicRow { pub name: String, pub publisher: String, pub mode: Mode, pub active_version: Option<ContractVersion>, pub removed_at_ms: Option<i64>, pub examples: Option<Value> }
+pub struct TopicVersionRow { pub topic: String, pub schema_version: ContractVersion, pub contract_hash: Hash, pub schema_hash: Hash, pub result_schema_hash: Option<Hash>,
     pub field_hashes: BTreeMap<String, Hash>, pub decl: Value, pub first_seen_ms: i64 }
 pub enum VersionWrite { Inserted, Unchanged }
-pub struct EntryRow { pub target: String, pub owner: String, pub active_version: Option<u32>, pub active_contract_hash: Option<Hash>, pub removed_at_ms: Option<i64>, pub examples: Option<Value> }
-pub struct EntryContractRow { pub target: String, pub version: u32, pub seq: u32, pub contract: EntryContract, pub contract_hash: Hash, pub decl: Value, pub recorded_at_ms: i64 }
+pub struct EntryRow { pub target: String, pub owner: String, pub active_version: Option<ContractVersion>, pub active_contract_hash: Option<Hash>, pub removed_at_ms: Option<i64>, pub examples: Option<Value> }
+pub struct EntryContractRow { pub target: String, pub version: ContractVersion, pub seq: u32, pub contract: EntryContract, pub contract_hash: Hash, pub decl: Value, pub recorded_at_ms: i64 }
 pub enum ContractWrite { Inserted, Unchanged, Narrowed }
 pub struct ListenerRow { pub grantee: String, pub listener_id: String, pub code_hash: Hash, pub module_path: String, pub timeout_ms: Option<u64> /* any positive JSON integer (03) */, pub handlers: HandlerSet,
     pub loaded_version: Option<Hash>, pub load_error: Option<String> /* Some: load-failed */ }
-pub struct SubscriptionRow { pub grantee: String, pub listener_id: String, pub topic: String, pub view: String, pub fields: Option<Vec<String>>, pub schema_versions: Vec<u32>, pub reason: Option<String> }
+pub struct SubscriptionRow { pub grantee: String, pub listener_id: String, pub topic: String, pub view: String, pub fields: Option<Vec<String>>, pub schema_versions: Vec<ContractVersion>, pub reason: Option<String> }
 // WriteTx
 fn put_manifest_version(&mut self, participant: &str, label: &str, content_hash: &Hash, manifest: &Value, bundle_hash: &Hash, at_ms: i64) -> Result<(), StoreError>;
 fn put_bundle(&mut self, hash: &Hash, files: &BTreeMap<String, Vec<u8>>) -> Result<(), StoreError>;   // idempotent
@@ -386,7 +386,7 @@ fn topic_versions(&self, name: &str) -> Result<Vec<TopicVersionRow>, StoreError>
 fn topic_highest_version(&self, name: &str) -> Result<Option<u32>, StoreError>;
 fn entry(&self, target: &str) -> Result<Option<EntryRow>, StoreError>;
 fn entries_of(&self, owner: &str) -> Result<Vec<EntryRow>, StoreError>;
-fn entry_contract(&self, target: &str, version: u32) -> Result<Option<EntryContractRow>, StoreError>;   // the latest of that version
+fn entry_contract(&self, target: &str, version: ContractVersion) -> Result<Option<EntryContractRow>, StoreError>;   // the latest of that version
 fn entry_contracts(&self, target: &str) -> Result<Vec<EntryContractRow>, StoreError>;                 // history: by version, then seq
 fn entry_highest_version(&self, target: &str) -> Result<Option<u32>, StoreError>;
 fn listeners(&self) -> Result<Vec<ListenerRow>, StoreError>;
@@ -454,7 +454,7 @@ fn open_proposals(&self) -> Result<Vec<ProposalRow>, StoreError>;               
 ```rust
 pub struct GrantRow { pub grant_id: String, pub grant: bkbus_proto::Grant, pub approved_contract_hash: Option<Hash>,
     pub suspended_reason: Option<String>, pub suspended_until_ms: Option<i64>, pub expires_at_ms: Option<i64> }
-pub enum RequestState { Pending, WaitingObject, Forbidden, Approved, Declined }   // Declined: the owner's disposition, kept with the 30-day decline memory
+pub enum RequestState { Pending, WaitingObject, Forbidden, Approved, Declined, Deferred /* over the pending cap, not listed, promoted as slots open (spec-gaps #74) */ }   // Declined: the owner's disposition, kept with the 30-day decline memory
 pub struct GrantRevisionRow { pub grant_id: String, pub revision: u32, pub grant: bkbus_proto::Grant, pub approved_contract_hash: Option<Hash>,
     pub expires_at_ms: Option<i64>, pub written_at_ms: i64 }
 pub struct RequestRow { pub grantee: String, pub req_key: String, pub request: Value /* Request or subscription-shaped Pending */,
@@ -472,7 +472,7 @@ fn put_request(&mut self, r: &RequestRow, at_ms: i64) -> Result<(), StoreError>;
 fn set_request_state(&mut self, grantee: &str, req_key: &str, state: RequestState, reason: Option<&str>, at_ms: i64) -> Result<(), StoreError>;
 fn delete_request(&mut self, grantee: &str, req_key: &str) -> Result<(), StoreError>;
 fn record_request_decline(&mut self, grantee: &str, req_key: &str, at_ms: i64) -> Result<(), StoreError>;
-fn prune_request_declines(&mut self, before_ms: i64) -> Result<u32, StoreError>;
+fn prune_request_declines(&mut self, before_ms: i64) -> Result<Vec<(String, String)>, StoreError>;   // the (grantee, req_key) of each decline it deleted, so Tick re-resolves the surviving requests in the same transaction
 // ReadTx
 fn grant(&self, grantee: &str, capability: &str, object: &str, view: &str) -> Result<Option<GrantRow>, StoreError>;
 fn grant_by_id(&self, grant_id: &str) -> Result<Option<GrantRow>, StoreError>;

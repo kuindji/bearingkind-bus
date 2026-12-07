@@ -297,7 +297,7 @@ export type ActionDelivery = { action: NotificationAction; traceToken: string; s
 
 **Files:**
 - Create:
-  - `conformance/e2e/lib/bus.ts` additions: `startFixture(name, bus)` (each fixture is a child process speaking stdio JSON lines), `expectedHash(name)` (the `contentHash` of the fixture's `expected.json`), `fx(name)` (stages a shared automation fixture by the README's bundle rule, the same files `automation_fixture` selects: everything except `expected.json`, `Cargo.toml`, `Cargo.lock`, `src/` and `target/`, so the Rust fixture contributes `automation.json` and its built `.wasm`, into a fresh temporary directory, and returns that path; the CLI's directory walk then sees exactly the bundle; where the fixture has `expected.json`, the test asserts the proposal's returned `contentHash` equals it);
+  - `conformance/e2e/lib/bus.ts` additions: `startFixture(name, bus)` (each fixture is a child process speaking stdio JSON lines), `hasExpected(name)` and `expectedHash(name)` (whether the fixture has an `expected.json`, and its `contentHash`), `fx(name)` (stages a shared automation fixture by the README's bundle rule, the same files `automation_fixture` selects: everything except `expected.json`, `Cargo.toml`, `Cargo.lock`, `src/` and `target/`, so the Rust fixture contributes `automation.json` and its built `.wasm`, into a fresh temporary directory, and returns that path; the CLI's directory walk then sees exactly the bundle; where the fixture has `expected.json`, the test asserts the proposal's returned `contentHash` equals it);
   - `conformance/e2e/lib/zip.ts`: a deterministic stored-only (no compression) zip writer (`zlib.crc32`, fixed timestamps, sorted entries), for bundles;
   - `conformance/e2e/fixtures/gmailtray.ts`, `tasktray.ts`, `tasktray-cli.ts`, `taskflow.ts`;
   - `conformance/e2e/mail-to-review.test.ts`.
@@ -321,6 +321,9 @@ async function setup() {
   const gm = await startFixture("gmailtray", bus), tt = await startFixture("tasktray", bus), tf = await startFixture("taskflow", bus);
   const prop = await bus.cli("automation","propose", fx(LUPE), fx("agent-tasks"), fx("review-ready"), "--title","Mail to review");
   assert.equal(prop.proposals.length, 3);
+  const source = { "lupe-mail": LUPE, "agent-tasks": "agent-tasks", "review-ready": "review-ready" };   // proposal ID → fixture
+  for (const p of prop.proposals)
+    if (hasExpected(source[p.id])) assert.equal(p.contentHash, expectedHash(source[p.id]));   // lupe-mail-rust has no expected.json (its .wasm is built)
   const [req] = (await bus.cli("dev","requests")).filter(r => r.kind === "automation-group");
   assert.ok(req.rows.every(r => r.state === "open" && r.approvable));
   await approve(bus, req);                                                // DevRowDecision { index, shown } per row; throws on a stale row
@@ -466,7 +469,10 @@ test("§17.4 an agent connects two apps", async () => {
   assert.deepEqual(w.payload, { title: "Re: invoice", notes: "Gmail thread t_1" });
 });
 test("§17.4 the handler never receives fromAddress", async () => {   // §7.2 field subset, on the real path
-  // propose starred-to-task-probe the same way and assert prop.proposals[0].contentHash === expectedHash("starred-to-task-probe"), approve with the driver, publish one starred mail
+  const dir = await agent.writeAutomation("starred-to-task-probe");
+  const prop = await agent.run("automation","propose", dir);
+  assert.equal(prop.proposals[0].contentHash, expectedHash("starred-to-task-probe"));
+  // approve with the driver, publish one starred mail
   assert.equal((await tt.nextWake(5000)).payload.notes, "subject,threadId");
 });
 ```

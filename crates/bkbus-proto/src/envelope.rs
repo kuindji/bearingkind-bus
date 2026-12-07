@@ -1,7 +1,7 @@
 //! Events, notifications and notification actions (Appendix A, §7.1, §10.4).
 
 use bkbus_json::JsonError;
-use bkbus_types::{EnvelopeSource, NotificationAction, TopicMode, TraceInfo};
+use bkbus_types::{ContractVersion, EnvelopeSource, NotificationAction, TopicMode, TraceInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -16,7 +16,7 @@ use crate::trace::ChainEntry;
 pub struct Envelope {
     pub id: String,
     pub topic: String,
-    pub schema_version: u32,
+    pub schema_version: ContractVersion,
     pub mode: TopicMode,
     pub source: EnvelopeSource,
     pub time: String,

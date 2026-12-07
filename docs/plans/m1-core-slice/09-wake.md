@@ -78,8 +78,8 @@ The hosted path needs no change: 07b's `HostCall` arm already builds `WakeReques
 `pub(crate) struct Wakes`, implementing `WakePort` and `RouterPart`. Internal (`pub(crate)`):
 
 ```rust
-pub(crate) struct Bound { pub version: u32, pub contract_hash: Hash }        // active at acceptance
-pub(crate) struct WakeRec { wake_id, waker: Grantee, participant, entry, req_entry_version: Option<u32>, payload: Value,
+pub(crate) struct Bound { pub version: ContractVersion, pub contract_hash: Hash }        // active at acceptance
+pub(crate) struct WakeRec { wake_id, waker: Grantee, participant, entry, req_entry_version: Option<ContractVersion>, payload: Value,
     key: Option<(WakeScope, KeyName)>, bound: Bound, ctx: TraceContext, chain_names: Vec<ChainEntry> /* Derived.names from step 10 (c): the names of ctx.chain, in order */, accepted_at: Instant,
     ever_delivered: bool, state: Held | ReofferPending | InFlight { delivery_id, conn, ack_deadline: Instant } }
 pub(crate) fn render_key(k: &KeySpec) -> Option<String>;   // the delivered idempotencyKey
