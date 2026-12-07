@@ -406,3 +406,42 @@ fn extras_by_formula() {
     let alias = compile(&map, "bundle:/a.json", RootKind::WakeEntry).unwrap();
     assert_eq!(run(&alias, &json!("x")), (Ok(()), 1));
 }
+
+#[test]
+fn deep_ref_chain_does_not_overflow() {
+    // root -items-> a0 -$ref-> a1 … a1799 -$ref-> root: every cycle consumes
+    // input, so it registers; 32 nested arrays then nest about 57 600
+    // applications, inside the meter.
+    let n = 1_800;
+    let mut defs = serde_json::Map::new();
+    for i in 0..n {
+        let next = if i + 1 == n {
+            "#".to_owned()
+        } else {
+            format!("#/$defs/a{}", i + 1)
+        };
+        defs.insert(format!("a{i}"), json!({ "$ref": next }));
+    }
+    let s = schema(json!({"items": {"$ref": "#/$defs/a0"}, "$defs": defs}));
+    let inst = parsed(&nested_arrays(32));
+    let (r, c) = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || run(&s, &inst))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(r, Ok(()));
+    assert!(c > 50_000, "{c}");
+}
+
+#[test]
+fn unique_items_by_canonical_form() {
+    assert!(!ok(
+        json!({"uniqueItems": true}),
+        parsed(r#"[{"a":1,"b":[2.0]},{"b":[2],"a":1.0}]"#)
+    ));
+    assert!(ok(
+        json!({"uniqueItems": true}),
+        parsed(r#"[{"a":1},{"a":"1"},1,"1",[1]]"#)
+    ));
+}

@@ -55,6 +55,9 @@ pub enum ValidationError {
 }
 
 const MAX_INSTANCE_DEPTH: usize = 32;
+/// Stack growth: when less than this is left, continue on a new segment.
+const RED_ZONE: usize = 128 * 1024;
+const STACK_SEGMENT: usize = 2 * 1024 * 1024;
 
 /// The first failure found, in evaluation order.
 type Failure = (String, &'static str);
@@ -166,6 +169,16 @@ impl Eval<'_> {
 
     /// Applies the schema at `loc` (value `schema`) to `inst`.
     fn apply(&mut self, loc: &Loc, schema: &Value, inst: &Value, path: &str) -> Outcome {
+        // Cycles that consume no input are rejected at registration, but an
+        // acyclic `$ref` chain repeated at every instance level can still nest
+        // applications as deep as the meter allows (about one per step). Grow
+        // the stack on the heap instead of overflowing it.
+        stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || {
+            self.apply_here(loc, schema, inst, path)
+        })
+    }
+
+    fn apply_here(&mut self, loc: &Loc, schema: &Value, inst: &Value, path: &str) -> Outcome {
         let obj = match schema {
             Value::Bool(true) => return Ok(None),
             Value::Bool(false) => return Ok(fail(path, "false")),
@@ -288,12 +301,13 @@ impl Eval<'_> {
             "uniqueItems" => match (inst, value) {
                 (Value::Array(a), Value::Bool(true)) => {
                     let n = a.len() as u64;
+                    // The charge is the spec's, one step per pair. The work is
+                    // linear in the array's bytes: equal by value is equal in
+                    // canonical form for profile values (`1.0` and `1` both
+                    // serialize as `1`).
                     self.meter.charge(n * n.saturating_sub(1) / 2)?;
-                    let unique = a
-                        .iter()
-                        .enumerate()
-                        .all(|(i, x)| a[i + 1..].iter().all(|y| !json_eq(x, y)));
-                    bad(unique)
+                    let mut seen = std::collections::HashSet::with_capacity(a.len());
+                    bad(a.iter().all(|x| seen.insert(bkbus_json::canonical(x))))
                 }
                 _ => None,
             },
@@ -416,6 +430,9 @@ impl Eval<'_> {
                         .and_then(Value::as_object)
                         .map_or(Vec::new(), |p| p.keys().collect());
                     let mut r = None;
+                    // The pattern matches here are not charged again: the
+                    // sibling `patternProperties` charges every (pattern, name)
+                    // pair of this application, so this work is at most that.
                     for (name, member) in m {
                         let covered = named.is_some_and(|n| n.contains_key(name))
                             || patterns.iter().any(|p| self.regex(loc, p).is_match(name));
