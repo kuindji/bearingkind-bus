@@ -188,8 +188,10 @@ fn requests_checked() {
     m["requests"] = json!([
         {"capability": "trigger", "topic": "com.x.y/t", "reason": "r"},
         {"capability": "wake", "target": "dev.taskflow/agent.run", "entryVersions": [1, 2], "reason": "r"},
+        {"capability": "wake", "target": "dev.taskflow/other.run", "entryVersions": [1, 1], "reason": "r"},
         {"capability": "notify", "reason": "r"}
     ]);
+    // A repeated version is membership, not an error (Sol 03 round 30 #3).
     validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap();
     for bad in [
         json!({"capability": "wake", "target": "owner/x/y", "reason": "r"}),

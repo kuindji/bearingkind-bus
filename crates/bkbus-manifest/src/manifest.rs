@@ -397,9 +397,6 @@ pub(crate) fn validate_requests(requests: Option<&Vec<Request>>) -> Result<(), B
                     if v.contains(&0) {
                         return Err(bad(&vat, "versions start at 1"));
                     }
-                    if v.iter().collect::<BTreeSet<_>>().len() != v.len() {
-                        return Err(bad(&vat, "a version is listed twice"));
-                    }
                 }
             }
             Request::Notify { .. } => {}

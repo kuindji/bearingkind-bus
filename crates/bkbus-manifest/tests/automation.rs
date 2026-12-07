@@ -190,7 +190,6 @@ fn subscription_shapes() {
     for (key, bad) in [
         ("schemaVersions", json!([])),
         ("schemaVersions", json!([0])),
-        ("schemaVersions", json!([1, 1])),
         ("fields", json!(["subject", "subject"])),
         ("view", json!("Headers")),
         ("topic", json!("mail.starred")),
@@ -203,6 +202,10 @@ fn subscription_shapes() {
     m["subscribe"][0]["view"] = json!("full");
     validate_automation(with_index(&m), &ManifestLimits::default()).unwrap();
     m["subscribe"][0]["fields"] = json!([]); // a subset of any view (§7.2)
+    validate_automation(with_index(&m), &ManifestLimits::default()).unwrap();
+    // A repeated version is membership, not an error (Sol 03 round 30 #3).
+    let mut m = starred();
+    m["subscribe"][0]["schemaVersions"] = json!([1, 1]);
     validate_automation(with_index(&m), &ManifestLimits::default()).unwrap();
 }
 

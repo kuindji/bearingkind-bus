@@ -322,7 +322,7 @@ The amendment states, from the rows of `spec-gaps.md`:
 
 **Interfaces:** the `dev_*` methods of 00's `OwnerOps` block, each a pass-through to the `Node` command of the same name (07a, 07c). Types, `ShownHashes` shapes and row states are 00's "Owner wire types"; the rules are 00's contract "Approval binding", implemented by 07a:
 - `dev_requests` returns `Node::dev_requests()` unchanged. That command is the one merge point: 07a's `Consent`, `AutomationGroup`, `LaunchTarget` and `Rename` requests, and 08b's `Pairing` and `PairingConflict` requests through 07a's `ext(08b)` merge once 08b is merged. `OwnerOps` adds no rows and merges nothing.
-- `dev_decide(DevDecision)` passes the decision, with each `DevRowDecision { index, shown }`, unchanged to `Node::dev_decide`, whose transaction recomputes each decided row's value for the decision as submitted and compares canonical forms. It returns `DevDecideResult { applied, stale, activated }` unchanged. A decision on a `Pairing`, `PairingConflict` or `LaunchTarget` request, or one naming a row with `approvable: false`, is `not-permitted` (07a).
+- `dev_decide(DevDecision)` passes the decision, with each `DevRowDecision { index, shown }`, unchanged to `Node::dev_decide`, and returns `DevDecideResult { applied, stale, activated }` unchanged. Comparison, ordering and eligibility are 07a Task 5's alone (compare against the current display first; eligibility applies to approvals only, so a forbidden row can still be declined); 10a adds no check.
 - `dev_activate_action`, `dev_inbox`, `dev_trace` (07c) and `dev_resume` (07a) forward unchanged.
 - `dev_confirm_pairing` is a stub, because 08b is not a dependency of this unit:
 

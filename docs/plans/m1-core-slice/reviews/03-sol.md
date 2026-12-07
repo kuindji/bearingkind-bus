@@ -429,3 +429,17 @@ Target: `5b94903..c5a0927`. Sol confirmed listener-ID propagation, implicit own 
 6. **Medium · later unit, pre-existing, accepted. The catalogue test compared an enum to a string.** It compares `TriggerableBy::PublisherOnly` and finds TaskTray by ID.
 
 Fixes: commit "03: Sol round 29 fixes".
+
+## Round 30 dispositions
+
+Target: `c5a0927..b152f68`. Sol confirmed the submitted-reason storage, the view-hash test and the typed catalogue assertion. Its report is `reviews/03-sol-round30.md`. Claude checked each finding. All seven are accepted.
+
+1. **High · unit 03, accepted. Re-approval used a narrower view predicate than dispatch.** Listing and approval use 07b step 6's predicate (the named view or `full`). Tests: `["headers", "full"]` → `["full"]` stays re-approvable; → `[]` is forbidden.
+2. **High · unit 03, accepted. The ownership rule read installed entries.** `derive_requests` takes `OwnObjects`, the incoming manifest's or draft's complete own topics and entries; registration derives once, counts that result and stores the same dispositions. Tests `own_wake_request_not_counted` (an entry declared for the first time), `dropped_own_entry_wake_counts`.
+3. **High · unit 03, accepted (code). Repeated versions were refused.** The spec and 03's plan require only non-empty lists of versions ≥ 1; the uniqueness check was an addition of Claude's. `schemaVersions` and `entryVersions` accept repeats (kept as submitted for the content hash); 03's plan says so. Tests: `[1, 1]` in a subscription and in a `wake` request are accepted.
+4. **Medium · unit 03, accepted. B's live publish needs hosted `act.publish`.** The assertions move to 07b Task 5 (`revised_and_dropped_own_topic_live`), with an admitted invocation and an explicit `trigger` grant; Task 4 keeps the queue assertion.
+5. **Medium · unit 03, accepted. The submitted-reason test had no runnable home.** It is in Task 5's `approval.rs`; `seed_pending_subscription` takes the reason.
+6. **Medium · later unit, pre-existing, accepted. The notify-only test's request had no reason.** It has one.
+7. **Medium · later unit, pre-existing, accepted. 10a restated decision ordering wrongly.** 10a forwards the decision and defers comparison, ordering and eligibility to 07a (eligibility for approvals only).
+
+Fixes: commit "03: Sol round 30 fixes".

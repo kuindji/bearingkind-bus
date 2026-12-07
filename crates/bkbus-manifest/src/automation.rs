@@ -48,9 +48,8 @@ fn check_subscriptions(id: &str, subs: &[Subscription]) -> Result<(), BusError> 
         if s.schema_versions.contains(&0) {
             return Err(bad(&vat, "versions start at 1"));
         }
-        if s.schema_versions.iter().collect::<BTreeSet<_>>().len() != s.schema_versions.len() {
-            return Err(bad(&vat, "a version is listed twice"));
-        }
+        // A repeated version changes no membership; the array is kept as
+        // submitted, for the content hash.
         match &s.reason {
             Some(r) => check_display("reason", r, MAX_REASON).map_err(at_path(&format!("{at}/reason")))?,
             None if s.topic.starts_with(&own_prefix) => {}
