@@ -20,3 +20,5 @@ regex = "1"
 regex-syntax = "0.8"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 stacker = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+unicode-security = "0.1"

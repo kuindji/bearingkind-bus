@@ -1,0 +1,78 @@
+use bkbus_manifest::*;
+use bkbus_proto::ErrorCode;
+
+fn ok(kind: IdKind, s: &str) -> bool {
+    match check_identifier(kind, s) {
+        Ok(()) => true,
+        Err(e) => {
+            assert_eq!(e.code, ErrorCode::InvalidManifest);
+            false
+        }
+    }
+}
+
+#[test]
+fn participant_ids() {
+    for good in ["com.bearingkind.tasktray", "A1.b_c-d", "dev.taskflow", &format!("a.{}", "b".repeat(126))] {
+        assert!(ok(IdKind::ParticipantId, good), "{good}");
+    }
+    let long = format!("a.{}", "b".repeat(127));
+    for bad in ["bus", "owner", "com", ".com", "com.", "com..x", "com.bear/x", "com.ü", "a_b.c", "@a.b", "a.b c", "", &long] {
+        assert!(!ok(IdKind::ParticipantId, bad), "{bad}");
+    }
+}
+
+#[test]
+fn local_names() {
+    for good in ["task.created", "agent.run", "a", "0", "a-b_c.d", &"a".repeat(64)] {
+        assert!(ok(IdKind::LocalName, good), "{good}");
+    }
+    let long = "a".repeat(65);
+    for bad in ["Task", ".x", "-x", "_x", "a/b", "a b", "", "é", "a\u{0}", &long] {
+        assert!(!ok(IdKind::LocalName, bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn topic_names() {
+    for good in ["com.bearingkind.gmailtray/mail.received", "owner/lupe-mail/x", "bus/loop.detected"] {
+        assert!(ok(IdKind::TopicName, good), "{good}");
+    }
+    for bad in ["owner/x", "bus/", "com.x/", "com/x", "owner/x/y/z", "owner/X/y", "a.b/c/d", "/x", "a.b/C"] {
+        assert!(!ok(IdKind::TopicName, bad), "{bad}");
+    }
+    assert_eq!(split_topic("bus/loop.detected"), Some(TopicOwner::Bus { local: "loop.detected" }));
+    assert_eq!(split_topic("owner/lupe-mail/x"), Some(TopicOwner::Automation { id: "lupe-mail", local: "x" }));
+    assert_eq!(
+        split_topic("com.bearingkind.gmailtray/mail.received"),
+        Some(TopicOwner::Participant { id: "com.bearingkind.gmailtray", local: "mail.received" })
+    );
+    assert_eq!(split_topic("owner/x"), None);
+}
+
+#[test]
+fn wake_targets() {
+    assert!(ok(IdKind::WakeTarget, "dev.taskflow/agent.run"));
+    for bad in ["owner/x/y", "owner/x", "bus/x", "dev.taskflow", "dev.taskflow/", "dev.taskflow/a/b"] {
+        assert!(!ok(IdKind::WakeTarget, bad), "{bad}");
+    }
+}
+
+#[test]
+fn sanitize_strips_controls_and_bidi() {
+    assert_eq!(sanitize_display("a\u{202E}b\u{0007}c\u{2066}", 64), "abc");
+    assert_eq!(sanitize_display("x\u{061C}\u{200E}\u{200F}\u{202A}\u{2069}\n\u{7F}\u{85}y", 64), "xy");
+    let s: String = "é".repeat(70);
+    assert_eq!(sanitize_display(&s, 64).chars().count(), 64);
+    assert!(check_display("name", &"é".repeat(64), 64).is_ok());
+    let e = check_display("name", &"é".repeat(65), 64).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidManifest);
+}
+
+#[test]
+fn skeleton_folds_confusables() {
+    let latin = name_skeleton("TaskTray");
+    assert_eq!(name_skeleton("\u{0422}askTray"), latin, "Cyrillic capital Te");
+    assert_eq!(name_skeleton("tasktray"), latin);
+    assert_ne!(name_skeleton("TaskTrap"), latin);
+}

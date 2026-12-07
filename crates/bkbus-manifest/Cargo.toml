@@ -1,0 +1,23 @@
+[package]
+name = "bkbus-manifest"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Manifest, automation and bundle validation: identifiers, display strings, bundles and their hashes, policy defaults, contract hashes"
+
+[dependencies]
+bkbus-json = { path = "../bkbus-json" }
+bkbus-schema = { path = "../bkbus-schema" }
+bkbus-proto = { path = "../bkbus-proto" }
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+unicode-security.workspace = true
+
+[dev-dependencies]
+zip.workspace = true
+
+[features]
+# Fixture loaders (`bkbus_manifest::testing`) for 07a–c, 09, 10a, 10b.
+testing = []
