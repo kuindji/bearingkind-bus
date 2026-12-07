@@ -19,7 +19,7 @@ impl CompiledSchema {
     /// the view schema under its `view:` key (decision 6).
     pub fn hash(&self) -> Hash {
         let input = match &self.view {
-            Some(v) => self.view_input(v),
+            Some(v) => self.view_input(&v.value),
             None => self.hash_input(&self.root),
         };
         bkbus_json::canonical_hash(&pairs(input))

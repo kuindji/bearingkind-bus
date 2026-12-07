@@ -4,11 +4,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use regex::bytes::Regex;
 use serde_json::Value;
 
 use crate::SchemaError;
 use crate::check;
+use crate::program::{self, Node, NodeId, Program};
 use crate::resource::ResourceMap;
 use crate::uri::{Loc, key, parse_insert_uri, resolve_ref};
 
@@ -28,17 +28,30 @@ pub struct CompiledSchema {
     /// The resolved root: root aliases followed (decision 8). For a view,
     /// the topic's resolved root.
     pub(crate) root: Loc,
-    /// A view's derived schema value (Task 5); `None` for a schema.
-    pub(crate) view: Option<Arc<Value>>,
+    /// The resolved root's node.
+    pub(crate) root_id: NodeId,
+    /// A view (Task 5); `None` for a schema.
+    pub(crate) view: Option<Arc<View>>,
+}
+
+/// A view's derived schema value, and its root node, whose `properties`
+/// point at the topic's own nodes.
+#[derive(Debug)]
+pub(crate) struct View {
+    pub(crate) value: Value,
+    pub(crate) node: Node,
 }
 
 #[derive(Debug)]
 pub(crate) struct Inner {
     /// The checked resources, whole.
     pub(crate) map: ResourceMap,
-    pub(crate) regexes: HashMap<(Loc, String), Regex>,
     /// Each `$ref`'s target, by the schema position that holds it.
     pub(crate) refs: HashMap<Loc, Loc>,
+    /// What validation runs on.
+    pub(crate) program: Program,
+    /// Each schema position's node.
+    pub(crate) ids: HashMap<Loc, NodeId>,
 }
 
 const ROOT_KEYWORDS: &[&str] = &[
@@ -72,13 +85,17 @@ pub fn compile(
     if kind == RootKind::Payload {
         topic_root_rule(&root, checked.map.get(&root).expect("checked"))?;
     }
+    let (program, ids) = program::build(&checked.map, &checked.refs, checked.regexes);
+    let root_id = *ids.get(&root).expect("the root is a checked position");
     Ok(CompiledSchema {
         inner: Arc::new(Inner {
             map: checked.map,
-            regexes: checked.regexes,
             refs: checked.refs,
+            program,
+            ids,
         }),
         root,
+        root_id,
         view: None,
     })
 }
@@ -129,7 +146,7 @@ impl CompiledSchema {
     /// The value validation starts from: the view's, or the resolved root's.
     pub(crate) fn root_value(&self) -> &Value {
         match &self.view {
-            Some(v) => v,
+            Some(v) => &v.value,
             None => self.topic_root_value(),
         }
     }

@@ -1,13 +1,14 @@
 //! View schemas (§6.4 "View schema", amendment 0004 decision 6) and the
 //! Appendix E export.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
 use crate::SchemaError;
-use crate::compile::CompiledSchema;
+use crate::compile::{CompiledSchema, View};
+use crate::program::Builder;
 use crate::uri::{Loc, encode};
 
 impl CompiledSchema {
@@ -50,10 +51,20 @@ impl CompiledSchema {
             );
         }
         view.insert("additionalProperties".into(), Value::Bool(false));
+        let value = Value::Object(view);
+        // Built at the topic's root, so the copied fields are the topic's
+        // own nodes. The view object holds no `$ref` and no pattern.
+        let node = Builder {
+            ids: &self.inner.ids,
+            refs: &self.inner.refs,
+            regex_ids: &HashMap::new(),
+        }
+        .node(&self.root, &value);
         Ok(CompiledSchema {
             inner: Arc::clone(&self.inner),
             root: self.root.clone(),
-            view: Some(Arc::new(Value::Object(view))),
+            root_id: self.root_id,
+            view: Some(Arc::new(View { value, node })),
         })
     }
 
@@ -75,7 +86,7 @@ impl CompiledSchema {
         let mut resources = BTreeMap::new();
         match &self.view {
             Some(v) => {
-                resources.insert(self.view_key(), (**v).clone());
+                resources.insert(self.view_key(), v.value.clone());
                 for l in self.whole_resources(self.view_closure()) {
                     resources.insert(resource_uri(&l), whole(&l));
                 }
@@ -136,7 +147,7 @@ mod tests {
     }
 
     fn keys(s: &crate::CompiledSchema) -> Vec<String> {
-        s.view_input(s.view.as_ref().unwrap())
+        s.view_input(&s.view.as_ref().unwrap().value)
             .into_iter()
             .map(|p| p.0)
             .collect()
@@ -161,7 +172,7 @@ mod tests {
         let v = fixture("pa")
             .view(&["doc".to_owned(), "b".to_owned()])
             .unwrap();
-        let input = v.view_input(v.view.as_ref().unwrap());
+        let input = v.view_input(&v.view.as_ref().unwrap().value);
         assert_eq!(input[0].0, "view:bundle:/schemas/pair.json#/$defs/a");
         let doc = input
             .iter()

@@ -655,3 +655,109 @@ fn per_step_work_is_bounded() {
         started.elapsed()
     );
 }
+
+/// Three levels of `allOf`, each `w` `$ref`s to the next, over the leaf `k`:
+/// `k` is applied `w³` times. The cost is `fan_cost(w) + w³ × cost(k)`.
+fn fan(k: Value, w: usize) -> CompiledSchema {
+    schema(json!({"$defs": {"k": k,
+        "f": {"allOf": vec![json!({"$ref": "#/$defs/k"}); w]},
+        "g": {"allOf": vec![json!({"$ref": "#/$defs/f"}); w]}},
+        "allOf": vec![json!({"$ref": "#/$defs/g"}); w]}))
+}
+
+fn fan_cost(w: u64) -> u64 {
+    // Each level: `allOf`, its branches, their `$ref`s.
+    (1 + 2 * w) + w * (1 + 2 * w) + w * w * (1 + 2 * w)
+}
+
+/// Runs `inst` and fails when the run takes more than `limit` seconds.
+fn timed(s: &CompiledSchema, inst: &Value, limit: u64) -> (Result<(), ValidationError>, u64) {
+    let started = std::time::Instant::now();
+    let r = run(s, inst);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(limit),
+        "{:?}",
+        started.elapsed()
+    );
+    r
+}
+
+#[test]
+fn compiled_validation_work() {
+    // Sol 02 round 2, findings 1, 2 and 4: work the old evaluator did without
+    // charging it, each reached tens of thousands of times inside the budget.
+    assert_eq!(fan_cost(30) + 27_000, 83_791);
+    assert_eq!(fan_cost(25) + 15_625 * 2, 64_451);
+
+    // A `prefixItems` of 12 000 `true` entries: nothing per constant entry.
+    let s = fan(json!({"prefixItems": vec![true; 12_000]}), 30);
+    assert_eq!(timed(&s, &json!(vec![0; 12_000]), 2), (Ok(()), 83_791));
+
+    // 3 000 `patternProperties` on `{}`: nothing per pattern.
+    let pp: serde_json::Map<String, Value> = (0..3_000)
+        .map(|i| (char::from_u32(0x4E00 + i).unwrap().to_string(), json!(true)))
+        .collect();
+    let s = fan(json!({"patternProperties": pp}), 30);
+    assert_eq!(timed(&s, &json!({}), 2), (Ok(()), 83_791));
+
+    // `contains` under a 48 000-byte name: the discarded item failures render
+    // no path.
+    let long = "n".repeat(48_000);
+    let contains = |min: u64| {
+        schema(
+            json!({"properties": {long.clone(): {"allOf": vec![json!({"$ref": "#/$defs/c"}); 16]}},
+            "$defs": {"c": {"contains": {"type": "string"}, "minContains": min}}}),
+        )
+    };
+    let inst = json!({long.clone(): vec![0; 5_000]});
+    // properties + 750 name steps, allOf + 16 branches, 16 × ($ref, contains,
+    // minContains, 5 000 `type`s).
+    assert_eq!(
+        timed(&contains(0), &inst, 2),
+        (Ok(()), 1 + 750 + 17 + 16 * 5_003)
+    );
+    // The one reported failure is rendered once, in full.
+    assert_eq!(
+        timed(&contains(1), &inst, 2).0,
+        invalid(&format!("/{long}"), "contains")
+    );
+
+    // An empty `enum` never sizes the instance.
+    let s = fan(json!({"not": {"enum": []}}), 25);
+    assert_eq!(timed(&s, &json!("x".repeat(60_000)), 2), (Ok(()), 64_451));
+
+    // A pattern with 60 000 leading zeros is looked up by ID.
+    let p = format!("^\\x{{{}61}}$", "0".repeat(60_000));
+    let s = fan(json!({"pattern": p}), 25);
+    assert_eq!(timed(&s, &json!("a"), 2), (Ok(()), 64_451));
+}
+
+#[test]
+fn quiet_children_keep_reported_failures() {
+    // Failures inside discarded children never become the reported one; the
+    // first failure in evaluation order still is.
+    let s = json!({"properties": {
+        "a": {"anyOf": [{"type": "string"}, {"minimum": 5}]},
+        "b": {"not": {"type": "integer"}},
+        "c": {"if": {"type": "string"}, "else": {"maximum": 0}},
+        "d": {"contains": {"type": "string"}}}});
+    let r = |inst: Value| run(&schema(s.clone()), &inst).0;
+    assert_eq!(r(json!({"a": 1, "b": 1})), invalid("/a", "anyOf"));
+    assert_eq!(r(json!({"a": 6, "b": 1})), invalid("/b", "not"));
+    assert_eq!(r(json!({"c": 1, "b": 1})), invalid("/b", "not"));
+    assert_eq!(r(json!({"c": 1})), invalid("/c", "maximum"));
+    assert_eq!(r(json!({"d": [1, 2], "c": 1})), invalid("/c", "maximum"));
+    assert_eq!(r(json!({"d": [1, 2]})), invalid("/d", "contains"));
+    // `allOf` reports its first failing branch; later failures are quiet.
+    let s = schema(json!({"allOf": [{"required": ["x"]}, {"type": "string"}]}));
+    assert_eq!(run(&s, &json!({})).0, invalid("", "required"));
+    // A `false` entry of `prefixItems` fails in its place among the others.
+    let s = schema(json!({"prefixItems": [true, {"type": "string"}, false, {"type": "string"}]}));
+    assert_eq!(run(&s, &json!([0, 1, 2, 3])).0, invalid("/1", "type"));
+    assert_eq!(run(&s, &json!([0, "1", 2, 3])).0, invalid("/2", "false"));
+    assert_eq!(run(&s, &json!([0, "1", 2, "3"])).0, invalid("/2", "false"));
+    assert!(ok(
+        json!({"prefixItems": [true, {"type": "string"}, false]}),
+        json!([0, "1"])
+    ));
+}

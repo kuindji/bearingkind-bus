@@ -5,13 +5,19 @@
 //! so the evaluator never short-circuits a branch. It stops early only with
 //! `StepLimit`. Validation starts at the resolved root, so a root alias
 //! costs nothing.
+//!
+//! It runs on the compiled `Program`. Only the first failure in evaluation
+//! order is reported, so its path is rendered once; everything evaluated
+//! after it, and every child whose failure its parent discards (`contains`,
+//! `anyOf`, `oneOf`, `not`, the `if` condition), runs quietly, without paths.
 
 use serde_json::{Map, Number, Value};
 
 use crate::compile::CompiledSchema;
 use crate::decimal;
-use crate::keywords;
-use crate::uri::Loc;
+use crate::program::{
+    Cmp, Comb, Kw, Measure, Node, NodeId, ObjNode, Program, RegexId, name_steps, steps_for,
+};
 
 /// The work budget for one instance (§6.4: 100 000 per instance).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,10 +65,8 @@ const MAX_INSTANCE_DEPTH: usize = 32;
 const RED_ZONE: usize = 128 * 1024;
 const STACK_SEGMENT: usize = 2 * 1024 * 1024;
 
-/// The first failure found, in evaluation order.
-type Failure = (String, &'static str);
-/// `Ok(None)` valid, `Ok(Some(f))` invalid, `Err(StepLimit)`.
-type Outcome = Result<Option<Failure>, ValidationError>;
+/// `Ok(true)` valid, `Ok(false)` invalid, `Err(StepLimit)`.
+type Valid = Result<bool, ValidationError>;
 
 impl CompiledSchema {
     /// Validates `instance` at §11.5 step 9.
@@ -74,40 +78,35 @@ impl CompiledSchema {
         if bkbus_json::depth(instance) > MAX_INSTANCE_DEPTH {
             return Err(ValidationError::TooDeep);
         }
-        let root = self.root.clone();
-        // A view's fields sit at the topic's own locations, so references
-        // inside them resolve against the original resources (decision 6).
-        let schema = self.root_value();
         let mut ev = Eval {
-            schema: self,
+            program: &self.inner.program,
             meter,
+            failure: None,
         };
-        match ev.apply(&root, schema, instance, &Path::Root)? {
-            None => Ok(()),
-            Some((instance_path, keyword)) => Err(ValidationError::Invalid {
-                instance_path,
-                keyword,
-            }),
+        let valid = match &self.view {
+            Some(v) => ev.node(&v.node, instance, &Path::Root, true)?,
+            None => ev.sub(self.root_id, instance, &Path::Root, true)?,
+        };
+        if valid {
+            return Ok(());
         }
+        let (instance_path, keyword) = ev.failure.expect("a loud failure is recorded");
+        Err(ValidationError::Invalid {
+            instance_path,
+            keyword,
+        })
     }
 }
 
 struct Eval<'a> {
-    schema: &'a CompiledSchema,
+    program: &'a Program,
     meter: &'a mut StepMeter,
+    /// The first failure in evaluation order, rendered.
+    failure: Option<(String, &'static str)>,
 }
 
-fn steps_for(bytes: usize) -> u64 {
-    (bytes as u64).div_ceil(64).max(1)
-}
-
-/// The charge for looking up one member name (amendment 0007).
-fn name_steps(name: &str) -> u64 {
-    steps_for(name.len())
-}
-
-/// An instance location, built as a chain and written out only for a
-/// failure, so a successful application costs no path work.
+/// An instance location, built as a chain and written out only for the
+/// reported failure.
 #[derive(Clone, Copy)]
 enum Path<'a> {
     Root,
@@ -138,17 +137,6 @@ impl Path<'_> {
     }
 }
 
-fn fail(path: &Path<'_>, kw: &'static str) -> Option<Failure> {
-    Some((path.render(), kw))
-}
-
-/// Keeps the first failure.
-fn first(acc: &mut Option<Failure>, next: Option<Failure>) {
-    if acc.is_none() {
-        *acc = next;
-    }
-}
-
 /// JSON equality by value (`1.0 == 1`).
 pub(crate) fn json_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
@@ -173,514 +161,365 @@ fn is_integer(n: &Number) -> bool {
     n.is_i64() || n.is_u64() || num(n).fract() == 0.0
 }
 
-fn type_matches(name: &str, v: &Value) -> bool {
-    match name {
-        "null" => v.is_null(),
-        "boolean" => v.is_boolean(),
-        "object" => v.is_object(),
-        "array" => v.is_array(),
-        "number" => v.is_number(),
-        "string" => v.is_string(),
-        "integer" => v.as_number().is_some_and(is_integer),
-        _ => false,
+/// The instance's `keywords::TYPE_NAMES` bits (an integer is a number too).
+fn type_bits(v: &Value) -> u8 {
+    match v {
+        Value::Null => 1,
+        Value::Bool(_) => 1 << 1,
+        Value::Object(_) => 1 << 2,
+        Value::Array(_) => 1 << 3,
+        Value::Number(n) => (1 << 4) | if is_integer(n) { 1 << 6 } else { 0 },
+        Value::String(_) => 1 << 5,
     }
 }
 
-fn static_name(kw: &str) -> &'static str {
-    keywords::KEYWORDS
-        .iter()
-        .find(|(n, _, _)| *n == kw)
-        .map_or("unknown", |(n, _, _)| n)
+/// `[pattern][name]` matches of one application, row by row.
+struct Matches {
+    patterns: usize,
+    names: usize,
+    hits: Vec<bool>,
 }
 
-impl Eval<'_> {
-    fn regex(&self, loc: &Loc, pattern: &str) -> &regex::bytes::Regex {
-        self.schema
-            .inner
-            .regexes
-            .get(&(loc.clone(), pattern.to_owned()))
-            .expect("compiled at registration")
+impl Matches {
+    fn row(&self, p: usize) -> &[bool] {
+        &self.hits[p * self.names..(p + 1) * self.names]
     }
 
-    /// Applies the schema at `loc` (value `schema`) to `inst`.
-    fn apply(&mut self, loc: &Loc, schema: &Value, inst: &Value, path: &Path<'_>) -> Outcome {
-        // Cycles that consume no input are rejected at registration, but an
-        // acyclic `$ref` chain repeated at every instance level can still nest
-        // applications as deep as the meter allows (about one per step). Grow
-        // the stack on the heap instead of overflowing it.
-        stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || {
-            self.apply_here(loc, schema, inst, path)
-        })
+    /// Whether any pattern matches the name at `j`.
+    fn any(&self, j: usize) -> bool {
+        (0..self.patterns).any(|p| self.row(p)[j])
+    }
+}
+
+impl<'a> Eval<'a> {
+    /// Records the failure when it is reported and is the first; quiet
+    /// evaluation and later failures render nothing. Returns `false`.
+    fn fail(&mut self, path: &Path<'_>, kw: &'static str, loud: bool) -> bool {
+        if loud && self.failure.is_none() {
+            self.failure = Some((path.render(), kw));
+        }
+        false
     }
 
-    fn apply_here(&mut self, loc: &Loc, schema: &Value, inst: &Value, path: &Path<'_>) -> Outcome {
-        let obj = match schema {
-            Value::Bool(true) => return Ok(None),
-            Value::Bool(false) => return Ok(fail(path, "false")),
-            Value::Object(obj) => obj,
-            _ => unreachable!("checked: schema positions hold schemas"),
-        };
-        // The (pattern, name) pairs are matched and charged once, before any
-        // keyword runs: `additionalProperties` sorts first and needs them too.
-        let matches = match (inst, obj.get("patternProperties")) {
-            (Value::Object(m), Some(Value::Object(pp))) => Some(self.pattern_matches(loc, pp, m)?),
+    fn check(&mut self, ok: bool, path: &Path<'_>, kw: &'static str, loud: bool) -> bool {
+        ok || self.fail(path, kw, loud)
+    }
+
+    /// Applies the node `id` to `inst`.
+    fn sub(&mut self, id: NodeId, inst: &Value, path: &Path<'_>, loud: bool) -> Valid {
+        let program = self.program;
+        self.node(&program.nodes[id as usize], inst, path, loud)
+    }
+
+    fn node(&mut self, node: &Node, inst: &Value, path: &Path<'_>, loud: bool) -> Valid {
+        match node {
+            Node::Const(true) => Ok(true),
+            Node::Const(false) => Ok(self.fail(path, "false", loud)),
+            // Cycles that consume no input are rejected at registration, but
+            // an acyclic `$ref` chain repeated at every instance level can
+            // still nest applications as deep as the meter allows (about one
+            // per step). Grow the stack on the heap instead of overflowing it.
+            Node::Obj(o) => {
+                stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.obj(o, inst, path, loud))
+            }
+        }
+    }
+
+    fn obj(&mut self, o: &ObjNode, inst: &Value, path: &Path<'_>, loud: bool) -> Valid {
+        let matches = match inst {
+            Value::Object(m) if !o.patterns.is_empty() && !m.is_empty() => {
+                Some(self.pattern_matches(&o.patterns, m)?)
+            }
             _ => None,
         };
-        let mut result = None;
-        for (kw, value) in obj {
-            if keywords::costs_step(kw) {
-                self.meter.charge(1)?;
-            }
-            let r = self.keyword(loc, obj, kw, value, inst, path, matches.as_deref())?;
-            first(&mut result, r);
+        let mut valid = true;
+        for kw in &o.kws {
+            self.meter.charge(1)?;
+            valid &= self.keyword(kw, inst, path, loud, matches.as_ref())?;
         }
-        Ok(result)
+        Ok(valid)
     }
 
-    /// `[pattern][name]`: whether each pattern matches each member name,
-    /// charging each pair its `pattern` cost.
+    /// Whether each pattern matches each member name, charging each pair its
+    /// `pattern` cost. Only for an object with members.
     fn pattern_matches(
         &mut self,
-        loc: &Loc,
-        patterns: &Map<String, Value>,
+        patterns: &[RegexId],
         m: &Map<String, Value>,
-    ) -> Result<Vec<Vec<bool>>, ValidationError> {
-        let mut out = Vec::with_capacity(patterns.len());
-        for pattern in patterns.keys() {
-            let mut row = Vec::with_capacity(m.len());
+    ) -> Result<Matches, ValidationError> {
+        let mut hits = Vec::with_capacity(patterns.len() * m.len());
+        for &p in patterns {
+            let re = &self.program.regexes[p as usize];
             for name in m.keys() {
                 self.meter.charge(steps_for(name.len()))?;
-                row.push(self.regex(loc, pattern).is_match(name.as_bytes()));
+                hits.push(re.is_match(name.as_bytes()));
             }
-            out.push(row);
         }
-        Ok(out)
-    }
-
-    fn sub(
-        &mut self,
-        loc: &Loc,
-        tokens: &[&str],
-        value: &Value,
-        inst: &Value,
-        path: &Path<'_>,
-    ) -> Outcome {
-        if let Some(c) = constant(value) {
-            return Ok(if c { None } else { fail(path, "false") });
-        }
-        let mut child = loc.clone();
-        child.pointer.extend(tokens.iter().map(|t| (*t).to_owned()));
-        self.apply(&child, value, inst, path)
-    }
-
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-    fn keyword(
-        &mut self,
-        loc: &Loc,
-        obj: &Map<String, Value>,
-        kw: &str,
-        value: &Value,
-        inst: &Value,
-        path: &Path<'_>,
-        matches: Option<&[Vec<bool>]>,
-    ) -> Outcome {
-        let name = static_name(kw);
-        let bad = |ok: bool| if ok { None } else { fail(path, name) };
-        Ok(match kw {
-            "$ref" => {
-                let target = self
-                    .schema
-                    .inner
-                    .refs
-                    .get(loc)
-                    .expect("resolved at registration")
-                    .clone();
-                let schema = self.schema.inner.map.get(&target).expect("checked target");
-                self.apply(&target, schema, inst, path)?
-            }
-            "type" => bad(match value {
-                Value::String(t) => type_matches(t, inst),
-                Value::Array(ts) => ts
-                    .iter()
-                    .any(|t| type_matches(t.as_str().unwrap_or(""), inst)),
-                _ => true,
-            }),
-            "enum" => {
-                let i = bkbus_json::serialized_len(inst);
-                let mut found = false;
-                for member in value.as_array().expect("checked shape") {
-                    self.meter
-                        .charge(steps_for(bkbus_json::serialized_len(member).max(i)))?;
-                    found |= json_eq(member, inst);
-                }
-                bad(found)
-            }
-            "const" => {
-                self.meter.charge(steps_for(
-                    bkbus_json::serialized_len(value).max(bkbus_json::serialized_len(inst)),
-                ))?;
-                bad(json_eq(value, inst))
-            }
-            "multipleOf" => match (inst, value) {
-                (Value::Number(x), Value::Number(m)) => bad(decimal::multiple_of(x, m)),
-                _ => None,
-            },
-            "maximum" | "exclusiveMaximum" | "minimum" | "exclusiveMinimum" => {
-                match (inst, value) {
-                    (Value::Number(x), Value::Number(b)) => {
-                        let (x, b) = (num(x), num(b));
-                        bad(match kw {
-                            "maximum" => x <= b,
-                            "exclusiveMaximum" => x < b,
-                            "minimum" => x >= b,
-                            _ => x > b,
-                        })
-                    }
-                    _ => None,
-                }
-            }
-            "maxLength" | "minLength" => match inst {
-                Value::String(s) => {
-                    self.meter.charge(steps_for(s.len()))?;
-                    let n = s.chars().count() as u64;
-                    let b = keywords::non_neg_int(value).expect("checked shape");
-                    bad(if kw == "maxLength" { n <= b } else { n >= b })
-                }
-                _ => None,
-            },
-            "pattern" => match inst {
-                Value::String(s) => {
-                    self.meter.charge(steps_for(s.len()))?;
-                    let p = value.as_str().expect("checked shape");
-                    bad(self.regex(loc, p).is_match(s.as_bytes()))
-                }
-                _ => None,
-            },
-            "maxItems" | "minItems" => match inst {
-                Value::Array(a) => {
-                    let b = keywords::non_neg_int(value).expect("checked shape");
-                    let n = a.len() as u64;
-                    bad(if kw == "maxItems" { n <= b } else { n >= b })
-                }
-                _ => None,
-            },
-            "uniqueItems" => match (inst, value) {
-                (Value::Array(a), Value::Bool(true)) => {
-                    let n = a.len() as u64;
-                    // The charge is the spec's, one step per pair. The work is
-                    // linear in the array's bytes: equal by value is equal in
-                    // canonical form for profile values (`1.0` and `1` both
-                    // serialize as `1`).
-                    let b = bkbus_json::serialized_len(inst);
-                    self.meter
-                        .charge((n * n.saturating_sub(1) / 2).saturating_add(steps_for(b)))?;
-                    let mut seen = std::collections::HashSet::with_capacity(a.len());
-                    bad(a.iter().all(|x| seen.insert(bkbus_json::canonical(x))))
-                }
-                _ => None,
-            },
-            "contains" => match inst {
-                Value::Array(a) => {
-                    let mut matched = 0u64;
-                    match constant(value) {
-                        Some(true) => matched = a.len() as u64,
-                        Some(false) => {}
-                        None => {
-                            for (i, item) in a.iter().enumerate() {
-                                if self
-                                    .sub(loc, &["contains"], value, item, &Path::Index(i, path))?
-                                    .is_none()
-                                {
-                                    matched += 1;
-                                }
-                            }
-                        }
-                    }
-                    let min = obj
-                        .get("minContains")
-                        .and_then(keywords::non_neg_int)
-                        .unwrap_or(1);
-                    let max = obj.get("maxContains").and_then(keywords::non_neg_int);
-                    bad(matched >= min && max.is_none_or(|m| matched <= m))
-                }
-                _ => None,
-            },
-            // Judged by `contains`; alone they cost their step only.
-            "minContains" | "maxContains" => None,
-            "maxProperties" | "minProperties" => match inst {
-                Value::Object(m) => {
-                    let b = keywords::non_neg_int(value).expect("checked shape");
-                    let n = m.len() as u64;
-                    bad(if kw == "maxProperties" {
-                        n <= b
-                    } else {
-                        n >= b
-                    })
-                }
-                _ => None,
-            },
-            "required" => match inst {
-                Value::Object(m) => {
-                    let names = value.as_array().expect("checked shape");
-                    self.meter.charge(
-                        names
-                            .iter()
-                            .map(|k| name_steps(k.as_str().unwrap_or("")))
-                            .sum(),
-                    )?;
-                    bad(names
-                        .iter()
-                        .all(|k| m.contains_key(k.as_str().unwrap_or(""))))
-                }
-                _ => None,
-            },
-            "dependentRequired" => match inst {
-                Value::Object(m) => {
-                    let entries = value.as_object().expect("checked shape");
-                    self.meter.charge(
-                        entries
-                            .iter()
-                            .map(|(k, deps)| {
-                                name_steps(k)
-                                    + deps
-                                        .as_array()
-                                        .expect("checked shape")
-                                        .iter()
-                                        .map(|d| name_steps(d.as_str().unwrap_or("")))
-                                        .sum::<u64>()
-                            })
-                            .sum(),
-                    )?;
-                    bad(value
-                        .as_object()
-                        .expect("checked shape")
-                        .iter()
-                        .all(|(k, deps)| {
-                            !m.contains_key(k)
-                                || deps
-                                    .as_array()
-                                    .expect("checked shape")
-                                    .iter()
-                                    .all(|d| m.contains_key(d.as_str().unwrap_or("")))
-                        }))
-                }
-                _ => None,
-            },
-            "properties" => match inst {
-                Value::Object(m) => {
-                    let entries = value.as_object().expect("checked shape");
-                    self.meter
-                        .charge(entries.keys().map(|k| name_steps(k)).sum())?;
-                    let mut r = None;
-                    for (name, sub) in entries {
-                        if let Some(member) = m.get(name) {
-                            first(
-                                &mut r,
-                                self.sub(
-                                    loc,
-                                    &["properties", name],
-                                    sub,
-                                    member,
-                                    &Path::Name(name, path),
-                                )?,
-                            );
-                        }
-                    }
-                    r
-                }
-                _ => None,
-            },
-            "patternProperties" => match inst {
-                Value::Object(m) => {
-                    let matches = matches.expect("computed for an object instance");
-                    let mut r = None;
-                    for ((pattern, sub), row) in value
-                        .as_object()
-                        .expect("checked shape")
-                        .iter()
-                        .zip(matches)
-                    {
-                        for ((name, member), hit) in m.iter().zip(row) {
-                            if *hit {
-                                let p = Path::Name(name, path);
-                                first(
-                                    &mut r,
-                                    self.sub(
-                                        loc,
-                                        &["patternProperties", pattern],
-                                        sub,
-                                        member,
-                                        &p,
-                                    )?,
-                                );
-                            }
-                        }
-                    }
-                    r
-                }
-                _ => None,
-            },
-            "additionalProperties" => match inst {
-                Value::Object(m) => {
-                    self.meter.charge(m.keys().map(|k| name_steps(k)).sum())?;
-                    let named = obj.get("properties").and_then(Value::as_object);
-                    let c = constant(value);
-                    if c == Some(true) {
-                        return Ok(None);
-                    }
-                    let mut r = None;
-                    for (j, (name, member)) in m.iter().enumerate() {
-                        let covered = named.is_some_and(|n| n.contains_key(name))
-                            || matches.is_some_and(|rows| rows.iter().any(|row| row[j]));
-                        if !covered {
-                            if c == Some(false) {
-                                return Ok(fail(&Path::Name(name, path), "false"));
-                            }
-                            let p = Path::Name(name, path);
-                            first(
-                                &mut r,
-                                self.sub(loc, &["additionalProperties"], value, member, &p)?,
-                            );
-                        }
-                    }
-                    r
-                }
-                _ => None,
-            },
-            "propertyNames" => match inst {
-                Value::Object(m) => {
-                    self.meter.charge(m.keys().map(|k| name_steps(k)).sum())?;
-                    match (constant(value), m.keys().next()) {
-                        (Some(true), _) | (_, None) => return Ok(None),
-                        (Some(false), Some(name)) => {
-                            return Ok(fail(&Path::Name(name, path), "false"));
-                        }
-                        (None, _) => {}
-                    }
-                    let mut r = None;
-                    for name in m.keys() {
-                        let n = Value::String(name.clone());
-                        first(
-                            &mut r,
-                            self.sub(loc, &["propertyNames"], value, &n, &Path::Name(name, path))?,
-                        );
-                    }
-                    r
-                }
-                _ => None,
-            },
-            "prefixItems" => match inst {
-                Value::Array(a) => {
-                    let mut r = None;
-                    for (i, (sub, item)) in value
-                        .as_array()
-                        .expect("checked shape")
-                        .iter()
-                        .zip(a)
-                        .enumerate()
-                    {
-                        let t = i.to_string();
-                        first(
-                            &mut r,
-                            self.sub(loc, &["prefixItems", &t], sub, item, &Path::Index(i, path))?,
-                        );
-                    }
-                    r
-                }
-                _ => None,
-            },
-            "items" => match inst {
-                Value::Array(a) => {
-                    let skip = obj
-                        .get("prefixItems")
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
-                    match constant(value) {
-                        Some(true) => return Ok(None),
-                        Some(false) => {
-                            return Ok((a.len() > skip)
-                                .then(|| fail(&Path::Index(skip, path), "false"))
-                                .flatten());
-                        }
-                        None => {}
-                    }
-                    let mut r = None;
-                    for (i, item) in a.iter().enumerate().skip(skip) {
-                        first(
-                            &mut r,
-                            self.sub(loc, &["items"], value, item, &Path::Index(i, path))?,
-                        );
-                    }
-                    r
-                }
-                _ => None,
-            },
-            "allOf" | "anyOf" | "oneOf" => {
-                let mut valid = 0usize;
-                let mut first_fail = None;
-                let branches = value.as_array().expect("checked shape");
-                self.meter.charge(branches.len() as u64)?;
-                for (i, sub) in branches.iter().enumerate() {
-                    // A constant branch is judged without building its location.
-                    let r = match constant(sub) {
-                        Some(true) => None,
-                        Some(false) => fail(path, "false"),
-                        None => self.sub(loc, &[kw, &i.to_string()], sub, inst, path)?,
-                    };
-                    match r {
-                        None => valid += 1,
-                        f => first(&mut first_fail, f),
-                    }
-                }
-                match kw {
-                    "allOf" => first_fail,
-                    "anyOf" => bad(valid > 0),
-                    _ => bad(valid == 1),
-                }
-            }
-            "not" => bad(self.sub(loc, &["not"], value, inst, path)?.is_some()),
-            "if" => {
-                let cond = self.sub(loc, &["if"], value, inst, path)?.is_none();
-                let branch = if cond { "then" } else { "else" };
-                match obj.get(branch) {
-                    Some(sub) => self.sub(loc, &[branch], sub, inst, path)?,
-                    None => None,
-                }
-            }
-            // Applied by `if`; without one they cost their step only.
-            "then" | "else" => None,
-            "dependentSchemas" => match inst {
-                Value::Object(m) => {
-                    let entries = value.as_object().expect("checked shape");
-                    self.meter
-                        .charge(entries.keys().map(|k| name_steps(k)).sum())?;
-                    let mut r = None;
-                    for (name, sub) in entries {
-                        if m.contains_key(name) {
-                            first(
-                                &mut r,
-                                self.sub(loc, &["dependentSchemas", name], sub, inst, path)?,
-                            );
-                        }
-                    }
-                    r
-                }
-                _ => None,
-            },
-            // `$defs`, `$schema`, `$comment` and the annotations.
-            _ => None,
+        Ok(Matches {
+            patterns: patterns.len(),
+            names: m.len(),
+            hits,
         })
     }
-}
 
-/// The outcome of a subschema that charges nothing and depends on nothing:
-/// a boolean schema, or an object holding only free keywords (the
-/// annotations, `$defs`, `$schema`, `$comment`). Loops over instance members
-/// use it to skip work the meter would not see.
-fn constant(schema: &Value) -> Option<bool> {
-    match schema {
-        Value::Bool(b) => Some(*b),
-        Value::Object(o) => o.keys().all(|k| !keywords::costs_step(k)).then_some(true),
-        _ => None,
+    #[allow(clippy::too_many_lines)]
+    fn keyword(
+        &mut self,
+        kw: &Kw,
+        inst: &Value,
+        path: &Path<'_>,
+        loud: bool,
+        matches: Option<&Matches>,
+    ) -> Valid {
+        Ok(match (kw, inst) {
+            (Kw::Ref(target), _) => self.sub(*target, inst, path, loud)?,
+            (Kw::Type(bits), _) => self.check(bits & type_bits(inst) != 0, path, "type", loud),
+            (Kw::Enum(members), _) => {
+                // An empty `enum` never sizes the instance.
+                let mut found = false;
+                if !members.is_empty() {
+                    let i = bkbus_json::serialized_len(inst);
+                    for (member, len) in members {
+                        self.meter.charge(steps_for((*len).max(i)))?;
+                        found |= json_eq(member, inst);
+                    }
+                }
+                self.check(found, path, "enum", loud)
+            }
+            (Kw::Const(value, len), _) => {
+                self.meter
+                    .charge(steps_for((*len).max(bkbus_json::serialized_len(inst))))?;
+                self.check(json_eq(value, inst), path, "const", loud)
+            }
+            (Kw::MultipleOf(m), Value::Number(x)) => {
+                self.check(decimal::multiple_of(x, m), path, "multipleOf", loud)
+            }
+            (Kw::Bound { cmp, limit, name }, Value::Number(x)) => {
+                let (x, b) = (num(x), *limit);
+                let ok = match cmp {
+                    Cmp::Max => x <= b,
+                    Cmp::ExclusiveMax => x < b,
+                    Cmp::Min => x >= b,
+                    Cmp::ExclusiveMin => x > b,
+                };
+                self.check(ok, path, name, loud)
+            }
+            (
+                Kw::Count {
+                    of,
+                    max,
+                    bound,
+                    name,
+                },
+                _,
+            ) => {
+                let n = match (of, inst) {
+                    (Measure::Chars, Value::String(s)) => {
+                        self.meter.charge(steps_for(s.len()))?;
+                        s.chars().count() as u64
+                    }
+                    (Measure::Items, Value::Array(a)) => a.len() as u64,
+                    (Measure::Members, Value::Object(m)) => m.len() as u64,
+                    _ => return Ok(true),
+                };
+                self.check(
+                    if *max { n <= *bound } else { n >= *bound },
+                    path,
+                    name,
+                    loud,
+                )
+            }
+            (Kw::Pattern(re), Value::String(s)) => {
+                self.meter.charge(steps_for(s.len()))?;
+                let ok = self.program.regexes[*re as usize].is_match(s.as_bytes());
+                self.check(ok, path, "pattern", loud)
+            }
+            (Kw::UniqueItems, Value::Array(a)) => {
+                let n = a.len() as u64;
+                // The charge is the spec's, one step per pair. The work is
+                // linear in the array's bytes: equal by value is equal in
+                // canonical form for profile values (`1.0` and `1` both
+                // serialize as `1`).
+                let b = bkbus_json::serialized_len(inst);
+                self.meter
+                    .charge((n * n.saturating_sub(1) / 2).saturating_add(steps_for(b)))?;
+                let mut seen = std::collections::HashSet::with_capacity(a.len());
+                let ok = a.iter().all(|x| seen.insert(bkbus_json::canonical(x)));
+                self.check(ok, path, "uniqueItems", loud)
+            }
+            (Kw::Contains { sub, min, max }, Value::Array(a)) => {
+                let matched = match self.program.constant(*sub) {
+                    Some(true) => a.len() as u64,
+                    Some(false) => 0,
+                    None => {
+                        let mut matched = 0u64;
+                        for (i, item) in a.iter().enumerate() {
+                            // The item's failure is discarded: quiet.
+                            if self.sub(*sub, item, &Path::Index(i, path), false)? {
+                                matched += 1;
+                            }
+                        }
+                        matched
+                    }
+                };
+                let ok = matched >= *min && max.is_none_or(|m| matched <= m);
+                self.check(ok, path, "contains", loud)
+            }
+            (Kw::Required { names, steps }, Value::Object(m)) => {
+                self.meter.charge(*steps)?;
+                let ok = names.iter().all(|k| m.contains_key(k));
+                self.check(ok, path, "required", loud)
+            }
+            (Kw::DependentRequired { entries, steps }, Value::Object(m)) => {
+                self.meter.charge(*steps)?;
+                let ok = entries
+                    .iter()
+                    .all(|(k, deps)| !m.contains_key(k) || deps.iter().all(|d| m.contains_key(d)));
+                self.check(ok, path, "dependentRequired", loud)
+            }
+            (Kw::Properties { entries, steps }, Value::Object(m)) => {
+                self.meter.charge(*steps)?;
+                let mut valid = true;
+                for (name, sub) in entries {
+                    if let Some(member) = m.get(name) {
+                        valid &= self.sub(*sub, member, &Path::Name(name, path), loud)?;
+                    }
+                }
+                valid
+            }
+            (Kw::PatternProperties(subs), Value::Object(m)) => {
+                // Nothing per pattern on an object with no members.
+                let Some(matches) = matches else {
+                    return Ok(true);
+                };
+                let mut valid = true;
+                for (p, sub) in subs.iter().enumerate() {
+                    for ((name, member), hit) in m.iter().zip(matches.row(p)) {
+                        if *hit {
+                            valid &= self.sub(*sub, member, &Path::Name(name, path), loud)?;
+                        }
+                    }
+                }
+                valid
+            }
+            (Kw::AdditionalProperties { sub, named }, Value::Object(m)) => {
+                self.meter.charge(m.keys().map(|k| name_steps(k)).sum())?;
+                let c = self.program.constant(*sub);
+                if c == Some(true) {
+                    return Ok(true);
+                }
+                let mut valid = true;
+                for (j, (name, member)) in m.iter().enumerate() {
+                    let covered =
+                        named.binary_search(name).is_ok() || matches.is_some_and(|mm| mm.any(j));
+                    if !covered {
+                        let p = Path::Name(name, path);
+                        if c == Some(false) {
+                            return Ok(self.fail(&p, "false", loud));
+                        }
+                        valid &= self.sub(*sub, member, &p, loud)?;
+                    }
+                }
+                valid
+            }
+            (Kw::PropertyNames(sub), Value::Object(m)) => {
+                self.meter.charge(m.keys().map(|k| name_steps(k)).sum())?;
+                match (self.program.constant(*sub), m.keys().next()) {
+                    (Some(true), _) | (_, None) => return Ok(true),
+                    (Some(false), Some(name)) => {
+                        return Ok(self.fail(&Path::Name(name, path), "false", loud));
+                    }
+                    (None, _) => {}
+                }
+                let mut valid = true;
+                for name in m.keys() {
+                    let n = Value::String(name.clone());
+                    valid &= self.sub(*sub, &n, &Path::Name(name, path), loud)?;
+                }
+                valid
+            }
+            (
+                Kw::PrefixItems {
+                    entries,
+                    first_false,
+                    len,
+                },
+                Value::Array(a),
+            ) => {
+                // Only the non-constant entries are visited; the first `false`
+                // one fails in its place in evaluation order.
+                let applied = a.len().min(*len);
+                let mut pending_false = first_false.filter(|f| *f < applied);
+                let mut valid = true;
+                for &(i, sub) in entries.iter().take_while(|(i, _)| *i < applied) {
+                    if let Some(f) = pending_false.filter(|f| *f < i) {
+                        valid &= self.fail(&Path::Index(f, path), "false", loud);
+                        pending_false = None;
+                    }
+                    valid &= self.sub(sub, &a[i], &Path::Index(i, path), loud)?;
+                }
+                if let Some(f) = pending_false {
+                    valid &= self.fail(&Path::Index(f, path), "false", loud);
+                }
+                valid
+            }
+            (Kw::Items { sub, skip }, Value::Array(a)) => match self.program.constant(*sub) {
+                Some(true) => true,
+                Some(false) => {
+                    a.len() <= *skip || self.fail(&Path::Index(*skip, path), "false", loud)
+                }
+                None => {
+                    let mut valid = true;
+                    for (i, item) in a.iter().enumerate().skip(*skip) {
+                        valid &= self.sub(*sub, item, &Path::Index(i, path), loud)?;
+                    }
+                    valid
+                }
+            },
+            (Kw::Combine { comb, branches }, _) => {
+                self.meter.charge(branches.len() as u64)?;
+                // `allOf` reports a branch's failure; `anyOf` and `oneOf`
+                // discard them.
+                let branch_loud = loud && *comb == Comb::All;
+                let mut valid = 0usize;
+                for &b in branches {
+                    if self.sub(b, inst, path, branch_loud)? {
+                        valid += 1;
+                    }
+                }
+                match comb {
+                    Comb::All => valid == branches.len(),
+                    Comb::Any => self.check(valid > 0, path, "anyOf", loud),
+                    Comb::One => self.check(valid == 1, path, "oneOf", loud),
+                }
+            }
+            (Kw::Not(sub), _) => {
+                let v = self.sub(*sub, inst, path, false)?;
+                self.check(!v, path, "not", loud)
+            }
+            (Kw::If { cond, then, els }, _) => {
+                let branch = if self.sub(*cond, inst, path, false)? {
+                    then
+                } else {
+                    els
+                };
+                match branch {
+                    Some(b) => self.sub(*b, inst, path, loud)?,
+                    None => true,
+                }
+            }
+            (Kw::DependentSchemas { entries, steps }, Value::Object(m)) => {
+                self.meter.charge(*steps)?;
+                let mut valid = true;
+                for (name, sub) in entries {
+                    if m.contains_key(name) {
+                        valid &= self.sub(*sub, inst, path, loud)?;
+                    }
+                }
+                valid
+            }
+            // `Step`, and keywords that do not apply to this instance type.
+            _ => true,
+        })
     }
 }

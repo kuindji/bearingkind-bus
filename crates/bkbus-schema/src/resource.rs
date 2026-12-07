@@ -38,6 +38,11 @@ impl ResourceMap {
         self.resources.get(path)
     }
 
+    /// Every resource, by raw path.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.resources.iter()
+    }
+
     /// The value `loc` points at, if the resource exists and the pointer
     /// resolves (RFC 6901: array tokens are `0` or digits without a leading zero).
     pub(crate) fn get(&self, loc: &Loc) -> Option<&Value> {
