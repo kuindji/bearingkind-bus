@@ -189,6 +189,7 @@ impl CompiledSchema {
     pub fn field_hashes(&self) -> BTreeMap<String, Hash>;      // §6.5 per-field hashes
     pub fn view(&self, fields: &[String]) -> Result<CompiledSchema, SchemaError>; // derived view schema, §6.4; keyed "view:" + the resolved root key (amendment 0004)
     pub fn root_type(&self) -> Option<&str>;                   // after resolving a root $ref (collect strategy compatibility)
+    pub fn resolved_root(&self) -> &Value;                     // the resolved root's value (03: a root combinator makes merge/concat incompatible, §8.3)
     pub fn export(&self) -> (String, BTreeMap<String, Value>); // Appendix E { root, resources }: root = the resolved root key; for a view, the "view:" key, the view value and the original resources it references
 }
 pub struct StepMeter { pub remaining: u64 }                    // StepMeter::new(steps: u64); 100_000 per instance (§6.4)

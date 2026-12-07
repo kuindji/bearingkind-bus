@@ -1,0 +1,498 @@
+#![cfg(feature = "testing")]
+
+use std::collections::BTreeMap;
+
+use bkbus_manifest::testing::*;
+use bkbus_manifest::*;
+use bkbus_proto::{BusError, ErrorCode, Launch, MacLaunch};
+use serde_json::{Value, json};
+
+fn c1() -> (Value, Bundle) {
+    participant_fixture("tasktray")
+}
+
+fn with_files(b: &Bundle, extra: &[(&str, &[u8])]) -> Bundle {
+    let mut files = b.files().clone();
+    for (p, d) in extra {
+        files.insert((*p).to_owned(), d.to_vec());
+    }
+    Bundle::from_files(files, &BundleLimits::default()).unwrap()
+}
+
+fn err(m: &Value, b: &Bundle) -> BusError {
+    match validate_manifest(m, b.clone()) {
+        Ok(_) => panic!("must be rejected: {m}"),
+        Err(e) => e,
+    }
+}
+
+fn manifest_err(m: &Value, b: &Bundle) -> String {
+    let e = err(m, b);
+    assert_eq!(e.code, ErrorCode::InvalidManifest, "{e}");
+    e.message.unwrap()
+}
+
+fn field(desc: &str) -> Value {
+    json!({"type": "string", "description": desc})
+}
+
+/// A minimal participant with one topic of the given mode.
+fn one_topic(mode: &str, extra: Value) -> Value {
+    let mut topic = json!({
+        "name": "t", "mode": mode, "schemaVersion": 1,
+        "schema": {"type": "object", "additionalProperties": false, "properties": {"q": field("Query."), "r": field("R.")}},
+        "views": {"just-q": ["q"]},
+        "doc": "A topic."
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        topic[k] = v.clone();
+    }
+    json!({"manifestVersion": 1, "id": "com.example.app", "name": "App", "version": "1", "description": "d", "topics": [topic]})
+}
+
+fn ok_one(mode: &str, extra: Value) -> ValidatedManifest {
+    validate_manifest(&one_topic(mode, extra), Bundle::default()).unwrap()
+}
+
+#[test]
+fn c1_validates() {
+    let (m, b) = c1();
+    let v = validate_manifest(&m, b).unwrap();
+    assert_eq!(v.topics.len(), 2);
+    assert_eq!(v.entries.len(), 1);
+    let created = &v.topics[0];
+    assert_eq!(created.full_name, "com.bearingkind.tasktray/task.created");
+    assert_eq!(created.views["summary"], ["taskId", "title", "attributes", "revision"]);
+    let mut full = created.views["full"].clone();
+    full.sort();
+    assert_eq!(full, ["attributes", "createdAt", "notes", "revision", "taskId", "title"]);
+    assert_eq!(v.entries[0].contract.max_per_hour, 60);
+    assert!(!v.entries[0].contract.activates);
+    assert_eq!(v.manifest.id, "com.bearingkind.tasktray");
+}
+
+#[test]
+fn c1_launch_kept_inert() {
+    let (m, b) = c1();
+    let v = validate_manifest(&m, b).unwrap();
+    assert_eq!(
+        v.launch,
+        Some(Launch { macos: Some(MacLaunch::BundleId { bundle_id: "com.bearingkind.tasktray".into() }), linux: None })
+    );
+}
+
+#[test]
+fn fixture_hashes_frozen() {
+    let read = |p: std::path::PathBuf| bkbus_json::parse_bytes(&std::fs::read(p).unwrap()).unwrap();
+    let mut checked = 0;
+    for kind in ["participants", "automations"] {
+        let mut names: Vec<_> = std::fs::read_dir(fixtures_dir().join(kind))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        for name in names {
+            let exp = fixtures_dir().join(kind).join(&name).join("expected.json");
+            if !exp.exists() {
+                continue;
+            }
+            let want = read(exp);
+            if kind == "participants" {
+                let (m, b) = participant_fixture(&name);
+                assert_eq!(b.hash().to_string(), want["bundleHash"], "{name} bundle hash");
+                let v = validate_manifest(&m, b).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(v.content_hash.to_string(), want["contentHash"], "{name} content hash");
+            } else {
+                assert_eq!(automation_fixture(&name).hash().to_string(), want["contentHash"], "{name}");
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 11, "5 participants and 6 automations carry expected.json");
+}
+
+#[test]
+fn c1_schema_matches_schema_vector() {
+    let dir = fixtures_dir();
+    let a = std::fs::read(dir.join("participants/tasktray/schemas/task.json")).unwrap();
+    let b = std::fs::read(dir.join("../vectors/schema/c1/task.json")).unwrap();
+    assert_eq!(a, b);
+    let (m, _) = c1();
+    let update = bkbus_json::parse_bytes(&std::fs::read(dir.join("../vectors/schema/c1/task.update.json")).unwrap()).unwrap();
+    assert_eq!(m["wakeEntries"][0]["schema"], update);
+}
+
+#[test]
+fn missing_bundle_schema() {
+    let (m, _) = c1();
+    let msg = manifest_err(&m, &Bundle::default());
+    assert!(msg.contains("bundle:/schemas/task.json"), "{msg}");
+}
+
+#[test]
+fn unreferenced_malformed_json_accepted() {
+    let (m, b) = c1();
+    let base = validate_manifest(&m, b.clone()).unwrap().content_hash;
+    let b2 = with_files(&b, &[("notes/broken.json", br#"{"a":"#)]);
+    let v = validate_manifest(&m, b2).unwrap();
+    assert!(v.bundle.files().contains_key("notes/broken.json"));
+    assert_ne!(v.content_hash, base, "the file counts in the content hash");
+}
+
+#[test]
+fn referenced_malformed_json_rejected() {
+    let (m, b) = c1();
+    let b2 = with_files(&b, &[("schemas/task.json", br#"{"type":"#)]);
+    let e = err(&m, &b2);
+    assert_eq!(e.code, ErrorCode::InvalidBundle, "{e}");
+    assert!(e.message.unwrap().contains("schemas/task.json"));
+}
+
+#[test]
+fn schema_file_without_json_suffix() {
+    let (mut m, b) = c1();
+    m["topics"][0]["schema"] = json!({"$ref": "/schemas/task.schema"});
+    let task = b.get("schemas/task.json").unwrap().to_vec();
+    let v = validate_manifest(&m, with_files(&b, &[("schemas/task.schema", &task)])).unwrap();
+    assert_eq!(v.topics[0].schema.field_names().len(), 6);
+}
+
+#[test]
+fn listeners_rejected_in_slice() {
+    let (mut m, b) = c1();
+    m["listeners"] = json!([{"id": "l", "module": "a.js", "subscribe": []}]);
+    let msg = manifest_err(&m, &b);
+    assert!(msg.contains("M2"), "{msg}");
+}
+
+#[test]
+fn export_request_rejected() {
+    let (mut m, b) = c1();
+    m["requests"] = json!([{"capability": "export", "topic": "a.b/c", "view": "full", "reason": "r"}]);
+    manifest_err(&m, &b);
+    m["requests"] = json!([{"capability": "import", "remoteTopic": "a.b/c", "view": "full", "reason": "r"}]);
+    manifest_err(&m, &b);
+}
+
+#[test]
+fn observe_request_rejected() {
+    let (mut m, b) = c1();
+    m["requests"] = json!([{"capability": "observe", "topic": "a.b/c", "view": "full", "reason": "r"}]);
+    let msg = manifest_err(&m, &b);
+    assert!(msg.contains("derived"), "{msg}");
+}
+
+#[test]
+fn requests_checked() {
+    let (mut m, b) = c1();
+    m["requests"] = json!([
+        {"capability": "trigger", "topic": "com.x.y/t", "reason": "r"},
+        {"capability": "wake", "target": "dev.taskflow/agent.run", "entryVersions": [1, 2], "reason": "r"},
+        {"capability": "notify", "reason": "r"}
+    ]);
+    validate_manifest(&m, b.clone()).unwrap();
+    for bad in [
+        json!({"capability": "wake", "target": "owner/x/y", "reason": "r"}),
+        json!({"capability": "wake", "target": "a.b/c", "entryVersions": [], "reason": "r"}),
+        json!({"capability": "wake", "target": "a.b/c", "entryVersions": [0], "reason": "r"}),
+        json!({"capability": "trigger", "topic": "nope", "reason": "r"}),
+        json!({"capability": "notify", "reason": "x".repeat(201)}),
+        json!({"capability": "notify"}),
+    ] {
+        m["requests"] = json!([bad]);
+        manifest_err(&m, &b);
+    }
+}
+
+#[test]
+fn view_unknown_field() {
+    let (mut m, b) = c1();
+    m["topics"][0]["views"]["summary"] = json!(["taskId", "nope"]);
+    let msg = manifest_err(&m, &b);
+    assert!(msg.contains("nope"), "{msg}");
+}
+
+#[test]
+fn view_named_full_rejected() {
+    let (mut m, b) = c1();
+    m["topics"][0]["views"]["full"] = json!(["taskId"]);
+    manifest_err(&m, &b);
+}
+
+#[test]
+fn grantable_views_default_recorded() {
+    let (mut m, b) = c1();
+    m["topics"][0].as_object_mut().unwrap().remove("policy");
+    let v = validate_manifest(&m, b).unwrap();
+    let form = v.topics[0].policy.declared_form();
+    assert_eq!(form["grantableViews"], json!({"observe": ["full", "summary"]}));
+    assert_eq!(form["triggerableBy"], json!("publisher-only"));
+    assert_eq!(form["exportable"], json!(false));
+    // A grantableViews entry for another capability than the topic's own (or export) is refused.
+    let (mut m, b) = c1();
+    m["topics"][0]["policy"]["grantableViews"] = json!({"respond": ["full"]});
+    manifest_err(&m, &b);
+    m["topics"][0]["policy"]["grantableViews"] = json!({"observe": ["nope"]});
+    manifest_err(&m, &b);
+    m["topics"][0]["policy"]["grantableViews"] = json!({"observe": ["full"], "export": ["summary"]});
+    validate_manifest(&m, b).unwrap();
+}
+
+#[test]
+fn timeouts_default_bus_max() {
+    let (m, b) = c1();
+    let v = validate_manifest(&m, b).unwrap();
+    let form = v.topics[0].policy.declared_form();
+    assert_eq!(form["maxListenerTimeoutMs"], json!("bus-max"));
+    assert!(form.get("maxTotalTimeoutMs").is_none(), "not a dispatch key");
+    let collect = ok_one("collect", json!({"resultSchema": {"type": "array"}}));
+    let form = collect.topics[0].policy.declared_form();
+    assert_eq!(form["maxTotalTimeoutMs"], json!("bus-max"));
+    assert_eq!(form["strategies"], json!("all-compatible"));
+    assert_eq!(form["bands"], json!(["normal"]));
+    assert_eq!(form["collect.maxAnswerBytes"], json!(65536));
+    let declared = ok_one("dispatch", json!({"policy": {"maxListenerTimeoutMs": 300}}));
+    assert_eq!(declared.topics[0].policy.declared_form()["maxListenerTimeoutMs"], json!(300));
+    for bad in [json!(0), json!(5001)] {
+        let m = one_topic("dispatch", json!({"policy": {"maxListenerTimeoutMs": bad}}));
+        manifest_err(&m, &Bundle::default());
+    }
+    let m = one_topic("pipe", json!({"policy": {"maxTotalTimeoutMs": 10001}}));
+    manifest_err(&m, &Bundle::default());
+}
+
+#[test]
+fn strategies_merge_needs_object_result() {
+    let m = one_topic("collect", json!({"resultSchema": {"type": "array"}, "policy": {"strategies": ["merge"]}}));
+    let msg = manifest_err(&m, &Bundle::default());
+    assert!(msg.contains("merge"), "{msg}");
+    ok_one("collect", json!({"resultSchema": {"type": "array"}, "policy": {"strategies": ["concat", "all"]}}));
+    ok_one("collect", json!({"resultSchema": {"type": "object"}, "policy": {"strategies": ["merge", "first"]}}));
+    for result in [
+        json!({"type": "object", "anyOf": [{"required": ["a"]}, {"required": ["b"]}]}),
+        json!({"type": ["object", "null"]}),
+    ] {
+        let m = one_topic("collect", json!({"resultSchema": result, "policy": {"strategies": ["merge"]}}));
+        manifest_err(&m, &Bundle::default());
+    }
+    // a root alias is resolved first (§8.3)
+    let m = one_topic(
+        "collect",
+        json!({"resultSchema": {"$ref": "/schemas/r.json"}, "policy": {"strategies": ["concat"]}}),
+    );
+    let b = Bundle::from_files(BTreeMap::from([("schemas/r.json".to_owned(), br#"{"type":"array"}"#.to_vec())]), &BundleLimits::default()).unwrap();
+    validate_manifest(&m, b).unwrap();
+    // a collect topic needs a result schema, and only a collect topic may have one
+    manifest_err(&one_topic("collect", json!({})), &Bundle::default());
+    manifest_err(&one_topic("dispatch", json!({"resultSchema": {"type": "array"}})), &Bundle::default());
+}
+
+#[test]
+fn abort_needs_allow_abort() {
+    let m = one_topic("pipe", json!({"policy": {"pipe.onStepFailure": "abort"}}));
+    let msg = manifest_err(&m, &Bundle::default());
+    assert!(msg.contains("allowAbort"), "{msg}");
+    let v = ok_one("pipe", json!({"policy": {"pipe.onStepFailure": "abort", "pipe.allowAbort": true, "pipe.returnView": "just-q"}}));
+    let form = v.topics[0].policy.declared_form();
+    assert_eq!(form["pipe.returnView"], json!("just-q"));
+    let v = ok_one("pipe", json!({}));
+    let form = v.topics[0].policy.declared_form();
+    assert_eq!((&form["pipe.onStepFailure"], &form["pipe.allowAbort"], &form["pipe.returnView"]), (&json!("skip"), &json!(false), &json!("full")));
+    manifest_err(&one_topic("pipe", json!({"policy": {"pipe.returnView": "nope"}})), &Bundle::default());
+}
+
+#[test]
+fn pipe_key_on_dispatch_rejected() {
+    for policy in [
+        json!({"pipe.allowAbort": false}),
+        json!({"bands": ["normal"]}),
+        json!({"strategies": ["all"]}),
+        json!({"collect.maxAnswerBytes": 10}),
+        json!({"maxTotalTimeoutMs": 10}),
+    ] {
+        let m = one_topic("dispatch", json!({"policy": policy}));
+        manifest_err(&m, &Bundle::default());
+    }
+    // An optional member is absent, never null.
+    let msg = manifest_err(&one_topic("pipe", json!({"resultSchema": null})), &Bundle::default());
+    assert!(msg.starts_with("/topics/0/resultSchema"), "{msg}");
+    let (mut m, b) = c1();
+    m["docsUrl"] = Value::Null;
+    manifest_err(&m, &b);
+    // null inside schema data is a value
+    let m = one_topic("dispatch", json!({"schema": {"type": "object", "additionalProperties": false,
+        "properties": {"q": {"enum": ["a", null], "description": "Q."}, "r": field("R.")}}, "examples": [{"q": null}]}));
+    validate_manifest(&m, Bundle::default()).unwrap();
+    manifest_err(&one_topic("pipe", json!({"policy": {"strategies": ["all"]}})), &Bundle::default());
+    manifest_err(&one_topic("collect", json!({"resultSchema": {"type": "array"}, "policy": {"pipe.allowAbort": true}})), &Bundle::default());
+}
+
+#[test]
+fn example_must_validate() {
+    let (mut m, b) = c1();
+    m["wakeEntries"][0]["examples"] = json!([{"taskId": "t", "status": "done", "expectedRevision": 3}]);
+    validate_manifest(&m, b.clone()).unwrap();
+    m["wakeEntries"][0]["examples"] = json!([{"taskId": "t", "status": "lost", "expectedRevision": 3}]);
+    let msg = manifest_err(&m, &b);
+    assert!(msg.contains("/wakeEntries/0/examples/0"), "{msg}");
+    let (mut m, b) = c1();
+    m["topics"][1]["examples"] = json!([{"taskId": "t"}]);
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    let ok = json!({"taskId": "t", "status": "done", "expectedRevision": 0});
+    m["wakeEntries"][0]["examples"] = json!([ok, ok, ok, ok]);
+    manifest_err(&m, &b);
+}
+
+#[test]
+fn example_over_4kib_rejected() {
+    let (mut m, b) = c1();
+    // 4 096 bytes serialized is allowed, 4 097 is not.
+    let overhead = bkbus_json::serialized_len(&json!({"taskId": "", "status": "done", "expectedRevision": 0}));
+    let at = |n: usize| json!({"taskId": "x".repeat(n - overhead), "status": "done", "expectedRevision": 0});
+    m["wakeEntries"][0]["examples"] = json!([at(4096)]);
+    validate_manifest(&m, b.clone()).unwrap();
+    m["wakeEntries"][0]["examples"] = json!([at(4097)]);
+    let msg = manifest_err(&m, &b);
+    assert!(msg.contains("4097"), "{msg}");
+}
+
+#[test]
+fn max_per_hour_3601_rejected() {
+    let (mut m, b) = c1();
+    m["wakeEntries"][0]["maxPerHour"] = json!(3600);
+    validate_manifest(&m, b.clone()).unwrap();
+    for bad in [3601, 0] {
+        m["wakeEntries"][0]["maxPerHour"] = json!(bad);
+        manifest_err(&m, &b);
+    }
+}
+
+#[test]
+fn launch_bundle_id_must_equal_id() {
+    let (mut m, b) = c1();
+    m["launch"] = json!({"macos": {"bundleId": "com.bearingkind.other"}});
+    manifest_err(&m, &b);
+    m["launch"] = json!({"macos": {"launchdLabel": "com.bearingkind.tasktray.agent"}, "linux": {"flatpak": "com.bearingkind.TaskTray"}});
+    let v = validate_manifest(&m, b).unwrap();
+    assert!(v.launch.unwrap().linux.is_some());
+}
+
+#[test]
+fn launch_empty_command_rejected() {
+    let (mut m, b) = c1();
+    for bad in [
+        json!({"macos": {"command": []}}),
+        json!({"macos": {"command": [""]}}),
+        json!({"linux": {"command": ["x", ""]}}),
+        json!({"linux": {"systemdUnit": ""}}),
+        json!({"linux": {"dbusName": "x".repeat(257)}}),
+    ] {
+        m["launch"] = bad;
+        manifest_err(&m, &b);
+    }
+    m["launch"] = json!({"linux": {"command": ["/usr/bin/tasktray", "--bus"]}});
+    validate_manifest(&m, b).unwrap();
+}
+
+#[test]
+fn docs_url_http_rejected() {
+    let (mut m, b) = c1();
+    for bad in [json!("http://bearingkind.com/x"), json!("https://"), json!("https://a b"), json!(format!("https://{}", "a".repeat(2041)))] {
+        m["docsUrl"] = bad;
+        manifest_err(&m, &b);
+    }
+    m["docsUrl"] = json!(format!("https://{}", "a".repeat(2040)));
+    validate_manifest(&m, b).unwrap();
+}
+
+#[test]
+fn name_65_rejected() {
+    let (mut m, b) = c1();
+    m["name"] = json!("é".repeat(64));
+    validate_manifest(&m, b.clone()).unwrap();
+    m["name"] = json!("é".repeat(65));
+    let msg = manifest_err(&m, &b);
+    assert!(msg.starts_with("/name"), "{msg}");
+    let (mut m, b) = c1();
+    m["description"] = json!("d".repeat(501));
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    m["topics"][0]["doc"] = json!("d".repeat(2001));
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    m["version"] = json!("");
+    manifest_err(&m, &b);
+    m["version"] = json!("v".repeat(65));
+    manifest_err(&m, &b);
+}
+
+#[test]
+fn manifest_over_256kib_too_large() {
+    let (mut m, b) = c1();
+    m["description"] = json!("d".repeat(300_000));
+    assert_eq!(err(&m, &b).code, ErrorCode::TooLarge);
+}
+
+#[test]
+fn header_and_component_rules() {
+    let (mut m, b) = c1();
+    m["manifestVersion"] = json!(2);
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    m["id"] = json!("tasktray");
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    m["components"]["primary"] = json!({"name": "x"});
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    m["components"]["CLI"] = json!({"name": "x"});
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    m["extra"] = json!(1);
+    let msg = manifest_err(&m, &b);
+    assert!(msg.contains("extra"), "{msg}");
+    let (mut m, b) = c1();
+    m["topics"][0]["views"]["summary"] = json!(["taskId", "taskId"]);
+    manifest_err(&m, &b);
+}
+
+#[test]
+fn topic_and_entry_names() {
+    let (mut m, b) = c1();
+    m["topics"][1]["name"] = json!("task.created");
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    m["topics"][0]["name"] = json!("Task");
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    let e = m["wakeEntries"][0].clone();
+    m["wakeEntries"] = json!([e, e]);
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    m["topics"][0]["schemaVersion"] = json!(0);
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    m["wakeEntries"][0]["version"] = json!(0);
+    manifest_err(&m, &b);
+}
+
+#[test]
+fn topic_root_rule_applies_to_payloads_only() {
+    // C.1's wake entry has fields without descriptions: fine for a wake entry (amendment 0004) ...
+    let (m, b) = c1();
+    validate_manifest(&m, b).unwrap();
+    // ... but not for a topic.
+    let m = one_topic("dispatch", json!({"schema": {"type": "object", "additionalProperties": false, "properties": {"q": {"type": "string"}}}, "views": {}}));
+    manifest_err(&m, &Bundle::default());
+}
+
+#[test]
+fn too_many_topics() {
+    let topics: Vec<Value> = (0..65).map(|i| one_topic("dispatch", json!({"name": format!("t{i}")}))["topics"][0].clone()).collect();
+    let mut m = one_topic("dispatch", json!({}));
+    m["topics"] = Value::Array(topics[..64].to_vec());
+    validate_manifest(&m, Bundle::default()).unwrap();
+    m["topics"] = Value::Array(topics);
+    manifest_err(&m, &Bundle::default());
+}

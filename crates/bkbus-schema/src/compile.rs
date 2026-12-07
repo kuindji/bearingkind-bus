@@ -175,6 +175,13 @@ impl CompiledSchema {
         }
     }
 
+    /// The value validation starts from: the resolved root's (after root
+    /// aliases), or for a view the derived view schema. 03 reads it for the
+    /// §8.3 strategy compatibility rule (a type array or a root combinator).
+    pub fn resolved_root(&self) -> &Value {
+        self.root_value()
+    }
+
     /// The resolved root's `type`, when it is one name (§8.3 strategy checks).
     pub fn root_type(&self) -> Option<&str> {
         self.root_value().get("type").and_then(Value::as_str)
