@@ -581,3 +581,14 @@ Target: `a709860..a085108`. Sol confirmed the decline check in `reopen_request`,
 6. **Medium · later unit, pre-existing, accepted. A revoked wake could be queued on close.** The close path rechecks authorization before admitting a re-offer; a denial finals `Revoked` with the key kept. Test `close_after_revocation_finals_revoked`.
 
 Fixes: commit "03: Sol round 41 fixes".
+
+## Round 42 dispositions
+
+Target: `a085108..d09dabe`. Sol confirmed the `i64` hello offers and both 08a outcomes, `shown_for`'s clock, the `reopen_request` pointers and the close path's order; frozen hashes and 0008 unchanged. Its report is `reviews/03-sol-round42.md`. Claude checked each finding. All four are accepted.
+
+1. **High · unit 03, accepted. Narrowing still called `wake_allocation` without the clock.** Both recipes pass `ctx.now_ms`. Test `narrowing_at_expiry_before_tick`.
+2. **High · later unit, pre-existing, accepted. `hello` escaped the unpaired 16 KiB limit.** 08a's connection loop applies 16 KiB to the complete message before dispatch while the key is unpaired, `hello` included. Tests at 16 384 and 16 385 bytes.
+3. **Medium · unit 03, accepted. The no-replacement branch could queue a wake past its window.** After the contract and authorization checks, `now ≥ accepted_at + 60 s` finals `ConnectionLost` (key kept, no slot) before sending or queueing. Test `close_at_window_end_finals_connection_lost`.
+4. **Medium · unit 03, accepted. Removal-expiry recipes ignored a live decline.** Both defer to `reopen_request` for the state. Test `late_restore_with_live_decline` in both orders.
+
+Fixes: commit "03: Sol round 42 fixes".
