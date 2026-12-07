@@ -412,6 +412,7 @@ Decline timing in wire tests uses the node's test clock: advance 60 s, tick, the
 - [ ] **Step 1: Write failing tests** (clients paired over the wire with `tests/common::client_paired`)
 
 ```rust
+#[tokio::test] async fn pong_then_rpc_succeeds() { /* 08a's pong_answer_keeps_connection, completed: the client answers a Ping, then `grants` succeeds */ }
 #[tokio::test] async fn message_over_8_mib_closes() { // §13.1 (moved here from 08a: it needs a paired client)
     let mut c = client_paired(&tn, "com.example.a").await;
     c.send_raw(Message::Text("x".repeat(8 * 1024 * 1024 + 1).into())).await; assert!(c.is_closed().await); }

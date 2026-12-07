@@ -618,3 +618,20 @@ Target: `1929f6a..9798723`. Sol confirmed the reveal timer from TLS completion; 
 6. **Low · unit 03, accepted. 08b's slot still checked frame sizes.** It refers to 08a's complete-message check.
 
 Fixes: commit "03: Sol round 44 fixes".
+
+## Round 45 dispositions: unit closed
+
+Target: `9798723..38a9386`. **No high findings**, so the stopping rule agreed with the owner is met and unit 03 closes here. Sol confirmed the `is_paired` mapping, the empty allocation and 08b's reliance on 08a's size check; no defect in the crates, fixtures or 0008; 145 tests and all 11 frozen hashes pass. Its report is `reviews/03-sol-round45.md`. Claude checked each finding. All four are small and were fixed rather than deferred; no further Sol round was run on them.
+
+1. **Medium · unit 03, fixed. 04's test excluded `Declined` from `requests_naming`.** `declined_disposition_kept` expects it listed; `requests_naming_states` covers the five included states and excludes `approved` and `review`.
+2. **Medium · unit 03, fixed. The Pong test needed paired routing.** 08a checks that the client stays connected past the Pong deadline; 08b's `pong_then_rpc_succeeds` adds the RPC.
+3. **Medium · later unit, pre-existing, fixed. `expected.found` was treated as payload.** The payload prefix is `/params/expected/value`; a profile violation in `found` is `-32602`. Test `cas_expected_found_profile_error_is_invalid_params`.
+4. **Low · unit 03, fixed. The re-offer summary ignored a full backlog.** It waits only with a free slot and otherwise finishes `ConnectionLost` per the close rule.
+
+Fixes: commit "03: Sol round 45 fixes".
+
+## Deferred at close
+
+- Catalogue and dry-run report delivery when either exceeds one owner message (`WS_MESSAGE_BYTES`): 10a/10b design.
+- `Limits.participants` and `Limits.automations` caps are not enforced: 07a.
+- Rounds 22–45 also edited later units' plans (07a, 07b, 08a, 08b, 09, 10a, 10b, 11) extensively; those units' own reviews should re-read their plans whole rather than trust the accumulated patches.
