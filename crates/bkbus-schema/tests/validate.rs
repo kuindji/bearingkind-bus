@@ -718,6 +718,29 @@ fn per_step_work_is_bounded() {
         Err(ValidationError::StepLimit)
     );
     assert_eq!(run(&s, &names).0, Err(ValidationError::StepLimit));
+    // Sol round 4 #3: `properties` and `additionalProperties: false` behind
+    // 48 `$ref`s, 256 names sharing 236-byte prefixes. Lookups are hashed,
+    // so no binary search rereads the prefixes.
+    let props: serde_json::Map<String, Value> = (0..256)
+        .map(|i| (format!("{}{i:03}", "x".repeat(236)), json!(true)))
+        .collect();
+    let s = schema(
+        json!({"$defs": {"o": {"properties": props, "additionalProperties": false}},
+        "allOf": vec![json!({"$ref": "#/$defs/o"}); 48]}),
+    );
+    let inst: serde_json::Map<String, Value> =
+        props.keys().map(|k| (k.clone(), json!(0))).collect();
+    let inst = Value::Object(inst);
+    assert_eq!(bkbus_json::serialized_len(&inst), 62_465);
+    assert_eq!(run(&s, &inst), (Ok(()), 98_497));
+    // Sol round 4 #4: with one step left, `uniqueItems` charges its pairs
+    // before sizing the array, and a length once computed is reused.
+    let s = schema(json!({"uniqueItems": true}));
+    let big = json!(["x".repeat(60_000), "y"]);
+    let mut m = StepMeter::new(1);
+    assert_eq!(s.validate(&big, &mut m), Err(ValidationError::StepLimit));
+    assert_eq!(bkbus_json::serialized_len(&big), 60_008);
+    assert_eq!(run(&s, &big), (Ok(()), 1 + 1 + 60_008u64.div_ceil(64)));
     assert!(
         started.elapsed() < std::time::Duration::from_secs(5),
         "{:?}",

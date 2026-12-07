@@ -11,6 +11,8 @@
 //! after it, and every child whose failure its parent discards (`contains`,
 //! `anyOf`, `oneOf`, `not`, the `if` condition), runs quietly, without paths.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Number, Value};
 
 use crate::compile::CompiledSchema;
@@ -80,10 +82,21 @@ impl CompiledSchema {
         if bkbus_json::depth(instance) > MAX_INSTANCE_DEPTH {
             return Err(ValidationError::TooDeep);
         }
+        let program = &self.inner.program;
+        // Like the depth walk, linear in the instance and only when the
+        // program applies subschemas to member names.
+        let names = if program.property_names {
+            NameValues::of(instance)
+        } else {
+            NameValues::default()
+        };
         let mut ev = Eval {
-            program: &self.inner.program,
+            program,
             meter,
             failure: None,
+            names: &names,
+            members: HashMap::new(),
+            lens: HashMap::new(),
         };
         let valid = match &self.view {
             Some(v) => ev.node(&v.node, instance, &Path::Root, true)?,
@@ -100,11 +113,54 @@ impl CompiledSchema {
     }
 }
 
-struct Eval<'a> {
+struct Eval<'a, 'v> {
     program: &'a Program,
     meter: &'a mut StepMeter,
     /// The first failure in evaluation order, rendered.
     failure: Option<(String, &'static str)>,
+    /// Member names as string instances, for `propertyNames`.
+    names: &'v NameValues,
+    /// Each instance object's members by name, built on its first lookup,
+    /// so a lookup reads the name once (Sol round 4 #3). Keyed by address:
+    /// the instance does not change while it is validated.
+    members: HashMap<*const Map<String, Value>, HashMap<&'v str, &'v Value>>,
+    /// Each instance array's or object's canonical length, computed once
+    /// (Sol round 4 #4).
+    lens: HashMap<*const Value, usize>,
+}
+
+/// Every member name of an instance as a string value, by the address of
+/// the name.
+#[derive(Default)]
+struct NameValues {
+    values: Vec<Value>,
+    at: HashMap<*const String, usize>,
+}
+
+impl NameValues {
+    fn of(instance: &Value) -> Self {
+        let mut names = NameValues::default();
+        names.add(instance);
+        names
+    }
+
+    fn add(&mut self, v: &Value) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m {
+                    self.at.insert(std::ptr::from_ref(k), self.values.len());
+                    self.values.push(Value::String(k.clone()));
+                    self.add(x);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| self.add(x)),
+            _ => {}
+        }
+    }
+
+    fn get(&self, name: &String) -> &Value {
+        &self.values[self.at[&std::ptr::from_ref(name)]]
+    }
 }
 
 /// An instance location, built as a chain and written out only for the
@@ -193,7 +249,7 @@ impl Matches {
     }
 }
 
-impl<'a> Eval<'a> {
+impl<'v> Eval<'_, 'v> {
     /// Records the failure when it is reported and is the first; quiet
     /// evaluation and later failures render nothing. Returns `false`.
     fn fail(&mut self, path: &Path<'_>, kw: &'static str, loud: bool) -> bool {
@@ -208,12 +264,32 @@ impl<'a> Eval<'a> {
     }
 
     /// Applies the node `id` to `inst`.
-    fn sub(&mut self, id: NodeId, inst: &Value, path: &Path<'_>, loud: bool) -> Valid {
+    /// The member `name` of the instance object `m`.
+    fn member(&mut self, m: &'v Map<String, Value>, name: &str) -> Option<&'v Value> {
+        self.members
+            .entry(std::ptr::from_ref(m))
+            .or_insert_with(|| m.iter().map(|(k, v)| (k.as_str(), v)).collect())
+            .get(name)
+            .copied()
+    }
+
+    /// The canonical length of `v`; an array's or object's is kept.
+    fn len(&mut self, v: &'v Value) -> usize {
+        match v {
+            Value::Array(_) | Value::Object(_) => *self
+                .lens
+                .entry(std::ptr::from_ref(v))
+                .or_insert_with(|| bkbus_json::serialized_len(v)),
+            _ => bkbus_json::serialized_len(v),
+        }
+    }
+
+    fn sub(&mut self, id: NodeId, inst: &'v Value, path: &Path<'_>, loud: bool) -> Valid {
         let program = self.program;
         self.node(&program.nodes[id as usize], inst, path, loud)
     }
 
-    fn node(&mut self, node: &Node, inst: &Value, path: &Path<'_>, loud: bool) -> Valid {
+    fn node(&mut self, node: &Node, inst: &'v Value, path: &Path<'_>, loud: bool) -> Valid {
         match node {
             Node::Const(true) => Ok(true),
             Node::Const(false) => Ok(self.fail(path, "false", loud)),
@@ -227,7 +303,7 @@ impl<'a> Eval<'a> {
         }
     }
 
-    fn obj(&mut self, o: &ObjNode, inst: &Value, path: &Path<'_>, loud: bool) -> Valid {
+    fn obj(&mut self, o: &ObjNode, inst: &'v Value, path: &Path<'_>, loud: bool) -> Valid {
         let matches = match inst {
             Value::Object(m) if !o.patterns.is_empty() && !m.is_empty() => {
                 Some(self.pattern_matches(&o.patterns, m)?)
@@ -269,7 +345,7 @@ impl<'a> Eval<'a> {
     fn keyword(
         &mut self,
         kw: &Kw,
-        inst: &Value,
+        inst: &'v Value,
         path: &Path<'_>,
         loud: bool,
         matches: Option<&Matches>,
@@ -281,7 +357,7 @@ impl<'a> Eval<'a> {
                 // An empty `enum` never sizes the instance.
                 let mut found = false;
                 if !members.is_empty() {
-                    let i = bkbus_json::serialized_len(inst);
+                    let i = self.len(inst);
                     for (member, len) in members {
                         self.meter.charge(steps_for((*len).max(i)))?;
                         found |= json_eq(member, inst);
@@ -290,8 +366,8 @@ impl<'a> Eval<'a> {
                 self.check(found, path, "enum", loud)
             }
             (Kw::Const(value, len), _) => {
-                self.meter
-                    .charge(steps_for((*len).max(bkbus_json::serialized_len(inst))))?;
+                let i = self.len(inst);
+                self.meter.charge(steps_for((*len).max(i)))?;
                 self.check(json_eq(value, inst), path, "const", loud)
             }
             (Kw::MultipleOf(m), Value::Number(x)) => {
@@ -344,9 +420,10 @@ impl<'a> Eval<'a> {
                 // The work is linear in the array's bytes: the length sorts
                 // nothing, and each item's equality key is written once with
                 // members in the map's order (equal by value is equal key).
-                let b = bkbus_json::serialized_len(inst);
-                self.meter
-                    .charge((n * n.saturating_sub(1) / 2).saturating_add(steps_for(b)))?;
+                // The pairs first: they need no sizing.
+                self.meter.charge(n * n.saturating_sub(1) / 2)?;
+                let b = self.len(inst);
+                self.meter.charge(steps_for(b))?;
                 let mut seen = std::collections::HashSet::with_capacity(a.len());
                 let ok = a.iter().all(|x| seen.insert(bkbus_json::equality_key(x)));
                 self.check(ok, path, "uniqueItems", loud)
@@ -371,21 +448,29 @@ impl<'a> Eval<'a> {
             }
             (Kw::Required { names, steps }, Value::Object(m)) => {
                 self.meter.charge(*steps)?;
-                let ok = names.iter().all(|k| m.contains_key(k));
+                let mut ok = true;
+                for k in names {
+                    ok &= self.member(m, k).is_some();
+                }
                 self.check(ok, path, "required", loud)
             }
             (Kw::DependentRequired { entries, steps }, Value::Object(m)) => {
                 self.meter.charge(*steps)?;
-                let ok = entries
-                    .iter()
-                    .all(|(k, deps)| !m.contains_key(k) || deps.iter().all(|d| m.contains_key(d)));
+                let mut ok = true;
+                for (k, deps) in entries {
+                    if self.member(m, k).is_some() {
+                        for d in deps {
+                            ok &= self.member(m, d).is_some();
+                        }
+                    }
+                }
                 self.check(ok, path, "dependentRequired", loud)
             }
             (Kw::Properties { entries, steps }, Value::Object(m)) => {
                 self.meter.charge(*steps)?;
                 let mut valid = true;
                 for (name, sub) in entries {
-                    if let Some(member) = m.get(name) {
+                    if let Some(member) = self.member(m, name) {
                         valid &= self.sub(*sub, member, &Path::Name(name, path), loud)?;
                     }
                 }
@@ -414,8 +499,7 @@ impl<'a> Eval<'a> {
                 }
                 let mut valid = true;
                 for (j, (name, member)) in m.iter().enumerate() {
-                    let covered =
-                        named.binary_search(name).is_ok() || matches.is_some_and(|mm| mm.any(j));
+                    let covered = named.contains(name) || matches.is_some_and(|mm| mm.any(j));
                     if !covered {
                         let p = Path::Name(name, path);
                         if c == Some(false) {
@@ -435,10 +519,10 @@ impl<'a> Eval<'a> {
                     }
                     (None, _) => {}
                 }
+                let names = self.names;
                 let mut valid = true;
                 for name in m.keys() {
-                    let n = Value::String(name.clone());
-                    valid &= self.sub(*sub, &n, &Path::Name(name, path), loud)?;
+                    valid &= self.sub(*sub, names.get(name), &Path::Name(name, path), loud)?;
                 }
                 valid
             }
@@ -518,7 +602,7 @@ impl<'a> Eval<'a> {
                 self.meter.charge(*steps)?;
                 let mut valid = true;
                 for (name, sub) in entries {
-                    if m.contains_key(name) {
+                    if self.member(m, name).is_some() {
                         valid &= self.sub(*sub, inst, path, loud)?;
                     }
                 }

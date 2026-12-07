@@ -5,7 +5,7 @@
 //! (sibling keywords, name charges, serialized lengths) is computed here,
 //! once, at registration.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use regex::bytes::Regex;
 use serde_json::{Map, Number, Value};
@@ -23,6 +23,9 @@ pub(crate) struct Program {
     pub(crate) nodes: Vec<Node>,
     /// Each regex with its charge factor `max(1, ⌈w/64⌉)` (0007).
     pub(crate) regexes: Vec<(Regex, u64)>,
+    /// Whether any node has `propertyNames`, whose subschemas apply to
+    /// member names as strings.
+    pub(crate) property_names: bool,
 }
 
 #[derive(Debug)]
@@ -116,8 +119,9 @@ pub(crate) enum Kw {
     PatternProperties(Vec<NodeId>),
     AdditionalProperties {
         sub: NodeId,
-        /// The `properties` names beside it, sorted.
-        named: Vec<String>,
+        /// The `properties` names beside it, hashed: a lookup reads the name
+        /// once (Sol round 4 #3).
+        named: HashSet<String>,
     },
     PropertyNames(NodeId),
     /// The non-constant entries by index, the first `false` entry, and the
@@ -223,6 +227,10 @@ pub(crate) fn build(
         regex_ids: &regex_ids,
     };
     program.nodes = positions.iter().map(|(l, v)| b.node(l, v)).collect();
+    program.property_names = program.nodes.iter().any(|n| match n {
+        Node::Obj(o) => o.kws.iter().any(|k| matches!(k, Kw::PropertyNames(_))),
+        Node::Const(_) => false,
+    });
     (program, ids)
 }
 
@@ -402,7 +410,7 @@ impl Builder<'_> {
                 sub: self.child(loc, &["additionalProperties"]),
                 named: match obj.get("properties") {
                     Some(Value::Object(p)) => p.keys().cloned().collect(),
-                    _ => Vec::new(),
+                    _ => HashSet::new(),
                 },
             },
             "propertyNames" => Kw::PropertyNames(self.child(loc, &["propertyNames"])),

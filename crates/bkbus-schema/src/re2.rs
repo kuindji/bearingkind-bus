@@ -765,19 +765,20 @@ impl Parser {
         Ok(c)
     }
 
-    /// `[:name:]` or `[:^name:]`; the cursor is at `[`.
+    /// `[:name:]` or `[:^name:]`; the cursor is at `[`. Reads only up to the
+    /// first `:]` (Sol round 4 #2: it once copied the rest of the pattern).
     fn posix_class(&mut self) -> Result<(), String> {
-        let rest: String = self.chars[self.pos..].iter().collect();
-        let Some(end) = rest.find(":]") else {
+        let body = self.pos + 2;
+        let Some(len) = self.chars[body..].windows(2).position(|w| w == [':', ']']) else {
             return self.err("unterminated POSIX class");
         };
-        let inner = &rest[2..end];
-        let name = inner.strip_prefix('^').unwrap_or(inner);
+        let inner: String = self.chars[body..body + len].iter().collect();
+        let name = inner.strip_prefix('^').unwrap_or(&inner);
         if !POSIX.contains(&name) {
             return self.err("unknown POSIX class");
         }
-        self.out.push_str(&rest[..end + 2]);
-        self.pos += end + 2;
+        self.out.push_str(&format!("[:{inner}:]"));
+        self.pos = body + len + 2;
         Ok(())
     }
 }
@@ -995,6 +996,19 @@ mod tests {
         assert_eq!(weight(r"\W"), 1);
         assert_eq!(weight(r"(?i)\W"), 2);
         assert_eq!(weight(r"(?i)\w"), 1);
+    }
+
+    #[test]
+    fn posix_items_read_once() {
+        // Sol round 4 #2: 6 000 `[:digit:]` in one class with `{0}` read
+        // about 162 million characters.
+        let started = std::time::Instant::now();
+        let p = format!("[{}]{{0}}", "[:digit:]".repeat(6_000));
+        assert_eq!(weight(&p), 0);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(rust("[[:^alpha:]x]"), "[[:^alpha:]x]");
+        assert!(translate("[[:alpha]").is_err());
+        assert!(translate("[[:alpah:]]").is_err());
     }
 
     #[test]
