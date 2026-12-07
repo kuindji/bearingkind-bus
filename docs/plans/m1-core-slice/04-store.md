@@ -484,7 +484,7 @@ fn all_grants(&self) -> Result<Vec<GrantRow>, StoreError>;
 fn grants_expired(&self, now_ms: i64) -> Result<Vec<GrantRow>, StoreError>;      // expires_at_ms <= now_ms (07a's expiry timer revokes them)
 fn next_grant_expiry(&self) -> Result<Option<i64>, StoreError>;
 fn requests_of(&self, grantee: &str) -> Result<Vec<RequestRow>, StoreError>;
-fn requests_naming(&self, object: &str) -> Result<Vec<RequestRow>, StoreError>;  // every grantee; states pending, waiting-object, forbidden
+fn requests_naming(&self, object: &str) -> Result<Vec<RequestRow>, StoreError>;  // every grantee; states pending, waiting-object, forbidden, deferred, declined (never approved or review)
 fn request_declined_since(&self, grantee: &str, req_key: &str, since_ms: i64) -> Result<bool, StoreError>;
 ```
 `req_key` and `object` are computed by the router (07a, `request_key`), never here. `approved_contract_hash` is the `contract_hash` of the topic version or entry contract the owner saw (00, contract "Contracts and versions"); 07a's `consent::contract_check` may take an equal hash as "covered" at once and otherwise runs the §6.5 or §10.1 comparison on the grant record.

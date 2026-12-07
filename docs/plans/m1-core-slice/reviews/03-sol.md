@@ -605,3 +605,16 @@ Target: `d09dabe..1929f6a`. Sol confirmed the narrowing clock, the window check 
 6. **Medium · unit 03, accepted. The close-retry rule re-offered past the window.** A retry judges the ack deadline by the first `closed_at` and the re-offer window by `ctx.now`. Test `close_retry_past_reoffer_window_connection_lost`.
 
 Fixes: commit "03: Sol round 43 fixes".
+
+## Round 44 dispositions
+
+Target: `1929f6a..9798723`. Sol confirmed the reveal timer from TLS completion; no defect in the crates, fixtures or 0008. Its report is `reviews/03-sol-round44.md`. Claude checked each finding. All six are accepted.
+
+1. **High · unit 03, accepted. The `is_paired` recipe still swallowed store errors.** It is `component_by_key(spki).map(|row| row.is_some())`.
+2. **High · unit 03, accepted. An empty projected set divided by zero.** `n = 0` yields the empty allocation without calling `share_for`. Test `narrowing_after_sole_grant_expired`.
+3. **High · later unit, pre-existing, accepted. The loop closed on a Pong.** Control frames are the protocol layer's; only a binary data message closes. Test `pong_answer_keeps_connection`.
+4. **Medium · unit 03, accepted. Re-evaluation could reopen an approved request.** `reevaluate_waiting` goes through `reopen_request` for open, deferred and declined rows only; `requests_naming` (04) never returns `approved` or `review`. Test `narrowing_keeps_approved_request`.
+5. **Medium · unit 03, accepted. The re-offer summary used the close time.** It requires the close turn or its retry to run before `accepted_at + 60 s` by `ctx.now`.
+6. **Low · unit 03, accepted. 08b's slot still checked frame sizes.** It refers to 08a's complete-message check.
+
+Fixes: commit "03: Sol round 44 fixes".

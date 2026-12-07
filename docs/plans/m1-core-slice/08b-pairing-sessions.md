@@ -327,7 +327,7 @@ The rate-limit tests close each pairing before the next (`close()`), so the 8-co
 - Produces: `PairingSlot` holding `Option<PairingHandle>` plus the `ConnInfo`, exporter and `tls_done` it was created with; `TestClient::pair_until_code(&mut self, req: Value) -> (String /* pairingId */, String /* code */)` (sends `pair`, `pairCommit`, `pairReveal`, computes the code from its own exporter), `TestClient::pair_confirm(&mut self)`.
 
 The slot, driven by 08a's connection task in `Unpaired`:
-- Each text frame must be ≤ 16 KiB, else `Close`.
+- The 16 KiB limit for an unpaired key is 08a's complete-message check in the connection loop, before dispatch; the slot receives decoded parameters and does not check sizes.
 - `pair` with no handle: `node.pairing_begin(params.into(), PairingConn { conn, exporter, since_tls: tls_done.elapsed() })`. `Ok(h)` → `Reply({pairingId})`. `Err(e)` → `Error(e)` (reply, close).
 - `pairCommit`, `pairReveal`, `pairChallenge`, `pairConfirm`: forward to the handle. `Ok` → `Reply`; `Err(Close)` → `Close`; `Err(Error(e))` → `Error(e)`. A pairing method before `pair` → `Close`. `revealed()` is true once `pairReveal` succeeded.
 - `event()`: `PairingEvent::Approved(session)` → `SlotEvent::Approved { session, paired: {pairingId, approved: true} }`; `Declined` → `SlotEvent::Declined { paired: {pairingId, approved: false} }`; `Expired` → `SlotEvent::Closed`.
