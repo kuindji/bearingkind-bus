@@ -22,8 +22,8 @@ const MAX_ENUM_MEMBER_BYTES: usize = 4_096;
 pub(crate) struct Checked {
     /// Every checked resource, whole.
     pub(crate) map: ResourceMap,
-    /// Compiled patterns, by (schema position, pattern text).
-    pub(crate) regexes: HashMap<(Loc, String), Regex>,
+    /// Compiled patterns and their weights, by (schema position, pattern text).
+    pub(crate) regexes: HashMap<(Loc, String), (Regex, u64)>,
     /// Each `$ref`'s target, by the schema position that holds it.
     pub(crate) refs: HashMap<Loc, Loc>,
 }
@@ -37,7 +37,7 @@ struct Ref {
 #[derive(Default)]
 struct State {
     positions: HashSet<Loc>,
-    regexes: HashMap<(Loc, String), Regex>,
+    regexes: HashMap<(Loc, String), (Regex, u64)>,
     refs: Vec<Ref>,
     weight: u64,
 }
@@ -192,7 +192,8 @@ fn add_regex(st: &mut State, loc: &Loc, pattern: &str) -> Result<(), SchemaError
         .dfa_size_limit(2 << 20)
         .build()
         .map_err(|e| bad(e.to_string()))?;
-    st.regexes.insert((loc.clone(), pattern.to_owned()), regex);
+    st.regexes
+        .insert((loc.clone(), pattern.to_owned()), (regex, t.weight));
     Ok(())
 }
 

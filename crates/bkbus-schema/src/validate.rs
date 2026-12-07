@@ -249,9 +249,9 @@ impl<'a> Eval<'a> {
     ) -> Result<Matches, ValidationError> {
         let mut hits = Vec::with_capacity(patterns.len() * m.len());
         for &p in patterns {
-            let re = &self.program.regexes[p as usize];
+            let (re, factor) = &self.program.regexes[p as usize];
             for name in m.keys() {
-                self.meter.charge(steps_for(name.len()))?;
+                self.meter.charge(steps_for(name.len()) * factor)?;
                 hits.push(re.is_match(name.as_bytes()));
             }
         }
@@ -330,8 +330,9 @@ impl<'a> Eval<'a> {
                 )
             }
             (Kw::Pattern(re), Value::String(s)) => {
-                self.meter.charge(steps_for(s.len()))?;
-                let ok = self.program.regexes[*re as usize].is_match(s.as_bytes());
+                let (re, factor) = &self.program.regexes[*re as usize];
+                self.meter.charge(steps_for(s.len()) * factor)?;
+                let ok = re.is_match(s.as_bytes());
                 self.check(ok, path, "pattern", loud)
             }
             (Kw::UniqueItems, Value::Array(a)) => {
@@ -448,7 +449,9 @@ impl<'a> Eval<'a> {
             ) => {
                 // Only the non-constant entries are visited; the first `false`
                 // one fails in its place in evaluation order.
+                // One step per entry applied (0007).
                 let applied = a.len().min(*len);
+                self.meter.charge(applied as u64)?;
                 let mut pending_false = first_false.filter(|f| *f < applied);
                 let mut valid = true;
                 for &(i, sub) in entries.iter().take_while(|(i, _)| *i < applied) {

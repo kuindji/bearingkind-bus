@@ -21,7 +21,8 @@ pub(crate) type RegexId = u32;
 #[derive(Debug, Default)]
 pub(crate) struct Program {
     pub(crate) nodes: Vec<Node>,
-    pub(crate) regexes: Vec<Regex>,
+    /// Each regex with its charge factor `max(1, ⌈w/64⌉)` (0007).
+    pub(crate) regexes: Vec<(Regex, u64)>,
 }
 
 #[derive(Debug)]
@@ -147,6 +148,9 @@ pub(crate) enum Kw {
     },
 }
 
+/// The units of pattern weight one step pays for, per 64 bytes matched.
+const WEIGHT_PER_STEP: u64 = 64;
+
 pub(crate) fn steps_for(bytes: usize) -> u64 {
     (bytes as u64).div_ceil(64).max(1)
 }
@@ -187,7 +191,7 @@ pub(crate) struct Builder<'a> {
 pub(crate) fn build(
     map: &ResourceMap,
     refs: &HashMap<Loc, Loc>,
-    regexes: HashMap<(Loc, String), Regex>,
+    regexes: HashMap<(Loc, String), (Regex, u64)>,
 ) -> (Program, HashMap<Loc, NodeId>) {
     let mut positions: Vec<(Loc, &Value)> = Vec::new();
     for (path, value) in map.iter() {
@@ -207,9 +211,11 @@ pub(crate) fn build(
         .collect();
     let mut program = Program::default();
     let mut regex_ids = HashMap::with_capacity(regexes.len());
-    for (k, re) in regexes {
+    for (k, (re, weight)) in regexes {
         regex_ids.insert(k, RegexId::try_from(program.regexes.len()).expect("fits"));
-        program.regexes.push(re);
+        program
+            .regexes
+            .push((re, weight.div_ceil(WEIGHT_PER_STEP).max(1)));
     }
     let b = Builder {
         ids: &ids,

@@ -3,6 +3,8 @@
 use bkbus_schema::{CompiledSchema, ResourceMap, RootKind, StepMeter, ValidationError, compile};
 use serde_json::{Value, json};
 
+mod common;
+
 fn schema(s: Value) -> CompiledSchema {
     let mut map = ResourceMap::new();
     map.insert("bundle:/s.json", s).unwrap();
@@ -363,8 +365,9 @@ fn applications_fixed() {
         run(&schema(json!({"if": {"uniqueItems": true}})), &ints).0,
         Err(ValidationError::StepLimit)
     );
+    // prefixItems + its one entry applied (0007), items + 2 applications.
     let s = json!({"prefixItems": [true], "items": {"type": "string"}});
-    assert_eq!(run(&schema(s), &json!([1, "a", "b"])), (Ok(()), 4));
+    assert_eq!(run(&schema(s), &json!([1, "a", "b"])), (Ok(()), 5));
 }
 
 #[test]
@@ -606,7 +609,30 @@ fn amendment_0007_charges() {
         ),
         1 + 2 + 1
     );
-    // minLength, maxLength: max(1, ⌈bytes/64⌉), as `pattern`.
+    // prefixItems: one step per entry applied, constant or not.
+    let pi = json!({"prefixItems": [true, false, {}]});
+    assert_eq!(cost(pi.clone(), json!([1])), 1 + 1);
+    assert_eq!(cost(pi.clone(), json!([1, 2, 3, 4])), 1 + 3);
+    assert_eq!(cost(pi, json!("x")), 1);
+    // pattern and patternProperties: the byte charge × max(1, ⌈weight/64⌉).
+    let heavy = "a".repeat(129); // weight 129: factor 3
+    assert_eq!(
+        cost(json!({"pattern": heavy.clone()}), json!("b".repeat(65))),
+        1 + 2 * 3
+    );
+    assert_eq!(
+        cost(json!({"pattern": ""}), json!("b")),
+        1 + 1,
+        "weight 0 counts as 1"
+    );
+    assert_eq!(
+        cost(
+            json!({"patternProperties": {heavy: true, "^a": true}}),
+            json!({"x": 1, n65.clone(): 2})
+        ),
+        1 + 3 * (1 + 2) + (1 + 2)
+    );
+    // minLength, maxLength: max(1, ⌈bytes/64⌉), with no pattern factor.
     assert_eq!(
         cost(json!({"maxLength": 1000}), json!("é".repeat(64))),
         1 + 2
@@ -649,6 +675,16 @@ fn per_step_work_is_bounded() {
         run(&s, &json!(vec![0; 30_000])).0,
         Err(ValidationError::StepLimit)
     );
+    // Sol round 2 #5: an NFA keeps about one state per unit of weight active
+    // per byte. `^.*a.{996}$` weighs 1 000, so each match on 60 000 bytes
+    // costs 938 × 16: the budget holds 6 of the 100.
+    let s = schema(json!({"$defs": {"p": {"pattern": "^.*a.{996}$"}},
+        "allOf": vec![json!({"$ref": "#/$defs/p"}); 100]}));
+    let mut m = StepMeter::new(100_000);
+    assert_eq!(
+        s.validate(&json!("a".repeat(60_000)), &mut m),
+        Err(ValidationError::StepLimit)
+    );
     assert!(
         started.elapsed() < std::time::Duration::from_secs(5),
         "{:?}",
@@ -689,9 +725,13 @@ fn compiled_validation_work() {
     assert_eq!(fan_cost(30) + 27_000, 83_791);
     assert_eq!(fan_cost(25) + 15_625 * 2, 64_451);
 
-    // A `prefixItems` of 12 000 `true` entries: nothing per constant entry.
+    // A `prefixItems` of 12 000 `true` entries: nothing per constant entry,
+    // and each entry applied costs a step (0007), so the budget runs out.
     let s = fan(json!({"prefixItems": vec![true; 12_000]}), 30);
-    assert_eq!(timed(&s, &json!(vec![0; 12_000]), 2), (Ok(()), 83_791));
+    assert_eq!(
+        timed(&s, &json!(vec![0; 12_000]), 2).0,
+        Err(ValidationError::StepLimit)
+    );
 
     // 3 000 `patternProperties` on `{}`: nothing per pattern.
     let pp: serde_json::Map<String, Value> = (0..3_000)
@@ -760,4 +800,44 @@ fn quiet_children_keep_reported_failures() {
         json!({"prefixItems": [true, {"type": "string"}, false]}),
         json!([0, "1"])
     ));
+}
+
+#[test]
+fn regex_vectors() {
+    // conformance/vectors/schema/regex: Unicode 16.0.0 and RE2 spellings.
+    let v = common::vector("regex/cases.json");
+    for case in v["cases"].as_array().unwrap() {
+        let p = case["pattern"].as_str().unwrap();
+        let s = schema(json!({ "pattern": p }));
+        for (key, want) in [("match", true), ("noMatch", false)] {
+            for inst in case[key].as_array().unwrap() {
+                assert_eq!(
+                    run(&s, inst).0.is_ok(),
+                    want,
+                    "{p} on {inst}: {}",
+                    case["note"]
+                );
+            }
+        }
+    }
+    for case in v["rejected"].as_array().unwrap() {
+        let p = case["pattern"].as_str().unwrap();
+        let mut map = ResourceMap::new();
+        map.insert("bundle:/s.json", json!({ "pattern": p }))
+            .unwrap();
+        assert!(
+            compile(&map, "bundle:/s.json", RootKind::Result).is_err(),
+            "{}",
+            case["note"]
+        );
+    }
+}
+
+#[test]
+fn unicode_tables_are_16_0() {
+    // The tables 0007 pins: U+1C89 (new in 16.0) is assigned, U+20C1 (new in
+    // 17.0) is not. A regex-syntax upgrade that moves the tables fails here.
+    let cn = regex::Regex::new(r"^\p{Cn}$").unwrap();
+    assert!(!cn.is_match("\u{1C89}"));
+    assert!(cn.is_match("\u{20C1}"));
 }

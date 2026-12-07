@@ -283,7 +283,10 @@ impl Parser {
                 _ => {
                     let flags = self.flags()?;
                     if self.eat(')') {
-                        self.out.push_str(&format!("(?{flags})"));
+                        // `(?)` sets no flag: nothing to write.
+                        if !flags.is_empty() {
+                            self.out.push_str(&format!("(?{flags})"));
+                        }
                         self.directive = true;
                         return Ok((0, 1));
                     }
@@ -307,7 +310,8 @@ impl Parser {
             return self.err("missing `)`");
         }
         self.out.push(')');
-        Ok(inner)
+        // A group weighs 1 plus its contents, so empty groups count.
+        Ok((inner.0.saturating_add(1), inner.1))
     }
 
     /// RE2 flags `imsU` with at most one `-`, repeats allowed, at least one
@@ -332,8 +336,9 @@ impl Parser {
             }
             self.pos += 1;
         }
-        // `(?)`, `(?-)` and `(?-:` name no flag. `(?:` is a plain group.
-        if (negated && after_dash == 0) || (state.is_empty() && self.peek() == Some(')')) {
+        // `(?-)` and `(?-:` name no flag after the `-`. `(?:` is a plain
+        // group, and `(?)` a directive that sets no flag, as in RE2.
+        if negated && after_dash == 0 {
             return self.err("bad flags");
         }
         let on: String = state.iter().filter(|(_, v)| *v).map(|(f, _)| *f).collect();
@@ -388,12 +393,10 @@ impl Parser {
             'S' => self.out.push_str(&format!("[^{SPACE}]")),
             'w' => self.out.push_str(&format!("[{WORD}]")),
             'W' => self.out.push_str(&format!("[^{WORD}]")),
-            'b' | 'B' => {
-                if self.peek() == Some('{') {
-                    return self.err("`\\b{…}` is not RE2 syntax");
-                }
-                self.out.push_str(&format!("(?-u:\\{c})"));
-            }
+            // A group, so a repetition after it (`\b{2}`, as in RE2) never
+            // reads as Rust's `\b{start}`; any other `{` is rejected as
+            // not beginning a counted repetition.
+            'b' | 'B' => self.out.push_str(&format!("(?-u:\\{c})")),
             'A' | 'z' => self.out.push_str(&format!("\\{c}")),
             'p' | 'P' => {
                 self.unicode_class(c == 'P')?;
@@ -421,7 +424,6 @@ impl Parser {
             'C' => return self.err("`\\C` is left out of the v1 dialect"),
             'Q' | 'E' => return self.err("`\\Q…\\E` is left out of the v1 dialect"),
             '0'..='9' => return self.err("octal escapes and backreferences are not allowed"),
-            '<' | '>' => return self.err("`\\<` and `\\>` are not RE2 syntax"),
             c if c.is_ascii_punctuation() || c == ' ' => c,
             _ => return self.err("unknown escape"),
         })
@@ -737,11 +739,20 @@ mod tests {
     fn weights() {
         assert_eq!(weight("abc"), 3);
         assert_eq!(weight(r"\p{L}{15}"), 960);
-        assert_eq!(weight(r"(?:\p{L}|[a-z]){15}"), 975);
+        // A group weighs 1 plus its contents (Sol round 2 #8).
+        assert_eq!(weight(r"(?:\p{L}|[a-z]){15}"), 990);
         assert_eq!(weight("a*"), 1);
         assert_eq!(weight("[a-z0-9_]"), 3);
-        assert_eq!(weight("(?:a{10}){100}"), 1000);
-        assert_eq!(weight("(?i)x"), 1);
+        assert_eq!(weight("(?:a{10}){90}"), 990);
+        assert!(translate("(?:a{10}){100}").is_err());
+        assert_eq!(weight("()"), 1);
+        assert_eq!(weight("(?P<n>a)"), 2);
+        assert_eq!(weight("(?i:a)"), 2);
+        assert_eq!(weight("(?i)x"), 1, "a directive weighs nothing");
+        // 4 000 empty groups inside `{1000}`: zero before, so RE2's compile
+        // limit decided.
+        assert!(translate(&format!("(?:{}){{1000}}", "()".repeat(4_000))).is_err());
+        assert_eq!(weight(&format!("(?:{})", "()".repeat(998))), 999);
         assert!(translate(r"\p{L}{16}").is_err());
     }
 
@@ -790,9 +801,19 @@ mod tests {
             "the first is an ASCII letter or `_`"
         );
         assert!(translate("(?P<a-b>a)").is_err());
-        for p in ["(?)", "(?-)", "(?i-)", "(?-:a)"] {
+        for p in ["(?-)", "(?i-)", "(?-:a)"] {
             assert!(translate(p).is_err(), "{p}");
         }
+        // Round 2 #6: RE2 spellings. `(?)` sets no flag; `\<` and `\>` are
+        // literals (Rust reads them as word boundaries); an assertion may be
+        // repeated, and `\b{start}` stays rejected as a bad `{`.
+        assert_eq!(rust("(?)a"), "a");
+        assert_eq!(rust("a(?)*"), "a*");
+        assert_eq!(rust(r"\<\>"), "<>");
+        assert_eq!(rust(r"[\<\>]"), "[<>]");
+        assert_eq!(rust(r"\b{2}a"), r"(?-u:\b){2}a");
+        assert!(translate(r"\b{start}").is_err());
+        assert!(translate(r"\B{,2}").is_err());
         // #6: a quantifier after a flag directive repeats the operand before it.
         let t = translate("a(?i){2}").unwrap();
         assert_eq!((t.rust.as_str(), t.weight), ("a{2}(?i)", 2));
@@ -806,12 +827,15 @@ mod tests {
         }
         // A directive nested in a group does not make the group a directive.
         let t = translate(r"x(\p{L}(?i)){10}").unwrap();
-        assert_eq!((t.rust.as_str(), t.weight), (r"x(\p{L}(?i)){10}", 1 + 640));
-        assert!(translate(r"x(\p{L}(?i)){20}").is_err(), "the group's weight counts");
+        assert_eq!((t.rust.as_str(), t.weight), (r"x(\p{L}(?i)){10}", 1 + 650));
+        assert!(
+            translate(r"x(\p{L}(?i)){20}").is_err(),
+            "the group's weight counts"
+        );
         assert_eq!(rust("((?i))a"), "((?i))a");
         // #7: `{0,}` weighs like `*`; an exact `{0}` weighs nothing.
         assert!(translate(r"(?:\p{L}{1000}){0,}").is_err());
-        assert_eq!(weight(r"(?:\p{L}{15}){0,}"), 960);
+        assert_eq!(weight(r"(?:\p{L}{15}){0,}"), 961);
         assert_eq!(weight(r"(?:\p{L}{15}){0}"), 0);
         // #8: group depth is limited before Rust's parser sees it.
         let deep = |n: usize| format!("{}a{}", "(?:".repeat(n), ")".repeat(n));
@@ -825,7 +849,9 @@ mod tests {
 
     #[test]
     fn nested_product_and_zero_bound() {
-        assert!(translate("(?:a{10}){100}").is_ok());
+        // Product 1 000 at weight 100: the `{0}` copy weighs nothing.
+        assert!(translate("(?:(?:a{10}){0}){100}").is_ok());
+        assert!(translate("(?:(?:a{10}){0}){101}").is_err());
         assert!(translate("(?:a{10}){101}").is_err());
         // A bound of 0 counts as 1 in the product, as in RE2.
         assert!(translate("(?:(?:a{100}){0}){11}").is_err());

@@ -493,7 +493,6 @@ fn regex_subset_enforced() {
         r"\p{Greek}",
         r"\p{Alphabetic}",
         concat!("\\", "u00e9"), // `\u` escapes are Rust syntax, not RE2
-        r"\<a",
         "(?x)a",
         "a{1001}",
         "(?:a{10}){101}",
@@ -515,7 +514,10 @@ fn regex_subset_enforced() {
         r"\pN",
         r"\p{Any}",
         "a{1000}",
-        "(?:a{10}){100}",
+        "(?:a{10}){90}",
+        r"\<a\>",
+        "(?)a",
+        r"\b{2}a",
         "(?<a1>a)",
         r"^a\{01\}$",
         r"(?i)\p{L}{15}",
@@ -530,15 +532,15 @@ fn regex_subset_enforced() {
 
 #[test]
 fn regex_weight_per_schema() {
-    let p = r"(?:\p{L}|[a-z]){15}"; // weight 975
+    let p = r"(?:\p{L}|[a-z]){15}"; // weight 990
     let props = |n: usize| -> Value {
         let m: serde_json::Map<String, Value> = (0..n)
             .map(|i| (format!("f{i:02}"), json!({"type": "string", "pattern": p})))
             .collect();
         json!({ "properties": m })
     };
-    assert!(one(props(10)).is_ok()); // 9 750
-    assert!(matches!(one(props(11)), Err(SchemaError::BadRegex { .. }))); // 10 725
+    assert!(one(props(10)).is_ok()); // 9 900
+    assert!(matches!(one(props(11)), Err(SchemaError::BadRegex { .. }))); // 10 890
 }
 
 #[test]
