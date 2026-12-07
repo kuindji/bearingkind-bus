@@ -19,8 +19,28 @@ use crate::policy::{EffectivePolicy, MAX_ANSWER_BYTES, Sym, compatible, resolve}
 
 /// The default manifest-size limit (§13.7); the node passes its configured one.
 pub const MAX_MANIFEST_BYTES: usize = 262_144;
+/// The default topic count per participant (§13.7).
 pub const MAX_TOPICS: usize = 64;
+/// The default wake-entry count per participant (§13.7).
 pub const MAX_WAKE_ENTRIES: usize = 32;
+
+/// The §13.7 limits validation applies, all owner-configurable. The node
+/// passes its configured values (07a `Limits`); `Default` is §13.7's table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManifestLimits {
+    /// Serialized manifest (or `automation.json`) size.
+    pub max_manifest_bytes: usize,
+    /// Topics per participant (and per automation).
+    pub max_topics: usize,
+    /// Wake entries per participant.
+    pub max_wake_entries: usize,
+}
+
+impl Default for ManifestLimits {
+    fn default() -> Self {
+        ManifestLimits { max_manifest_bytes: MAX_MANIFEST_BYTES, max_topics: MAX_TOPICS, max_wake_entries: MAX_WAKE_ENTRIES }
+    }
+}
 pub const MAX_EXAMPLES: usize = 3;
 pub const MAX_EXAMPLE_BYTES: usize = 4_096;
 pub const MAX_PER_HOUR: u32 = 3_600;
@@ -199,9 +219,9 @@ fn check_examples(at: &str, examples: Option<&Vec<Value>>, schema: &CompiledSche
 
 /// Names first: they become resource paths. Checks the grammar, uniqueness
 /// and count of topic names, and inserts the inline schemas.
-pub(crate) fn add_topic_schemas(res: &mut Resources, topics: &[TopicDeclaration]) -> Result<(), BusError> {
-    if topics.len() > MAX_TOPICS {
-        return Err(bad("/topics", format!("{} topics; at most {MAX_TOPICS}", topics.len())));
+pub(crate) fn add_topic_schemas(res: &mut Resources, topics: &[TopicDeclaration], max: usize) -> Result<(), BusError> {
+    if topics.len() > max {
+        return Err(bad("/topics", format!("{} topics; at most {max}", topics.len())));
     }
     let mut seen = BTreeSet::new();
     for (i, t) in topics.iter().enumerate() {
@@ -292,9 +312,9 @@ pub(crate) fn validate_topics(
     Ok(out)
 }
 
-fn add_entry_schemas(res: &mut Resources, entries: &[WakeEntry]) -> Result<(), BusError> {
-    if entries.len() > MAX_WAKE_ENTRIES {
-        return Err(bad("/wakeEntries", format!("{} wake entries; at most {MAX_WAKE_ENTRIES}", entries.len())));
+fn add_entry_schemas(res: &mut Resources, entries: &[WakeEntry], max: usize) -> Result<(), BusError> {
+    if entries.len() > max {
+        return Err(bad("/wakeEntries", format!("{} wake entries; at most {max}", entries.len())));
     }
     let mut seen = BTreeSet::new();
     for (i, e) in entries.iter().enumerate() {
@@ -503,9 +523,10 @@ fn docs_label_ok(written: &str, ascii: &str) -> bool {
 }
 
 /// Validates a participant manifest and its bundle (Task 5 of unit 03).
-/// `max_manifest_bytes` is the node's configured manifest-size limit (§13.7:
-/// owner-configurable, default `MAX_MANIFEST_BYTES`).
-pub fn validate_manifest(manifest_json: &Value, bundle: Bundle, max_manifest_bytes: usize) -> Result<ValidatedManifest, BusError> {
+/// `limits` are the node's configured §13.7 limits (`ManifestLimits::default()`
+/// is the spec's table).
+pub fn validate_manifest(manifest_json: &Value, bundle: Bundle, limits: &ManifestLimits) -> Result<ValidatedManifest, BusError> {
+    let max_manifest_bytes = limits.max_manifest_bytes;
     let size = serialized_len(manifest_json);
     if size > max_manifest_bytes {
         return Err(BusError::new(
@@ -549,8 +570,8 @@ pub fn validate_manifest(manifest_json: &Value, bundle: Bundle, max_manifest_byt
     let topics = manifest.topics.as_deref().unwrap_or_default();
     let entries = manifest.wake_entries.as_deref().unwrap_or_default();
     let mut res = Resources::from_bundle(&bundle);
-    add_topic_schemas(&mut res, topics)?;
-    add_entry_schemas(&mut res, entries)?;
+    add_topic_schemas(&mut res, topics, limits.max_topics)?;
+    add_entry_schemas(&mut res, entries, limits.max_wake_entries)?;
     let topics = validate_topics(&res, topics, &format!("{}/", manifest.id), false)?;
     let entries = validate_entries(&res, entries)?;
     validate_requests(manifest.requests.as_ref())?;

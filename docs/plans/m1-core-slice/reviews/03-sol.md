@@ -167,3 +167,16 @@ Target: `2f0a239..89e94e1`. Sol confirmed the held-wake parent assertion, `Deriv
 5. **Low, accepted. Round 10 committed `__pycache__`.** Removed, and `__pycache__/` is ignored.
 
 Fixes: commit "03: Sol round 11 fixes".
+
+## Round 12 dispositions
+
+Target: `89e94e1..33dfe44`. Sol confirmed `.keep()?` in 09, the 03 size and command text, the configured manifest and bundle limits at 07a's registration and proposal paths and at 10a's check and dry-run bundle step, and the removed bytecode; no discrepancy in the frozen hashes or 0008. Its report is `reviews/03-sol-round12.md`. Claude checked each finding. All four are accepted.
+
+1. **High, accepted. 10b read `OwnerOps`'s private `node`.** `OwnerOps::limits()` is public (00's list), and 10b calls `draft_bundle(&p.automation, &ops.limits().bundle)`.
+2. **High, accepted. The dry run never validated the automation.** After the charge and `draft_bundle`, 10a now calls `validate_automation(bundle, &node.limits().manifest())`, which gives the `ValidatedAutomation` the recorder and compile use.
+3. **High, accepted. Topic and wake-entry counts were fixed.** §13.7 makes both configurable. The validators now take `ManifestLimits { max_manifest_bytes, max_topics, max_wake_entries }` (`Default` = 256 KiB, 64, 32) in place of the bare size; 07a's `Limits::manifest()` builds it from the configured values, and every call site passes it. 03's summary marks these as defaults. Test: `topic_count_limit_is_the_callers` (65 topics refused by default, accepted at 128).
+4. **Medium, accepted. `bkbus guide` omitted the manifest cap.** Its `limits` now include `manifestBytes` and the topic count, all read from `Node::limits()`.
+
+Also corrected: 03's summary called the listener count fixed; §13.7 lists it too (M1 accepts only `listeners: []`).
+
+Fixes: commit "03: Sol round 12 fixes".

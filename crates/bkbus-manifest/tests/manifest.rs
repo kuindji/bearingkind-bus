@@ -20,7 +20,7 @@ fn with_files(b: &Bundle, extra: &[(&str, &[u8])]) -> Bundle {
 }
 
 fn err(m: &Value, b: &Bundle) -> BusError {
-    match validate_manifest(m, b.clone(), MAX_MANIFEST_BYTES) {
+    match validate_manifest(m, b.clone(), &ManifestLimits::default()) {
         Ok(_) => panic!("must be rejected: {m}"),
         Err(e) => e,
     }
@@ -51,13 +51,13 @@ fn one_topic(mode: &str, extra: Value) -> Value {
 }
 
 fn ok_one(mode: &str, extra: Value) -> ValidatedManifest {
-    validate_manifest(&one_topic(mode, extra), Bundle::default(), MAX_MANIFEST_BYTES).unwrap()
+    validate_manifest(&one_topic(mode, extra), Bundle::default(), &ManifestLimits::default()).unwrap()
 }
 
 #[test]
 fn c1_validates() {
     let (m, b) = c1();
-    let v = validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap();
+    let v = validate_manifest(&m, b, &ManifestLimits::default()).unwrap();
     assert_eq!(v.topics.len(), 2);
     assert_eq!(v.entries.len(), 1);
     let created = &v.topics[0];
@@ -74,7 +74,7 @@ fn c1_validates() {
 #[test]
 fn c1_launch_kept_inert() {
     let (m, b) = c1();
-    let v = validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap();
+    let v = validate_manifest(&m, b, &ManifestLimits::default()).unwrap();
     assert_eq!(
         v.launch,
         Some(Launch { macos: Some(MacLaunch::BundleId { bundle_id: "com.bearingkind.tasktray".into() }), linux: None })
@@ -100,7 +100,7 @@ fn fixture_hashes_frozen() {
             if kind == "participants" {
                 let (m, b) = participant_fixture(&name);
                 assert_eq!(b.hash().to_string(), want["bundleHash"], "{name} bundle hash");
-                let v = validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let v = validate_manifest(&m, b, &ManifestLimits::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
                 assert_eq!(v.content_hash.to_string(), want["contentHash"], "{name} content hash");
             } else {
                 assert_eq!(automation_fixture(&name).hash().to_string(), want["contentHash"], "{name}");
@@ -132,9 +132,9 @@ fn missing_bundle_schema() {
 #[test]
 fn unreferenced_malformed_json_accepted() {
     let (m, b) = c1();
-    let base = validate_manifest(&m, b.clone(), MAX_MANIFEST_BYTES).unwrap().content_hash;
+    let base = validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap().content_hash;
     let b2 = with_files(&b, &[("notes/broken.json", br#"{"a":"#)]);
-    let v = validate_manifest(&m, b2, MAX_MANIFEST_BYTES).unwrap();
+    let v = validate_manifest(&m, b2, &ManifestLimits::default()).unwrap();
     assert!(v.bundle.files().contains_key("notes/broken.json"));
     assert_ne!(v.content_hash, base, "the file counts in the content hash");
 }
@@ -153,7 +153,7 @@ fn schema_file_without_json_suffix() {
     let (mut m, b) = c1();
     m["topics"][0]["schema"] = json!({"$ref": "/schemas/task.schema"});
     let task = b.get("schemas/task.json").unwrap().to_vec();
-    let v = validate_manifest(&m, with_files(&b, &[("schemas/task.schema", &task)]), MAX_MANIFEST_BYTES).unwrap();
+    let v = validate_manifest(&m, with_files(&b, &[("schemas/task.schema", &task)]), &ManifestLimits::default()).unwrap();
     assert_eq!(v.topics[0].schema.field_names().len(), 6);
 }
 
@@ -190,7 +190,7 @@ fn requests_checked() {
         {"capability": "wake", "target": "dev.taskflow/agent.run", "entryVersions": [1, 2], "reason": "r"},
         {"capability": "notify", "reason": "r"}
     ]);
-    validate_manifest(&m, b.clone(), MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap();
     for bad in [
         json!({"capability": "wake", "target": "owner/x/y", "reason": "r"}),
         json!({"capability": "wake", "target": "a.b/c", "entryVersions": [], "reason": "r"}),
@@ -223,7 +223,7 @@ fn view_named_full_rejected() {
 fn grantable_views_default_recorded() {
     let (mut m, b) = c1();
     m["topics"][0].as_object_mut().unwrap().remove("policy");
-    let v = validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap();
+    let v = validate_manifest(&m, b, &ManifestLimits::default()).unwrap();
     let form = v.topics[0].policy.declared_form();
     // Omitted fixed defaults are recorded symbolically (§6.5); the effective value is still applied.
     assert_eq!(form["grantableViews"], json!("default"));
@@ -238,13 +238,13 @@ fn grantable_views_default_recorded() {
     m["topics"][0]["policy"]["grantableViews"] = json!({"observe": ["nope"]});
     manifest_err(&m, &b);
     m["topics"][0]["policy"]["grantableViews"] = json!({"observe": ["full"], "export": ["summary"]});
-    validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, b, &ManifestLimits::default()).unwrap();
 }
 
 #[test]
 fn timeouts_default_bus_max() {
     let (m, b) = c1();
-    let v = validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap();
+    let v = validate_manifest(&m, b, &ManifestLimits::default()).unwrap();
     let form = v.topics[0].policy.declared_form();
     assert_eq!(form["maxListenerTimeoutMs"], json!("bus-max"));
     assert!(form.get("maxTotalTimeoutMs").is_none(), "not a dispatch key");
@@ -286,7 +286,7 @@ fn strategies_merge_needs_object_result() {
         json!({"resultSchema": {"$ref": "/schemas/r.json"}, "policy": {"strategies": ["concat"]}}),
     );
     let b = Bundle::from_files(BTreeMap::from([("schemas/r.json".to_owned(), br#"{"type":"array"}"#.to_vec())]), &BundleLimits::default()).unwrap();
-    validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, b, &ManifestLimits::default()).unwrap();
     // a collect topic needs a result schema, and only a collect topic may have one
     manifest_err(&one_topic("collect", json!({})), &Bundle::default());
     manifest_err(&one_topic("dispatch", json!({"resultSchema": {"type": "array"}})), &Bundle::default());
@@ -329,7 +329,7 @@ fn pipe_key_on_dispatch_rejected() {
     // null inside schema data is a value
     let m = one_topic("dispatch", json!({"schema": {"type": "object", "additionalProperties": false,
         "properties": {"q": {"enum": ["a", null], "description": "Q."}, "r": field("R.")}}, "examples": [{"q": null}]}));
-    validate_manifest(&m, Bundle::default(), MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, Bundle::default(), &ManifestLimits::default()).unwrap();
     manifest_err(&one_topic("pipe", json!({"policy": {"strategies": ["all"]}})), &Bundle::default());
     manifest_err(&one_topic("collect", json!({"resultSchema": {"type": "array"}, "policy": {"pipe.allowAbort": true}})), &Bundle::default());
 }
@@ -338,7 +338,7 @@ fn pipe_key_on_dispatch_rejected() {
 fn example_must_validate() {
     let (mut m, b) = c1();
     m["wakeEntries"][0]["examples"] = json!([{"taskId": "t", "status": "done", "expectedRevision": 3}]);
-    validate_manifest(&m, b.clone(), MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap();
     m["wakeEntries"][0]["examples"] = json!([{"taskId": "t", "status": "lost", "expectedRevision": 3}]);
     let msg = manifest_err(&m, &b);
     assert!(msg.contains("/wakeEntries/0/examples/0"), "{msg}");
@@ -358,7 +358,7 @@ fn example_over_4kib_rejected() {
     let overhead = bkbus_json::serialized_len(&json!({"taskId": "", "status": "done", "expectedRevision": 0}));
     let at = |n: usize| json!({"taskId": "x".repeat(n - overhead), "status": "done", "expectedRevision": 0});
     m["wakeEntries"][0]["examples"] = json!([at(4096)]);
-    validate_manifest(&m, b.clone(), MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap();
     m["wakeEntries"][0]["examples"] = json!([at(4097)]);
     let msg = manifest_err(&m, &b);
     assert!(msg.contains("4097"), "{msg}");
@@ -368,7 +368,7 @@ fn example_over_4kib_rejected() {
 fn max_per_hour_3601_rejected() {
     let (mut m, b) = c1();
     m["wakeEntries"][0]["maxPerHour"] = json!(3600);
-    validate_manifest(&m, b.clone(), MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap();
     for bad in [3601, 0] {
         m["wakeEntries"][0]["maxPerHour"] = json!(bad);
         manifest_err(&m, &b);
@@ -381,7 +381,7 @@ fn launch_bundle_id_must_equal_id() {
     m["launch"] = json!({"macos": {"bundleId": "com.bearingkind.other"}});
     manifest_err(&m, &b);
     m["launch"] = json!({"macos": {"launchdLabel": "com.bearingkind.tasktray.agent"}, "linux": {"flatpak": "com.bearingkind.TaskTray"}});
-    let v = validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap();
+    let v = validate_manifest(&m, b, &ManifestLimits::default()).unwrap();
     assert!(v.launch.unwrap().linux.is_some());
 }
 
@@ -399,7 +399,7 @@ fn launch_empty_command_rejected() {
         manifest_err(&m, &b);
     }
     m["launch"] = json!({"linux": {"command": ["/usr/bin/tasktray", "--bus"]}});
-    validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, b, &ManifestLimits::default()).unwrap();
 }
 
 #[test]
@@ -440,7 +440,7 @@ fn docs_url_http_rejected() {
         "https://docs.example:000443/guide".into(), "https://b\u{fc}cher.example/".into(), "https://[::1]:8443/".into(),
 "https://bu\u{308}cher.example/".into(), "https://J\u{30c}urnal.example/".into(), "https://B\u{dc}CHER.xn--wgv71a.example/".into(), "https://\u{0394}\u{039f}\u{039a}\u{0399}\u{039c}\u{0397}\u{03a3}-1.example/".into(), "https://xn--bcher-kva.example/".into(), "https://B\u{fc}cher.example/".into(), "https://\u{043f}\u{0440}\u{0438}\u{043c}\u{0435}\u{0440}.example/".into(), "https://\u{65e5}\u{672c}.example/".into()] {
         m["docsUrl"] = json!(good);
-        validate_manifest(&m, b.clone(), MAX_MANIFEST_BYTES).unwrap_or_else(|e| panic!("{good}: {e}"));
+        validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap_or_else(|e| panic!("{good}: {e}"));
     }
 }
 
@@ -448,7 +448,7 @@ fn docs_url_http_rejected() {
 fn name_65_rejected() {
     let (mut m, b) = c1();
     m["name"] = json!("é".repeat(64));
-    validate_manifest(&m, b.clone(), MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap();
     m["name"] = json!("é".repeat(65));
     let msg = manifest_err(&m, &b);
     assert!(msg.starts_with("/name"), "{msg}");
@@ -519,7 +519,7 @@ fn topic_and_entry_names() {
 fn topic_root_rule_applies_to_payloads_only() {
     // C.1's wake entry has fields without descriptions: fine for a wake entry (amendment 0004) ...
     let (m, b) = c1();
-    validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, b, &ManifestLimits::default()).unwrap();
     // ... but not for a topic.
     let m = one_topic("dispatch", json!({"schema": {"type": "object", "additionalProperties": false, "properties": {"q": {"type": "string"}}}, "views": {}}));
     manifest_err(&m, &Bundle::default());
@@ -530,7 +530,7 @@ fn too_many_topics() {
     let topics: Vec<Value> = (0..65).map(|i| one_topic("dispatch", json!({"name": format!("t{i}")}))["topics"][0].clone()).collect();
     let mut m = one_topic("dispatch", json!({}));
     m["topics"] = Value::Array(topics[..64].to_vec());
-    validate_manifest(&m, Bundle::default(), MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, Bundle::default(), &ManifestLimits::default()).unwrap();
     m["topics"] = Value::Array(topics);
     manifest_err(&m, &Bundle::default());
 }
@@ -562,10 +562,10 @@ fn catalogue_policy_fills_every_field() {
 fn explicit_default_is_a_policy_change() {
     // §6.5: "compared as declared": writing a default out changes the declared policy.
     let (m, b) = c1();
-    let omitted = validate_manifest(&m, b.clone(), MAX_MANIFEST_BYTES).unwrap().topics.remove(1);
+    let omitted = validate_manifest(&m, b.clone(), &ManifestLimits::default()).unwrap().topics.remove(1);
     let mut m2 = m.clone();
     m2["topics"][1]["policy"]["triggerableBy"] = json!("publisher-only");
-    let explicit = validate_manifest(&m2, b, MAX_MANIFEST_BYTES).unwrap().topics.remove(1);
+    let explicit = validate_manifest(&m2, b, &ManifestLimits::default()).unwrap().topics.remove(1);
     assert_eq!(omitted.policy.triggerable_by, explicit.policy.triggerable_by);
     assert_ne!(omitted.policy.declared_form(), explicit.policy.declared_form());
     assert_ne!(omitted.contract_hash, explicit.contract_hash);
@@ -618,7 +618,7 @@ fn launch_command_may_pass_empty_arguments() {
     // Appendix C: `string[]`; only the program must be named.
     let (mut m, b) = c1();
     m["launch"] = json!({"macos": {"command": ["/opt/example/consumer", "--label", ""]}});
-    validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap();
+    validate_manifest(&m, b, &ManifestLimits::default()).unwrap();
 }
 
 #[test]
@@ -638,7 +638,25 @@ fn manifest_size_limit_is_the_callers() {
         .collect();
     let size = serde_json::to_vec(&m).unwrap().len();
     assert!(size > MAX_MANIFEST_BYTES, "{size}");
-    let err = validate_manifest(&m, Bundle::default(), MAX_MANIFEST_BYTES).unwrap_err();
+    let err = validate_manifest(&m, Bundle::default(), &ManifestLimits::default()).unwrap_err();
     assert_eq!(err.code, bkbus_proto::ErrorCode::TooLarge);
-    validate_manifest(&m, Bundle::default(), 512 * 1024).unwrap();
+    validate_manifest(&m, Bundle::default(), &ManifestLimits { max_manifest_bytes: 512 * 1024, ..Default::default() }).unwrap();
+}
+
+#[test]
+fn topic_count_limit_is_the_callers() {
+    // §13.7: 64 topics per participant by default, owner-configurable.
+    let mut m = one_topic("dispatch", json!({}));
+    let topic = m["topics"][0].clone();
+    m["topics"] = (0..65)
+        .map(|i| {
+            let mut t = topic.clone();
+            t["name"] = json!(format!("t{i}"));
+            t
+        })
+        .collect();
+    let msg = manifest_err(&m, &Bundle::default());
+    assert!(msg.starts_with("/topics"), "{msg}");
+    let raised = ManifestLimits { max_topics: 128, ..Default::default() };
+    assert_eq!(validate_manifest(&m, Bundle::default(), &raised).unwrap().topics.len(), 65);
 }

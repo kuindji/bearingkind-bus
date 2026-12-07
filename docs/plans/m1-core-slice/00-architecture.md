@@ -238,9 +238,10 @@ pub struct ValidatedManifest { pub manifest: Manifest, pub bundle: Bundle, pub c
     pub topics: Vec<ValidatedTopic>, pub entries: Vec<ValidatedEntry>, pub launch: Option<Launch> /* stored inertly */ }
 pub struct ValidatedAutomation { pub manifest: AutomationManifest, pub bundle: Bundle /* includes automation.json */,
     pub content_hash: Hash, pub topics: Vec<ValidatedTopic> }
-pub fn validate_manifest(manifest_json: &Value, bundle: Bundle, max_manifest_bytes: usize) -> Result<ValidatedManifest, BusError>;   // the node's Limits::manifest_bytes (§13.7)
+pub struct ManifestLimits { pub max_manifest_bytes: usize, pub max_topics: usize, pub max_wake_entries: usize }  // §13.7, owner-configurable; Default = the spec's table (256 KiB, 64, 32)
+pub fn validate_manifest(manifest_json: &Value, bundle: Bundle, limits: &ManifestLimits) -> Result<ValidatedManifest, BusError>;   // the node's Limits::manifest()
 pub fn validate_launch(participant_id: &str, launch: &Launch) -> Result<(), BusError>;   // §10.1 target rules; registration and 08b's pair
-pub fn validate_automation(bundle: Bundle, max_manifest_bytes: usize) -> Result<ValidatedAutomation, BusError>;           // the same limit for automation.json
+pub fn validate_automation(bundle: Bundle, limits: &ManifestLimits) -> Result<ValidatedAutomation, BusError>;           // the same limits for automation.json (size, topics)
 pub fn sanitize_display(s: &str, max_chars: usize) -> String;  // §5.3: strip control and bidi formatting chars, cut
 pub fn check_identifier(kind: IdKind, s: &str) -> Result<(), BusError>;  // §5.3 grammar; callers check before forming any path or filename
 pub enum IdKind { ParticipantId, LocalName, TopicName, WakeTarget }
@@ -545,6 +546,7 @@ pub enum EndClass { Ok, Error, Trap, Timeout, Expired /* cut by event or record 
 impl OwnerOps {
     pub async fn catalogue(&self, p: CatalogueParams) -> Result<Value, BusError>;
     pub fn guide(&self) -> Guide;
+    pub fn limits(&self) -> &Limits;                                   // the node's configured limits (Node::limits), for 10b's draft_bundle call
     pub async fn automation_check(&self, bundle: Bundle) -> CheckResult;
     pub async fn automation_test(&self, files: &FilesParam, input: DryRunInput, kv: Option<BTreeMap<String, Value>>) -> Result<DryRunResult, BusError>;  // charges first, then draft_bundle
     pub async fn automation_propose(&self, p: ProposeParams, peer: &PeerInfo) -> Result<ProposeResult, BusError>;

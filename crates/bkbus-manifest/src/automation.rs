@@ -12,7 +12,7 @@ use crate::bundle::Bundle;
 use crate::display::{MAX_DESCRIPTION, MAX_NAME, MAX_REASON, check_display};
 use crate::ident::{IdKind, check_identifier, shown};
 use crate::manifest::{
-    Resources, ValidatedTopic, add_topic_schemas, at_path, bad, deserialize, validate_requests,
+    ManifestLimits, Resources, ValidatedTopic, add_topic_schemas, at_path, bad, deserialize, validate_requests,
     validate_topics,
 };
 
@@ -73,9 +73,10 @@ fn check_subscriptions(id: &str, subs: &[Subscription]) -> Result<(), BusError> 
 
 /// Validates an automation bundle: `automation.json` at its root and the
 /// module it names (Task 6 of unit 03).
-/// `max_manifest_bytes`: the node's configured manifest-size limit (§13.7),
-/// which `automation.json` shares.
-pub fn validate_automation(bundle: Bundle, max_manifest_bytes: usize) -> Result<ValidatedAutomation, BusError> {
+/// `limits`: the node's configured §13.7 limits; `automation.json` shares
+/// the manifest size and topic count.
+pub fn validate_automation(bundle: Bundle, limits: &ManifestLimits) -> Result<ValidatedAutomation, BusError> {
+    let max_manifest_bytes = limits.max_manifest_bytes;
     let Some(bytes) = bundle.get(AUTOMATION_JSON) else {
         return Err(bad("", "the bundle has no automation.json at its root (§9.6)"));
     };
@@ -118,7 +119,7 @@ pub fn validate_automation(bundle: Bundle, max_manifest_bytes: usize) -> Result<
 
     let decls = manifest.topics.as_deref().unwrap_or_default();
     let mut res = Resources::from_bundle(&bundle);
-    add_topic_schemas(&mut res, decls)?;
+    add_topic_schemas(&mut res, decls, limits.max_topics)?;
     let topics = validate_topics(&res, decls, &format!("owner/{}/", manifest.id), true)?;
 
     Ok(ValidatedAutomation { content_hash: bundle.hash(), manifest, bundle, topics })

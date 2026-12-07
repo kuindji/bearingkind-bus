@@ -12,7 +12,7 @@
 
 - Identifiers are ASCII. The participant ID is `[A-Za-z0-9]+(\.[A-Za-z0-9_-]+)+`, at most 128 characters. Topic local names, wake entry names, view names, listener IDs, automation IDs and component name keys are `[a-z0-9][a-z0-9._-]*`, at most 64 characters. A topic name is `<participant ID>/<local>` or `owner/<automation ID>/<local>`. `primary` is reserved as a component key, `full` as a view name, and `bus` and `owner` as participant IDs (the grammar already excludes them).
 - Display strings: `name` ≤ 64 characters, `description` ≤ 500, `reason` ≤ 200, `doc` ≤ 2 000 (Unicode scalar values). They are rendered as plain text with control and bidi formatting characters removed.
-- Manifest ≤ 256 KiB. Topics per participant ≤ 64, wake entries ≤ 32, listeners ≤ 32. Bundle ≤ 2 MiB compressed, ≤ 4 MiB expanded, ≤ 256 entries. `examples` ≤ 3, each ≤ 4 KiB. `maxPerHour` ≤ 3 600. `docsUrl` is `https://` only, ≤ 2 048 characters. Payload ≤ 64 KiB.
+- Defaults, owner-configurable (§13.7), passed in as `ManifestLimits` and `BundleLimits`: manifest ≤ 256 KiB, topics per participant ≤ 64, wake entries ≤ 32; bundle ≤ 2 MiB compressed, ≤ 4 MiB expanded, ≤ 256 entries. Listeners per participant: 32 by default, but M1 accepts only `listeners: []` (gap #5). `examples` ≤ 3, each ≤ 4 KiB. `maxPerHour` ≤ 3 600. `docsUrl` is `https://` only, ≤ 2 048 characters. Payload ≤ 64 KiB.
 - Unknown fields in a manifest or automation manifest are rejected.
 - Content hash: `SHA-256(JCS(manifest) ‖ bundleHash)`, with the 32 raw bytes of the bundle hash appended (the hash of an empty bundle when there is none). Bundle hash: SHA-256 over JCS of `[[path, lowercase-hex SHA-256(file)]…]`, sorted by path in UTF-8 byte order. An automation's content hash is the bundle hash of its files, `automation.json` included.
 - Policy defaults are recorded symbolically, so changing a bus-wide setting never invalidates a grant (§6.5). Every omitted policy field is recorded symbolically, not only the bus-dependent ones: `"bus-max"`, `"all-compatible"`, and `"default"` for the fixed defaults (Sol 03 round 2 #1, spec-gaps #69).
@@ -168,7 +168,7 @@ Rules: `from_zip` checks the archive length ≤ `max_compressed`, reads the cent
 - Create: `src/manifest.rs`, `src/policy.rs`, `src/contract.rs`
 - Test: `crates/bkbus-manifest/tests/manifest.rs`, `crates/bkbus-manifest/tests/contract.rs`
 
-**Interfaces (from 00):** `validate_manifest(manifest_json: &Value, bundle: Bundle, max_manifest_bytes: usize) -> Result<ValidatedManifest, BusError>` (the node's configured size limit, §13.7; Sol 03 round 10 #3); `ValidatedManifest { manifest, bundle, content_hash, topics, entries, launch: Option<Launch> }`; `ValidatedTopic { decl, full_name, schema, result_schema, views, policy, contract_hash }`; `ValidatedEntry { decl, schema, contract, contract_hash }`; `EntryContract { version, schema_hash, doc_hash, max_per_hour, activates, wakeable_by }` with `change_from(&self, old) -> ContractChange`; `content_hash(manifest, bundle_hash)`; `Sym<T> { Declared(T), BusMax, AllCompatible }`. Added:
+**Interfaces (from 00):** `validate_manifest(manifest_json: &Value, bundle: Bundle, limits: &ManifestLimits) -> Result<ValidatedManifest, BusError>` (`ManifestLimits { max_manifest_bytes, max_topics, max_wake_entries }`, the node's configured §13.7 limits, `Default` = 256 KiB, 64, 32; Sol 03 rounds 10–12); `ValidatedManifest { manifest, bundle, content_hash, topics, entries, launch: Option<Launch> }`; `ValidatedTopic { decl, full_name, schema, result_schema, views, policy, contract_hash }`; `ValidatedEntry { decl, schema, contract, contract_hash }`; `EntryContract { version, schema_hash, doc_hash, max_per_hour, activates, wakeable_by }` with `change_from(&self, old) -> ContractChange`; `content_hash(manifest, bundle_hash)`; `Sym<T> { Declared(T), BusMax, AllCompatible }`. Added:
 - `pub enum ContractChange { Same, Narrowing, Changed }`.
 - `EntryContract` derives `Serialize`/`Deserialize` in the Appendix C `entryContract` shape (camelCase, hashes as hex), so 07a puts it into `Grant.entryContract` unchanged and 04 stores it as JSON; `pub fn contract_hash(&self) -> Hash` (the Decisions formula; `ValidatedEntry::contract_hash` is this value).
 - One private function, `topic_contract_hash`, computes the topic formula of the Decisions; `validate_manifest` and `validate_automation` (Task 6) both call it, and `ValidatedTopic::contract_hash` is its value.
@@ -176,12 +176,12 @@ Rules: `from_zip` checks the archive length ≤ `max_compressed`, reads the cent
 - `pub struct EffectivePolicy { pub triggerable_by: TriggerableBy, pub grantable_views: BTreeMap<Capability, Vec<String>>, pub bands: Vec<Band>, pub strategies: Sym<Vec<Strategy>>, pub max_listener_timeout_ms: Sym<u64>, pub max_total_timeout_ms: Sym<u64>, pub pipe_on_step_failure: Option<OnStepFailure>, pub pipe_allow_abort: Option<bool>, pub pipe_return_view: Option<String>, pub collect_max_answer_bytes: Option<u32>, pub exportable: bool, pub mode: TopicMode, pub declared: PartialTopicPolicy }` with `fn declared_form(&self) -> Value` (the snapshot that grants record; omitted fields symbolic, spec-gaps #69). Declared timeouts are `u64` (any positive JSON integer; Sol 03 round 2 #7).
 
 Checks, each giving `invalid-manifest` with a message naming the JSON path unless noted:
-1. Serialized size ≤ `max_manifest_bytes`, the caller's configured limit (`too-large`; §13.7, default `MAX_MANIFEST_BYTES` = 262 144; never a fixed cap here). `bkbus_json::check_value`. Then deserialize into `Manifest`; unknown fields are rejected.
+1. Serialized size ≤ `limits.max_manifest_bytes`, the caller's configured limit (`too-large`; §13.7, default `MAX_MANIFEST_BYTES` = 262 144; never a fixed cap here). `bkbus_json::check_value`. Then deserialize into `Manifest`; unknown fields are rejected.
 2. `manifestVersion == 1`; `id` passes `ParticipantId`; `name` ≤ 64; `version` ≤ 64 characters and non-empty; `description` ≤ 500; `docsUrl` starts with `https://` and is ≤ 2 048.
 3. `components`: keys pass `LocalName` and are not `primary`; `name` ≤ 64.
 4. `launch`, when present: `macos.bundleId` equals `id` (§10.1); `command` arrays name a program (non-empty, with a non-empty first string; later arguments may be empty, Appendix C `string[]`); `launchdLabel`, `flatpak`, `dbusName` and `systemdUnit` are non-empty and ≤ 256 characters. The value is returned in `ValidatedManifest::launch` and used for nothing else here (inert, Decisions).
 5. `listeners` with any entry: rejected (Decisions); `listeners: []` declares no listener and is accepted (Sol 03 round 1 #13).
-6. Topics: at most 64 with unique names. For each topic:
+6. Topics: at most `limits.max_topics` (default 64) with unique names. For each topic:
    - `name` passes `LocalName`; `mode` is valid; `schemaVersion` ≥ 1.
    - The schema is inline at `bundle:/.manifest/topic/<name>/schema` and compiled `Payload`.
    - `resultSchema` is present iff the mode is `collect`, at `…/result`, compiled `Result`.
@@ -196,7 +196,7 @@ Checks, each giving `invalid-manifest` with a message naming the JSON path unles
    - `maxListenerTimeoutMs` ≥ 1 (`BusMax` when absent). `maxTotalTimeoutMs` (collect/pipe only) ≥ 1. Declared timeouts are caps: the deadline is the smallest of the listener's `timeoutMs`, the topic's cap and the bus maximum (§8.5), which the owner may change, so no upper bound is checked here (Sol 03 round 1 #7).
    - `pipe.onStepFailure: abort` requires `pipe.allowAbort: true`. `pipe.returnView` names a view. `collect.maxAnswerBytes` ≤ 65 536.
    - A key outside its mode is rejected (Decisions).
-8. Wake entries: at most 32, unique names passing `LocalName`. `version` ≥ 1. Schema at `bundle:/.manifest/wake/<name>/schema`, compiled `WakeEntry`. `doc` ≤ 2 000. `examples` as for topics. `maxPerHour` in 1..=3600. `activates` defaults to false, `wakeableBy` to `granted`. Build the `EntryContract` and its `contract_hash`.
+8. Wake entries: at most `limits.max_wake_entries` (default 32), unique names passing `LocalName`. `version` ≥ 1. Schema at `bundle:/.manifest/wake/<name>/schema`, compiled `WakeEntry`. `doc` ≤ 2 000. `examples` as for topics. `maxPerHour` in 1..=3600. `activates` defaults to false, `wakeableBy` to `granted`. Build the `EntryContract` and its `contract_hash`.
 9. `requests`: only `trigger`, `wake` and `notify` (`observe`/`respond`/`transform` are derived, never written; `export`/`import` are rejected in v1). `reason` is required and ≤ 200. A `trigger` topic passes `TopicName`. A `wake` target passes `WakeTarget`, and `entryVersions`, when present, are non-empty and ≥ 1.
 10. The `ResourceMap` holds the inline schemas plus every bundle file that parses, whatever its suffix (Decisions). `compile`'s `SchemaError::UnresolvedRef { path, .. }` becomes `invalid-bundle` naming `path` and its parse error when `path` is a bundle file (of any suffix) that failed to parse, and `invalid-manifest` naming the URI otherwise.
 11. `content_hash = content_hash(&manifest_json, &bundle.hash())`. `contract_hash` per topic and per entry as under Decisions.
@@ -225,7 +225,7 @@ Checks, each giving `invalid-manifest` with a message naming the JSON path unles
 - Create: `src/automation.rs`
 - Test: `crates/bkbus-manifest/tests/automation.rs`
 
-**Interfaces (from 00):** `validate_automation(bundle: Bundle, max_manifest_bytes: usize) -> Result<ValidatedAutomation, BusError>`.
+**Interfaces (from 00):** `validate_automation(bundle: Bundle, limits: &ManifestLimits) -> Result<ValidatedAutomation, BusError>`.
 
 Checks:
 - `automation.json` exists at the bundle root and parses as I-JSON into `AutomationManifest` (unknown fields rejected). `manifestVersion == 1`. `id` passes `LocalName`, `name` ≤ 64, `description` ≤ 500.
