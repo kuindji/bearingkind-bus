@@ -624,9 +624,21 @@ fn launch_command_may_pass_empty_arguments() {
 #[test]
 fn manifest_size_limit_is_the_callers() {
     // §13.7: owner-configurable. A manifest over the default passes a raised limit.
-    let (m, b) = c1();
+    // 32 topics with three ~3 KB examples each: about 290 KB, over the 256 KiB default.
+    let mut m = one_topic("dispatch", json!({}));
+    let topic = m["topics"][0].clone();
+    let example = json!({"q": "x".repeat(3000)});
+    m["topics"] = (0..32)
+        .map(|i| {
+            let mut t = topic.clone();
+            t["name"] = json!(format!("t{i}"));
+            t["examples"] = json!([example, example, example]);
+            t
+        })
+        .collect();
     let size = serde_json::to_vec(&m).unwrap().len();
-    let err = validate_manifest(&m, b.clone(), size - 1).unwrap_err();
+    assert!(size > MAX_MANIFEST_BYTES, "{size}");
+    let err = validate_manifest(&m, Bundle::default(), MAX_MANIFEST_BYTES).unwrap_err();
     assert_eq!(err.code, bkbus_proto::ErrorCode::TooLarge);
-    validate_manifest(&m, b, size).unwrap();
+    validate_manifest(&m, Bundle::default(), 512 * 1024).unwrap();
 }

@@ -155,3 +155,15 @@ Target: `1872251..2f0a239`. Sol confirmed 07c's revised flow assertions and foun
 5. **Medium, accepted. `hash.py` read excluded files and dropped a regular file named `src`.** Its walk now takes the same `skip(key, is_dir)` predicate as the Rust loader, applied before reading or descending, with `lstat` to tell directories, regular files and symlinks apart. Checked with an unreadable `target/artifact` (never opened) and a regular file `src` (kept, as in Rust); `--self-test` and `--check` pass.
 
 Fixes: commit "03: Sol round 10 fixes".
+
+## Round 11 dispositions
+
+Target: `2f0a239..89e94e1`. Sol confirmed the held-wake parent assertion, `Derived` supplying context and names to 07b, 07c and 09, and `hash.py`'s traversal; no mismatch in the frozen hashes or 0008. Its report is `reviews/03-sol-round11.md`. Claude checked each finding. All five are accepted.
+
+1. **High, accepted. 09 used a bare `?` on `derive_child`.** `WakePort::accept` returns `TurnResult`, and there is no `From<BusError> for Refusal`. It is `.keep()?`, so a hop-limit refusal's owner notice runs.
+2. **High, accepted. 03's plan still ordered a fixed 262 144-byte check.** Its check 1 now names `max_manifest_bytes`, and 07a passes `limits.manifest_bytes` at registration preparation and proposal preparation, 10a at the owner check. New tests run a manifest over the default through both validators: `manifest_size_limit_is_the_callers` (32 topics with three ~3 KB examples, about 290 KB) and `automation_size_limit_is_the_callers`.
+3. **High, accepted. 03's Task 5 text still required non-empty arguments.** It now requires a named program and allows empty later arguments, as the code does.
+4. **High, accepted. The bundle limits were hard-coded too.** §13.7 makes bundle size owner-configurable. 07a's `Limits` gains `bundle: BundleLimits`; the base64 precheck is `ceil(limits.bundle.max_compressed / 3) × 4`, and `Bundle::from_zip`, `Bundle::from_files` and 10a's `draft_bundle(f, &Node::limits().bundle)` use it; 00 adds `Node::limits()`.
+5. **Low, accepted. Round 10 committed `__pycache__`.** Removed, and `__pycache__/` is ignored.
+
+Fixes: commit "03: Sol round 11 fixes".

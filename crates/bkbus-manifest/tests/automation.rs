@@ -241,3 +241,21 @@ fn automation_topic_schemas_from_bundle() {
     let e = validate_automation(bundle(&m, &[("index.js", INDEX_JS), ("schemas/ticks.json", b"{")]), MAX_MANIFEST_BYTES).unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidBundle);
 }
+
+#[test]
+fn automation_size_limit_is_the_callers() {
+    // §13.7: owner-configurable; automation.json shares the manifest limit.
+    let mut m = starred();
+    m["topics"] = (0..32)
+        .map(|i| {
+            let mut t = own_topic(&format!("t{i}"), "dispatch");
+            t["schema"]["description"] = json!("x".repeat(9000));
+            t
+        })
+        .collect();
+    let size = serde_json::to_vec(&m).unwrap().len();
+    assert!(size > MAX_MANIFEST_BYTES, "{size}");
+    let e = validate_automation(with_index(&m), MAX_MANIFEST_BYTES).unwrap_err();
+    assert_eq!(e.code, ErrorCode::TooLarge, "{e}");
+    validate_automation(with_index(&m), 512 * 1024).unwrap();
+}

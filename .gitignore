@@ -1,3 +1,4 @@
 /target/
 /.tools/
 /conformance/fixtures/automations/lupe-mail-rust/lupe_mail.wasm
+__pycache__/

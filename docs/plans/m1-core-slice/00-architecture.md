@@ -427,6 +427,7 @@ impl Node {
     pub async fn shutdown(&self) -> Result<()>;                // 08b; 09 adds Wakes::shutdown at its hook, 07b undelivered counts to the trace log
     pub fn identity(&self) -> &NodeIdentity;
     pub fn node_id(&self) -> &str;
+    pub fn limits(&self) -> &Limits;                          // 07a: the configured limits (§13.7), read by 10a's draft_bundle and validation
     pub fn public_key_der(&self) -> &[u8];                     // node key SPKI (TLS identity), §14.2
     pub fn snapshot(&self) -> Arc<NodeSnapshot>;               // read-only catalogue view, no actor turn
     // pairing (08b; types in bkbus_core::pairing: PairingRequest, PairingConn { conn: ConnInfo, exporter, since_tls: Duration /* time since TLS completion */ }, PairingHandle,
@@ -538,7 +539,7 @@ pub enum EndClass { Ok, Error, Trap, Timeout, Expired /* cut by event or record 
 | `StartFailed(_)` | `StartFailed` | no | none (trace node); 07b queues one owner notice | `"start-failed"` | `failed-action`; 07c adds no second notice |
 | `LoadFailed(_)` | `LoadFailed` (listener suspended if the reporting version is still active, "Command outcomes") | no | none (trace node) | `"load-failed"` | `failed-action` |
 
-**OwnerOps (10a; the one owner-facing list).** Each method calls the `Node` commands above; reads use `Node::snapshot`. `PeerInfo { uid: u32, pid: Option<i32>, exe: Option<PathBuf> }` lives in `bkbus-core::owner` (10a); 10b fills it from peer admission. 10a also provides `owner::draft_bundle(&FilesParam) -> Result<Bundle, BusError>` (07a's `decode_files`, then `Bundle::from_files`) for check and test.
+**OwnerOps (10a; the one owner-facing list).** Each method calls the `Node` commands above; reads use `Node::snapshot`. `PeerInfo { uid: u32, pid: Option<i32>, exe: Option<PathBuf> }` lives in `bkbus-core::owner` (10a); 10b fills it from peer admission. 10a also provides `owner::draft_bundle(&FilesParam, &BundleLimits) -> Result<Bundle, BusError>` (07a's `decode_files`, then `Bundle::from_files` with the node's configured `Node::limits().bundle`) for check and test.
 
 ```rust
 impl OwnerOps {

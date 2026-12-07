@@ -176,10 +176,10 @@ Rules: `from_zip` checks the archive length ≤ `max_compressed`, reads the cent
 - `pub struct EffectivePolicy { pub triggerable_by: TriggerableBy, pub grantable_views: BTreeMap<Capability, Vec<String>>, pub bands: Vec<Band>, pub strategies: Sym<Vec<Strategy>>, pub max_listener_timeout_ms: Sym<u64>, pub max_total_timeout_ms: Sym<u64>, pub pipe_on_step_failure: Option<OnStepFailure>, pub pipe_allow_abort: Option<bool>, pub pipe_return_view: Option<String>, pub collect_max_answer_bytes: Option<u32>, pub exportable: bool, pub mode: TopicMode, pub declared: PartialTopicPolicy }` with `fn declared_form(&self) -> Value` (the snapshot that grants record; omitted fields symbolic, spec-gaps #69). Declared timeouts are `u64` (any positive JSON integer; Sol 03 round 2 #7).
 
 Checks, each giving `invalid-manifest` with a message naming the JSON path unless noted:
-1. Serialized size ≤ 262 144 bytes (`too-large`). `bkbus_json::check_value`. Then deserialize into `Manifest`; unknown fields are rejected.
+1. Serialized size ≤ `max_manifest_bytes`, the caller's configured limit (`too-large`; §13.7, default `MAX_MANIFEST_BYTES` = 262 144; never a fixed cap here). `bkbus_json::check_value`. Then deserialize into `Manifest`; unknown fields are rejected.
 2. `manifestVersion == 1`; `id` passes `ParticipantId`; `name` ≤ 64; `version` ≤ 64 characters and non-empty; `description` ≤ 500; `docsUrl` starts with `https://` and is ≤ 2 048.
 3. `components`: keys pass `LocalName` and are not `primary`; `name` ≤ 64.
-4. `launch`, when present: `macos.bundleId` equals `id` (§10.1); `command` arrays are non-empty with non-empty strings; `launchdLabel`, `flatpak`, `dbusName` and `systemdUnit` are non-empty and ≤ 256 characters. The value is returned in `ValidatedManifest::launch` and used for nothing else here (inert, Decisions).
+4. `launch`, when present: `macos.bundleId` equals `id` (§10.1); `command` arrays name a program (non-empty, with a non-empty first string; later arguments may be empty, Appendix C `string[]`); `launchdLabel`, `flatpak`, `dbusName` and `systemdUnit` are non-empty and ≤ 256 characters. The value is returned in `ValidatedManifest::launch` and used for nothing else here (inert, Decisions).
 5. `listeners` with any entry: rejected (Decisions); `listeners: []` declares no listener and is accepted (Sol 03 round 1 #13).
 6. Topics: at most 64 with unique names. For each topic:
    - `name` passes `LocalName`; `mode` is valid; `schemaVersion` ≥ 1.
