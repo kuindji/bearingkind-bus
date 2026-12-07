@@ -321,7 +321,7 @@ The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recor
 |---|---|
 | JSON-profile decoding of the call's JSON texts | yes |
 | Step 0 sizes, through the live functions with the node's `Limits` (passed to `judge` by 10a's recorder from `Node::limits()`): publish `check_publish_size` (`limits.payload_bytes`), wake `check_wake_input` (`limits.wake_payload_bytes` and the 128-character explicit key, test `judge_wake_key_length`), notify: none at step 0 (07b's step 9 checks §10.4's action and `data` limits for both paths; title and body are cut, never refused), KV keys `limits.kv_key_bytes`. Test `judge_sizes_match_live` (`payload_bytes = 32 KiB`, `wake_payload_bytes = 48 KiB`: a 40 KiB publish is refused and a 40 KiB wake judged acceptable, a 50 KiB wake refused; 09's `wake_payload_cap_is_configured` checks the live wake route with the same settings) | yes |
-| Step 0 rate limits (publish, notify, KV), step 10 limits (idempotency, `maxPerHour` and shares, per-topic rate, node budgets) | no |
+| Step 0 rate limits (publish, notify, KV), step 10 limits (idempotency, `maxPerHour` usage and shares, per-topic rate, node budgets) | no, except a target entry whose current `maxPerHour` is 0: `{"refused": "rate-limited"}` (spec-gaps #71; static, whatever the window holds) |
 | Step 1 pause, step 2 caller active | no (the draft is judged as an enabled automation) |
 | Step 3 target active, step 4 object exists | yes, against the current snapshot |
 | Step 5 implicit rights (the draft's own topics) | yes |
@@ -337,7 +337,8 @@ The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recor
   - `wakeable_by_self_judged_policy_forbids`;
   - `own_topic_publish_needs_no_request`;
   - `judge_invalid_payload` (a wake payload missing a required field → `invalid-payload`);
-  - `judge_ignores_rate_limits` (a notifier at its hourly limit is still judged `Ok`);
+  - `judge_ignores_rate_limits` (a notifier at its hourly limit is still judged `Ok`; a wake to an entry whose window is exhausted is `Ok`);
+  - `judge_zero_max_per_hour` (a wake to an entry declaring `maxPerHour: 0`, empty window, request assumed granted → `Err(RateLimited)`);
   - `judge_uses_authorize_steps` (for each 07b Task 2 pure case that has a `judge` counterpart, both return the same real code);
   - `judge_actions_without_handler_not_permitted` (`HandlerSet { action: false, .. }`);
   - `dry_run_forwards_unchanged` (FakeBackend receives the `DryRunRequest` with the same recorder; the actor's state and the store are unchanged);

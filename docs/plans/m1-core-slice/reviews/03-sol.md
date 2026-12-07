@@ -309,3 +309,17 @@ Target: `0af836e..436607a`. Sol confirmed `check_request`, the version rows in t
 7. **Medium · later unit, pre-existing, accepted. 07a's group stale test expected one stale row.** Both members request `agent.run`, so both `wake` rows are stale; the retry approves every pending row of both members, version rows included.
 
 Fixes: commit "03: Sol round 21 fixes".
+
+## Round 22 dispositions
+
+Target: `436607a..dde7eb8`. Sol confirmed `RpcError` and the encoders, `collect.maxAnswerBytes: 0` through policy and catalogue, the 10a and 07a test fixes, and found no spec contradiction in gap #72. Its report is `reviews/03-sol-round22.md`. Claude checked each finding. All seven are accepted.
+
+1. **High · unit 03, accepted (code). Collision depended on capitalization.** The `confusable` key applied the skeleton before case folding, so `INVOICE` / `lnvoice` and `L1NUX` / `LINUX` passed. It is now skeleton(casefold(skeleton(uppercase(s)))); both keys are case-invariant, and `folded` still catches lowercase confusables (`rn` / `m`). The store keeps its two columns. Tests: `skeleton_folds_confusables` checks every pair of six variants of Invoice, `rnail` / `MAIL` and Cyrillic small te; `reserved_names` adds `L1NUX`, `Llnux`, `0wner`. Reserved names, pairing, renames and automation names all go through `name_keys`.
+2. **Medium · unit 03, accepted, by changing gap #71's code.** A zero limit is a rate limit; with `policy-forbids` a handler ending on it counted against the breaker. 09 now refuses with `rate-limited` **without** `retryAfterMs`, which §8.6 treats as refused downstream; the amendment states the one exception to §13.7's `retryAfterMs` rule.
+3. **Medium · unit 03, accepted. The dry run accepted a zero-cap wake.** `judge` reports a declared `maxPerHour: 0` as `rate-limited` (static, whatever the window holds) and still ignores window usage; gap #30 says so. Test `judge_zero_max_per_hour`, beside the exhausted-window case.
+4. **Medium · unit 03, accepted. The zero-cap test ran before idempotency existed.** It moves to Task 3's `wake_limits` and asserts the repeat returns the original `wakeId` with no second delivery or rate charge.
+5. **Medium · unit 03, accepted. `seed_pending_request` could not describe a derived row.** It is `seed_pending_subscription(grantee, listener_id, topic, view, fields)`, building the crate-private `DerivedRequest::Subscription` and storing it through the normal request-key path, then publishing the snapshot.
+6. **Medium · later unit, pre-existing, accepted. The compile-race test missed `agent-tasks`' stale `wake` row.** Its shares change from 10 each to 20 alone; the test asserts that row stale too and retries from the refreshed listing.
+7. **Medium · later unit, pre-existing, accepted. 10b's socket test hard-coded `[1]`.** It looks the row up by member and capability, and the re-registration carries a fresh manifest label.
+
+Fixes: commit "03: Sol round 22 fixes".

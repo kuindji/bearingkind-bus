@@ -81,6 +81,18 @@ fn skeleton_folds_confusables() {
     assert!(name_keys("Invoice").collides(&name_keys("invoice")));
     assert!(name_keys("lnvoice").collides(&name_keys("Invoice")), "I and l are confusable");
     assert!(!name_keys("Invoices").collides(&name_keys("invoice")));
+    // Collision never depends on capitalization (Sol 03 round 22 #1).
+    assert!(name_keys("INVOICE").collides(&name_keys("lnvoice")));
+    assert!(name_keys("invoice").collides(&name_keys("lnvoice")));
+    assert!(name_keys("rnail").collides(&name_keys("MAIL")), "rn and m, in either case");
+    assert!(name_keys("\u{0442}asktray").collides(&latin), "Cyrillic small te");
+    assert!(!name_keys("Taskflow").collides(&latin));
+    let names = ["Invoice", "INVOICE", "invoice", "lnvoice", "LNVOICE", "1nvoice"];
+    for a in names {
+        for b in names {
+            assert!(name_keys(a).collides(&name_keys(b)), "{a} / {b}");
+        }
+    }
     // Keys come from the name as shown: controls and bidi formatting are removed first.
     assert!(name_keys("Sys\ntem").collides(&name_keys("System")));
     assert!(name_keys("Sys\u{202E}tem").collides(&name_keys("System")));
@@ -88,7 +100,7 @@ fn skeleton_folds_confusables() {
 
 #[test]
 fn reserved_names() {
-    for r in ["System", "SYSTEM", "Sys\ntem", "macOS", "MacOS", "bearingkind-bus", "BearingKind Bus", "Bus", "owner"] {
+    for r in ["System", "SYSTEM", "Sys\ntem", "macOS", "MacOS", "bearingkind-bus", "BearingKind Bus", "Bus", "owner", "L1NUX", "Llnux", "0wner"] {
         assert!(is_reserved_name(r), "{r:?}");
     }
     for ok in ["TaskTray", "GmailTray", "Systems Monitor", "Taskflow"] {

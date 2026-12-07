@@ -251,7 +251,7 @@ pub fn check_identifier(kind: IdKind, s: &str) -> Result<(), BusError>;  // §5.
 pub enum IdKind { ParticipantId, LocalName, TopicName, WakeTarget }
 pub fn split_topic(name: &str) -> Option<TopicOwner<'_>>;      // TopicOwner { Participant { id, local }, Automation { id, local }, Bus { local } }
 pub fn check_display(field: &'static str, s: &str, max_chars: usize) -> Result<(), BusError>;  // over-long → invalid-manifest
-pub struct NameKeys { pub folded: String, pub confusable: String }   // skeleton(casefold(s)), skeleton(casefold(skeleton(s))); 03 round 2
+pub struct NameKeys { pub folded: String, pub confusable: String }   // skeleton(casefold(s)), skeleton(casefold(skeleton(uppercase(s)))), both case-invariant (Sol 03 round 22); 03 round 2
 pub fn name_keys(s: &str) -> NameKeys;                        // §5.3 uniqueness: keys of sanitize_display(s); two names collide when either key is equal (NameKeys::collides)
 pub fn is_reserved_name(s: &str) -> bool;                     // §5.3 reserved names (RESERVED_NAMES), shared by 07a and 08b
 pub struct BundleLimits { pub max_compressed: u64, pub max_expanded: u64, pub max_entries: usize }  // Default: 2 MiB, 4 MiB, 256
