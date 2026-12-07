@@ -192,3 +192,13 @@ Target: `33dfe44..00640a6`. Sol confirmed the 10a dry-run sequence (charge, conf
 5. **Medium, accepted. Two codes for one bundle limit.** B.4 gives `invalid-bundle` for a bundle that is too large. 07a's base64 precheck now refuses with `InvalidBundle`, as `Bundle::from_zip` does; `TooLarge` stays the manifest's.
 
 Fixes: commit "03: Sol round 13 fixes".
+
+## Round 14 dispositions
+
+Target: `00640a6..7c23049`. Sol confirmed every round-13 fix and found no further defect in the crates, the shared fixtures or 0008. Its report is `reviews/03-sol-round14.md`. Claude checked each finding. All three are accepted; all are plan text in later units.
+
+1. **High, accepted. Live dispatch kept fixed deadlines while the dry run used configured ones.** 07b's invocation start (events and hosted actions) now computes `min(timeoutMs or limits.dispatch_default_ms, topic cap, limits.dispatch_max_ms)`, actions without the topic cap; 10a's checklist says `limits.dispatch_max_ms`. New 07b test `configured_dispatch_max_applies`.
+2. **Medium, accepted. The guide could report settings that enforcement ignores.** 07b's publish rates and payload size, KV list paging, 07c's notification bucket and window, and the dry-run window (new `Limits::dry_runs_per_hour`) now read `Limits`; the guide reports the same fields, including `dispatchTimeoutMs`, `dryRunsPerHour` and `proposalsPerHour`. Enforcement with non-default values is tested where it runs (`kv_list_cap_is_configured`, `dry_run_window_is_configured`, `configured_dispatch_max_applies`), and the guide test checks each reported value against its setting.
+3. **Medium, accepted. The guide lacked §6.5's `schemaVersion` warning.** The guide's TypeScript, which is the SDK's `index.d.ts`, documents on `Envelope.schemaVersion` that it is the active version, possibly outside the subscription's range, and must not be branched on.
+
+Fixes: commit "03: Sol round 14 fixes".

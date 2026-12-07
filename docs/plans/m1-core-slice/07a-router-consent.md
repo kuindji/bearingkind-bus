@@ -401,6 +401,7 @@ pub struct Limits {
     pub register_per_hour: u32,          // 10 (rolling)
     pub register_bytes_per_hour: u64,    // 64 MiB (rolling, weighted)
     pub proposals_per_hour: u32,         // 10 (rolling; one per propose call, whatever the group size)
+    pub dry_runs_per_hour: u32,          // 60 (rolling; 07c's charge_dry_run)
     pub proposal_group_max: usize,       // 10
     pub proposal_bytes_per_hour: u64,    // 64 MiB (rolling, weighted; charged before any bundle is built)
     pub prepare_concurrency: usize,      // 2
