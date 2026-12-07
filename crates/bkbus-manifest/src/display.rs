@@ -32,28 +32,103 @@ pub fn check_display(field: &'static str, s: &str, max_chars: usize) -> Result<(
     Ok(())
 }
 
-/// The keys under which two names are "the same" for the uniqueness and
-/// reserved-name checks of §5.3 (case folding and UTS #39 confusable
-/// folding; 07a, 08b; spec-gaps #73). Two names collide when their key sets
-/// share a key, whichever key it is.
+/// A name prepared for the uniqueness and reserved-name checks of §5.3
+/// ("unique after case folding and Unicode confusable folding (UTS #39
+/// skeletons)"; 07a, 08b; spec-gaps #73).
 ///
-/// No single key can do both foldings: the skeleton maps capital `I` to `l`
-/// while case folding maps it to `i`; folding Cyrillic `Т` first gives `т`,
-/// whose prototype is `ᴛ`, not `t`; and `ſ` folds to `s` but its prototype is
-/// `f`. So the set holds `skeleton(casefold(s))` and, for each case form `t`
-/// of the name (as written, lowercase, uppercase, case-folded),
-/// `skeleton(casefold(skeleton(t)))`. Every case variant of a name has the
-/// same lowercase, uppercase and folded forms, so whether two names collide
-/// does not depend on how either is capitalized beyond what one written form
-/// adds. The relation is not transitive (`sile` and `file` must stay distinct
-/// although `ſile` matches each), so it is a set test, not an equality.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NameKeys(pub std::collections::BTreeSet<String>);
+/// Two names collide when, choosing for **each character** of each name one
+/// of its case forms (as written, lowercase, uppercase, case-folded), the two
+/// names can be made to have the same case-folded skeleton. Each character
+/// contributes the set of pieces `skeleton(casefold(skeleton(v)))` over its
+/// forms `v`, so a name is a small automaton over those pieces, and two names
+/// collide when their automata share a string. Choosing per character, not
+/// per name, is what makes mixed capitalization irrelevant (`тaſile` and
+/// `Tafile` meet through `Т` and `ſ`), and choosing among a character's own
+/// forms keeps unrelated letters apart (`sile` and `file` stay distinct,
+/// although `ſile` meets each). The relation is not transitive, so it is a
+/// pairwise test, not a key: 04 returns the shown names and 07a and 08b test
+/// each with [`NameKeys::collides`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameKeys {
+    /// Per character (after NFD), its distinct pieces.
+    positions: Vec<Vec<Vec<char>>>,
+}
 
 impl NameKeys {
     pub fn collides(&self, other: &NameKeys) -> bool {
-        self.0.iter().any(|k| other.0.contains(k))
+        intersects(&Nfa::new(&self.positions), &Nfa::new(&other.positions))
     }
+}
+
+/// The automaton of one name: node `k` is the boundary before character `k`;
+/// each piece of character `k` is a chain of edges from node `k` to `k + 1`
+/// (an empty piece is an epsilon edge).
+struct Nfa {
+    edges: Vec<Vec<(char, usize)>>,
+    eps: Vec<Vec<usize>>,
+    accept: usize,
+}
+
+impl Nfa {
+    fn new(positions: &[Vec<Vec<char>>]) -> Nfa {
+        let accept = positions.len();
+        let mut edges = vec![Vec::new(); accept + 1];
+        let mut eps = vec![Vec::new(); accept + 1];
+        for (k, pieces) in positions.iter().enumerate() {
+            for piece in pieces {
+                if piece.is_empty() {
+                    eps[k].push(k + 1);
+                    continue;
+                }
+                let mut from = k;
+                for (n, &c) in piece.iter().enumerate() {
+                    let to = if n + 1 == piece.len() {
+                        k + 1
+                    } else {
+                        edges.push(Vec::new());
+                        eps.push(Vec::new());
+                        edges.len() - 1
+                    };
+                    edges[from].push((c, to));
+                    from = to;
+                }
+            }
+        }
+        Nfa { edges, eps, accept }
+    }
+}
+
+/// Whether two automata accept a common string: a search over pairs of
+/// states, taking epsilon edges on either side alone.
+fn intersects(a: &Nfa, b: &Nfa) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut todo = vec![(0usize, 0usize)];
+    while let Some((x, y)) = todo.pop() {
+        if !seen.insert((x, y)) {
+            continue;
+        }
+        if x == a.accept && y == b.accept {
+            return true;
+        }
+        todo.extend(a.eps[x].iter().map(|&x2| (x2, y)));
+        todo.extend(b.eps[y].iter().map(|&y2| (x, y2)));
+        for &(c, x2) in &a.edges[x] {
+            for &(d, y2) in &b.edges[y] {
+                if c == d {
+                    todo.push((x2, y2));
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The case forms of one character, each a string (`ß` uppercases to `SS`).
+fn case_forms(c: char) -> Vec<String> {
+    let mut v = vec![c.to_string(), c.to_lowercase().collect(), c.to_uppercase().collect(), fold(&c.to_string())];
+    v.sort();
+    v.dedup();
+    v
 }
 
 /// Full Unicode case folding (`ß` folds to `ss`), not lowercasing.
@@ -65,15 +140,23 @@ fn skeleton(s: &str) -> String {
     unicode_security::skeleton(s).collect()
 }
 
-/// The keys of a name as the owner sees it: computed from the sanitized
+/// A name as the owner sees it, prepared for [`NameKeys::collides`]: computed from the sanitized
 /// name (§5.3, control and bidi formatting characters removed), so `Sys\ntem`
 /// and `System` are the same name.
 pub fn name_keys(s: &str) -> NameKeys {
     let shown = sanitize_display(s, usize::MAX);
-    let forms = [shown.clone(), shown.to_lowercase(), shown.to_uppercase(), fold(&shown)];
-    let mut keys: std::collections::BTreeSet<String> = forms.iter().map(|t| skeleton(&fold(&skeleton(t)))).collect();
-    keys.insert(skeleton(&fold(&shown)));
-    NameKeys(keys)
+    use unicode_normalization::UnicodeNormalization;
+    let positions = shown
+        .nfd()
+        .map(|c| {
+            let mut pieces: Vec<Vec<char>> =
+                case_forms(c).iter().map(|v| skeleton(&fold(&skeleton(v))).chars().collect()).collect();
+            pieces.sort();
+            pieces.dedup();
+            pieces
+        })
+        .collect();
+    NameKeys { positions }
 }
 
 /// Names resembling the bus itself or the system, refused for participants

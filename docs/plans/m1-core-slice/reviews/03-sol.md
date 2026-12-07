@@ -352,3 +352,17 @@ Target: `bab946e..dd8227f`. Sol confirmed the empty-bundle registration, `check_
 7. **Low · unit 03, accepted. A stale `TooLarge` in a 07a test.** It expects `InvalidBundle`.
 
 Fixes: commit "03: Sol round 24 fixes".
+
+## Round 25 dispositions
+
+Target: `dd8227f..c139282`. Sol confirmed the removal re-declaration guard, the drop path's effects, the zero-cap text, the local-name socket test and the `InvalidBundle` test. Its report is `reviews/03-sol-round25.md`. Claude checked each finding. All seven are accepted.
+
+1. **High · unit 03, accepted (code), by replacing the keys.** Whole-string keys cannot cover a name that mixes cases (`тaſile` meets `Tafile` only with `Т` uppercase and `ſ` kept). `NameKeys` now holds, per character after NFD, the pieces `skeleton(casefold(skeleton(v)))` over the character's case forms; `collides` tests whether the two names' automata share a string (a search over state pairs). This includes every whole-string form, so no earlier match is lost, and it keeps `sile` / `file` apart. As the relation is pairwise, 04 drops the `name_keys` table: `name_key_owners` reads every shown name (at most a few hundred) and tests each, and the writers no longer take keys. 00, 03 Task 3 (which now points at 00's contract) and gap #73 are updated. Tests: `Тaſile`, `тaſile`, `тAſILE` collide with `Tafile` in both directions; `Tasile` does not.
+2. **High · unit 03, accepted. Admission refused what the projection test expected to list.** Admission resolves a sibling's target from the snapshot (installed and permitted → admitted; missing everywhere → refused at once); listing and the rechecks use the projection.
+3. **High · unit 03, accepted. A grant on a sibling's revised topic recorded the old version.** Turn C installs every activating member's topics first, then builds grants against the turn's staged state, then reconciles earlier grants against the final topic set. Test `group_grant_on_revised_sibling_topic`, both member orders.
+4. **High · later unit, pre-existing, accepted. A fresh label could roll a live topic back.** Every version transition needs a version above the highest recorded, even for a recorded identical contract; only the active version may repeat. Test `live_version_cannot_roll_back`.
+5. **Medium · later unit, pre-existing, accepted. Proposal validation skipped field membership.** `check_request` checks that a subscription's `fields` belong to its view, for proposal, `check` and the rechecks. Test `subscription_field_outside_view_refused`.
+6. **Medium · unit 03, accepted. Activation's effects covered only dropped topics.** They apply to every own topic that appeared, changed version or was removed. Tests `waiting_request_approvable_on_first_declaration`, `version_change_sends_grants_changed`.
+7. **Low · unit 03, accepted. 03 Task 3 named the old two keys.** It points at 00's contract.
+
+Fixes: commit "03: Sol round 25 fixes".

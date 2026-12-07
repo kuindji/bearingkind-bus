@@ -96,6 +96,13 @@ fn skeleton_folds_confusables() {
         assert!(name_keys(v).collides(&name_keys("FILE")), "{v}");
     }
     assert!(!name_keys("SILE").collides(&name_keys("file")));
+    // Mixed capitalization within a name (Sol 03 round 25 #1): Cyrillic small te
+    // and long s together.
+    for v in ["\u{0422}a\u{017F}ile", "\u{0442}a\u{017F}ile", "\u{0442}A\u{017F}ILE"] {
+        assert!(name_keys(v).collides(&name_keys("Tafile")), "{v}");
+        assert!(name_keys("Tafile").collides(&name_keys(v)), "symmetric: {v}");
+    }
+    assert!(!name_keys("Tasile").collides(&name_keys("Tafile")));
     assert!(!name_keys("Sile").collides(&name_keys("FILE")));
     let names = ["Invoice", "INVOICE", "invoice", "lnvoice", "LNVOICE", "1nvoice"];
     for a in names {
