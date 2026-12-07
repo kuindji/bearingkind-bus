@@ -44,6 +44,48 @@
    ]
   },
   {
+   "note": "C is Cc, Cf, Co and Cs, as in RE2: unassigned U+0378 is not in it",
+   "pattern": "^\\p{C}$",
+   "match": [
+    "​",
+    ""
+   ],
+   "noMatch": [
+    "͸"
+   ]
+  },
+  {
+   "note": "U+0378 is in \\P{C}",
+   "pattern": "^\\P{C}$",
+   "match": [
+    "͸"
+   ],
+   "noMatch": [
+    "​"
+   ]
+  },
+  {
+   "note": "(?i) folds \\w by simple case folding: U+212A KELVIN SIGN folds to k",
+   "pattern": "(?i)^\\w$",
+   "match": [
+    "K",
+    "k"
+   ],
+   "noMatch": [
+    "-"
+   ]
+  },
+  {
+   "note": "\\b keeps its ASCII word test under (?i): no boundary before U+212A",
+   "pattern": "(?i)^\\b\\w$",
+   "match": [
+    "k"
+   ],
+   "noMatch": [
+    "K"
+   ]
+  },
+  {
    "note": "(?) is a flag directive naming no flag",
    "pattern": "^(?)a$",
    "match": [
