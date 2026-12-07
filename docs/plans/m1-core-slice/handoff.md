@@ -32,6 +32,13 @@
 - **03:** insert every bundle file that parses under the JSON profile, whatever its suffix (Sol 0004 #7; 03's plan and gap #10 are updated). A reference to one that does not parse is `UnresolvedRef` with the raw `path`.
 - **07b:** `StepMeter::new(100_000)` per instance. Every `ValidationError` is `invalid-payload`. The validator charges the full evaluation, so it never short-circuits inside a branch, and it grows its stack on the heap (`stacker`) for deep `$ref` chains.
 - **`bkbus-json` additions (02 round 4):** `serialized_len` counts the canonical length without sorting or writing; `equality_key(v)` is a string two profile values share exactly when they are equal by value, built in linear work (members in the map's UTF-8 order). Use it for any by-value dedup.
+- **Deferred hardening (02 review round 5, findings 2–5):** registration and validation work bounded by input size, with no effect on weights, steps or outcomes. Do it before schemas come from untrusted apps outside the slice:
+  - write nothing for an operand under an exact `{0}`;
+  - hand Rust each class's normalized set without `(?i)` too (today it reparses every item as written);
+  - build the `propertyNames` name table lazily and look names up directly in sparse objects;
+  - size an array or object only after a cheap lower bound is charged;
+  - `json_eq` compares sorted member streams.
+- **Regex weights (0007 round 5):** a class weighs `max(1, ⌈u/16⌉)` over its UTF-8 byte-range sequences after folding (`\p{L}` 52). Under `(?i)` the translator writes the folded set under `(?-i:…)`. RE2 program sizes are measured with `uv run --no-project --with google-re2 python -I` (`re2.compile(p, opts).programsize`).
 - **Deviations from 02's text:**
   - The regex subset is parsed and translated by `src/re2.rs`, not a `regex-syntax` AST whitelist. Task 2 check 5 in the plan is updated.
   - Resolution, pointer and key tests are unit tests in `src/uri.rs`, because those functions are private.
@@ -39,28 +46,11 @@
   - Two clarifications to 0004's regex bullet match RE2: a zero bound counts as 1 in the nested-repetition product, and a surrogate `\x{…}` escape is left out. They are recorded in the 0004 review file.
 - **Frozen vectors:** `conformance/vectors/schema/bundle-uri/expected.json` was written by `compute.py`, an independent stdlib Python implementation, and the Rust tests agree with it. `c1/task.json` must stay byte-identical with 03's copy.
 
-## Next session: finish 02's review (round 6)
+## Next session: 05a Task 1, then 03
 
-Unit 02 is **not closed**. Round 5 landed in:
-- `efc69b3`: a class weighs `max(1, ⌈u/16⌉)` over its UTF-8 byte-range sequences, `(?i)` is tracked per group, and folded sets are written under `(?-i:…)`;
-- `4691ec8`: named class items are computed once;
-- `b52d7a8`: the POSIX scan, hashed name lookups, the `propertyNames` name table and cached lengths;
-- `74d94dc` and `97b176f`: wording.
+Unit 02 is **closed** (2026-12-07). The owner closed its code review after Sol's round 5, which had no high finding; amendment 0007 is accepted. Its last text fix (the UTF-8 split rule's ASCII base case) and the deferred findings are in `reviews/02-sol.md`, "Closure".
 
-Measurement tools: `google-re2` through `uv run --no-project --with google-re2 python -I` in the scratchpad (`re2.compile(p, opts).programsize`).
-
-Sol's round 5 (`reviews/02-sol.md`, "Round 5") closed round-4 #2, #3, #5 and #6, and checked the `(?i)` handling against RE2. All 5 new findings are accepted. Finding 1 can change weights between implementations, so the stopping rule did not allow closing. One commit each:
-
-1. **The split rule's ASCII base case (finding 1).** In §6.4 and 0007, a range within U+0000–U+007F is one sequence, and the continuation-byte rule applies to multibyte ranges. Say the count is canonical over Unicode scalars (RE2 has compiler shortcuts). Present the RE2 instruction figures as measurements, noting RE2's temporary alternation and trie instructions. Add a vector: `[ -~ĀĂĄĆĈĊČĎĐĒĔĖĘĚĜ]{1000}` is accepted (16 sequences); build it from code points.
-2. **Write normalized classes, never under an exact `{0}` (findings 2 and 3).** The translator writes a class's normalized set in both flag states, keeping a compact named spelling (`\p{L}`, `[0-9]`) when the class is one named item and that spelling is shorter. It writes nothing for an operand under an exact `{0}` once its syntax and product are checked. That needs the class written after `quantifier` sees what follows, or the output truncated on `{0}`. Tests: 9 000 `\pL{0}` under `(?i)`, a class with 6 000 `\p{L}`, and 16 000 descending singletons, each with a time bound and a bound on the output length.
-3. **One-time work (findings 4 and 5).**
-   - Build the `propertyNames` name table at the first reached application: a `OnceCell` owned by `validate` and borrowed for `'v`.
-   - Look names up directly until an object has had several lookups, then index it.
-   - Size an array or object only after a cheap lower bound (its item or member count) has been charged.
-   - `json_eq` compares the two sorted member streams, with the sort-check fallback `equality_key` uses.
-4. Sol round 6 on the delta (phrase cost questions as cost-model accuracy; ask for each finding whether it changes a cost or an outcome), dispositions in `reviews/02-sol.md`, 0007's review line, push. Same stopping rule: if round 6 has no high finding and nothing that changes cost or outcomes, close 02 (0007 accepted, minor findings deferred in `reviews/02-sol.md`) and point this section at 05a Task 1; otherwise write a round-7 section and stop.
-
-After that: 05a Task 1 (`bkbus-types`, with `MAX_GRANTEE_CODE_BYTES` and `check_grantee_code_size`), then 03. 03's amendment is now 0008.
+Next: 05a Task 1 (`bkbus-types`, with `MAX_GRANTEE_CODE_BYTES` and `check_grantee_code_size`), then 03. 03's amendment is now 0008.
 
 ## Open items from the Sol plan reviews (rounds 2–7)
 

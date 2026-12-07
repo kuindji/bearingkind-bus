@@ -969,6 +969,12 @@ mod tests {
         assert!(translate(r"(?i)[\x{80}-\x{1e00}]{1000}").is_err());
         assert!(translate(r"(?i)[\x{80}-\x{1e00}]{500}").is_ok());
         assert_eq!(weight(r"[\x{80}-\x{1e00}]"), 1, "4 sequences unfolded");
+        // Sol round 5 #1: an ASCII range is one sequence, so printable ASCII
+        // and 15 separate two-byte letters make 16, weight 1.
+        let letters: String = (0..15u32)
+            .map(|i| char::from_u32(0x100 + 2 * i).unwrap())
+            .collect();
+        assert_eq!(weight(&format!("[ -~{letters}]")), 1);
         for (p, w) in [
             (r"\p{Lu}", 42),
             (r"\P{L}", 52),

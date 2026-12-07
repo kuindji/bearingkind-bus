@@ -195,6 +195,19 @@ Target: `efc69b3` (class weight from UTF-8 sequences, folded sets written out), 
    - check a cheap lower bound on the size before walking the value.
 5. **Low, accepted.** `json_eq` on objects (`enum`, `const`) uses ordered-map lookups that reread shared key prefixes: 1 500 `$ref`s to a 32-key `const` cost 97 501 steps. Fix: compare the two sorted member streams directly, with a fallback when a map does not iterate sorted.
 
+## Closure (owner decision, 2026-12-07)
+
+Round 5 had no high finding, and the owner closed the review. Amendment 0007 is accepted.
+
+- **Finding 1, fixed in the text.** §6.4 and 0007 now say that a range within U+0000–U+007F is one sequence, that the count is canonical over Unicode scalar values (not any engine's compiler output), and that the RE2 instruction figures are measurements. A vector (`[ -~` + 15 separate two-byte letters + `]{1000}`, accepted at weight 1 000) and a unit test pin it. The Rust count already worked this way, so no code changed.
+- **Findings 2–5, deferred.** They concern registration and validation work, each bounded by the input size; none changes a weight, a step count or an outcome. Fix them in a hardening pass before the bus registers schemas from untrusted apps outside the slice:
+  - (2) write nothing for an operand under an exact `{0}`, deciding what to write once the quantifier is known;
+  - (3) hand Rust each class's normalized set in both flag states;
+  - (4) build the `propertyNames` table at the first reached application (`OnceCell`), look names up directly until an object has had several lookups, and size after a cheap lower bound is charged;
+  - (5) `json_eq` compares sorted member streams.
+
+  The handoff's unit-02 notes list them.
+
 ## Sol's report (round 5)
 
 Round‑4 **#2, #3, #5 and #6 are closed**. POSIX scanning stops at the token’s closing `:]`, the named lookup paths use hashes, the handoff specifies the caller’s budget and the meter’s debit, and §6.4 now names U+212A correctly. **#1 is partially closed**. The new weight fixes the original folded-range example, but the written split rule still disagrees with the implementation. **#4 is partially closed**. Repeated sizing of the same container is cached and the pair charge comes first, but a first sizing pass can still run before the meter rejects it.
