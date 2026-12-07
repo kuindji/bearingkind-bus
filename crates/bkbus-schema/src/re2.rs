@@ -110,12 +110,20 @@ impl Parser {
     }
 
     /// `alt := concat ('|' concat)*`
+    ///
+    /// When there is more than one alternative, each weighs at least 1: the
+    /// engine compiles an empty one too, so `(?:|||){1000}` is not free.
     fn alternation(&mut self) -> Result<Sized, String> {
         let (mut weight, mut product) = self.concat()?;
+        let mut alternatives = 1u32;
         while self.eat('|') {
+            if alternatives == 1 {
+                weight = weight.max(1);
+            }
+            alternatives += 1;
             self.out.push('|');
             let (w, p) = self.concat()?;
-            weight = weight.saturating_add(w);
+            weight = weight.saturating_add(w.max(1));
             product = product.max(p);
         }
         Ok((weight, product))
@@ -753,6 +761,15 @@ mod tests {
         // limit decided.
         assert!(translate(&format!("(?:{}){{1000}}", "()".repeat(4_000))).is_err());
         assert_eq!(weight(&format!("(?:{})", "()".repeat(998))), 999);
+        // Every alternative of an alternation weighs at least 1 (Sol round 3
+        // #1): 1 001 empty alternatives inside `{1000}` weighed 1 000.
+        assert_eq!(weight("a|b"), 2);
+        assert_eq!(weight("a|"), 2);
+        assert_eq!(weight("|"), 2);
+        assert_eq!(weight("(?:(?i)|a)"), 3, "a directive alone is empty");
+        assert_eq!(weight(""), 0, "one empty alternative is not an alternation");
+        assert!(translate(&format!("(?:{}){{1000}}", "|".repeat(1_000))).is_err());
+        assert_eq!(weight(&format!("(?:{}){{2}}", "|".repeat(9))), 22);
         assert!(translate(r"\p{L}{16}").is_err());
     }
 
