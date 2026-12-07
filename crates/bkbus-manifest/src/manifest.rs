@@ -249,7 +249,7 @@ pub(crate) fn validate_topics(
         let fields = schema.field_names();
         let mut views = BTreeMap::new();
         for (name, list) in t.views.iter().flatten() {
-            let vat = format!("{at}/views/{name}");
+            let vat = format!("{at}/views/{}", bkbus_proto::decode::escape(name));
             check_identifier(IdKind::LocalName, name).map_err(at_path(&vat))?;
             if name == "full" {
                 return Err(bad(&vat, "`full` is the implicit view and cannot be declared (§5.3)"));
@@ -423,10 +423,13 @@ fn validate_launch(id: &str, launch: &Launch) -> Result<(), BusError> {
 /// written is `host[:port]` with a decimal port naming the URL's port, where
 /// the host is one of:
 /// - the parser's ASCII host, up to ASCII case (`Docs.Example`, `127.0.0.1`);
-/// - the Unicode form of the parser's punycode host, up to case, each
-///   non-ASCII label in a single script and with a UTS #39 skeleton that is
-///   not all ASCII (`Bücher.example`; not a Cyrillic/Latin mix, nor an
-///   all-Cyrillic `аррӏе` that reads as `apple`);
+/// - per label, the parser's ASCII label up to ASCII case (an `xn--` label
+///   included: it is shown literally, so it cannot pass for another name), or
+///   the Unicode form of the parser's punycode label, compared after NFC and
+///   per-character lowercasing (IDNA maps `Σ` to `σ`, not final `ς`), the
+///   written and the decoded label each in one script and neither with an
+///   all-ASCII UTS #39 skeleton (`BÜCHER.xn--wgv71a.example`; not a
+///   Cyrillic/Latin mix, nor `аррӏе` or `ТЕСТ`, which read as ASCII words);
 /// - an IPv6 literal naming the parser's address (`[2001:0db8::1]`).
 ///
 /// So userinfo, percent-encoding, non-canonical IPv4 (`0x7f.1`), and IDNA
@@ -435,7 +438,6 @@ fn validate_launch(id: &str, launch: &Launch) -> Result<(), BusError> {
 fn docs_url_ok(url: &str) -> bool {
     use std::net::Ipv6Addr;
     use unicode_normalization::UnicodeNormalization;
-    use unicode_security::MixedScript;
     use url::Host;
     if url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
         return false;
@@ -469,24 +471,27 @@ fn docs_url_ok(url: &str) -> bool {
         }
         Some(Host::Ipv4(addr)) => host == addr.to_string(),
         Some(Host::Domain(ascii)) => {
-            if host.is_ascii() {
-                return host.eq_ignore_ascii_case(ascii);
-            }
-            // The parser's Unicode form is NFC; compare the written host in NFC too
-            // (canonical equivalence only, so no compatibility folding: `ｄ` stays refused).
-            let (unicode, errors) = idna::domain_to_unicode(ascii);
             let written: String = host.nfc().collect();
-            errors.is_ok()
-                && written.to_lowercase() == unicode
-                && unicode.split('.').all(|label| {
-                    // One script, and not a stand-in for an ASCII label
-                    // (whole-script confusables: Cyrillic `аррӏе` is `apple`).
-                    label.is_ascii()
-                        || (label.is_single_script() && !unicode_security::skeleton(label).all(|c| c.is_ascii()))
-                })
+            let labels: Vec<&str> = written.split('.').collect();
+            let parsed: Vec<&str> = ascii.split('.').collect();
+            labels.len() == parsed.len() && labels.iter().zip(&parsed).all(|(w, a)| docs_label_ok(w, a))
         }
         None => false,
     }
+}
+
+/// One host label of `docsUrl`: `written` as in the URL (NFC), `ascii` as the
+/// parser produced it.
+fn docs_label_ok(written: &str, ascii: &str) -> bool {
+    use unicode_security::MixedScript;
+    if written.is_ascii() {
+        return written.eq_ignore_ascii_case(ascii);
+    }
+    let not_ascii_lookalike =
+        |l: &str| l.is_single_script() && !unicode_security::skeleton(l).all(|c| c.is_ascii());
+    let (unicode, errors) = idna::domain_to_unicode(ascii);
+    let lower: String = written.chars().flat_map(char::to_lowercase).collect();
+    errors.is_ok() && lower == unicode && not_ascii_lookalike(written) && not_ascii_lookalike(&unicode)
 }
 
 /// Validates a participant manifest and its bundle (Task 5 of unit 03).
@@ -518,7 +523,7 @@ pub fn validate_manifest(manifest_json: &Value, bundle: Bundle) -> Result<Valida
         }
     }
     for (key, c) in manifest.components.iter().flatten() {
-        let at = format!("/components/{key}");
+        let at = format!("/components/{}", bkbus_proto::decode::escape(key));
         if !is_local_name(key) || key == "primary" {
             return Err(bad(&at, "a component key is a lowercase name other than `primary` (§5.3)"));
         }

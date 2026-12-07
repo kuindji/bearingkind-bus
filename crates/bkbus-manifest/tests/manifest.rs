@@ -426,6 +426,7 @@ fn docs_url_http_rejected() {
         json!("https://\u{ff44}ocs.example/"),
         json!("https://\u{0430}pple.com/"),
         json!("https://\u{0430}\u{0440}\u{0440}\u{04cf}\u{0435}.com/"),
+        json!("https://\u{0422}\u{0415}\u{0421}\u{0422}.example/"),
         json!("https://xn--bcher-kva.example\u{3002}/"),
         json!("https:///docs.example/"),
         json!("https://a b"),
@@ -437,7 +438,7 @@ fn docs_url_http_rejected() {
     for good in [format!("https://{}", "a".repeat(2040)), "https://Docs.Example/x?y#z".into(), "https://docs.example:443/".into(), "https://docs.example:8443/".into(),
         "https://[2001:0db8:0:0:0:0:0:1]/guide".into(), "https://docs.example:0443/guide".into(), "https://127.0.0.1/".into(),
         "https://docs.example:000443/guide".into(), "https://b\u{fc}cher.example/".into(), "https://[::1]:8443/".into(),
-"https://bu\u{308}cher.example/".into(), "https://xn--bcher-kva.example/".into(), "https://B\u{fc}cher.example/".into(), "https://\u{043f}\u{0440}\u{0438}\u{043c}\u{0435}\u{0440}.example/".into(), "https://\u{65e5}\u{672c}.example/".into()] {
+"https://bu\u{308}cher.example/".into(), "https://B\u{dc}CHER.xn--wgv71a.example/".into(), "https://\u{0394}\u{039f}\u{039a}\u{0399}\u{039c}\u{0397}\u{03a3}-1.example/".into(), "https://xn--bcher-kva.example/".into(), "https://B\u{fc}cher.example/".into(), "https://\u{043f}\u{0440}\u{0438}\u{043c}\u{0435}\u{0440}.example/".into(), "https://\u{65e5}\u{672c}.example/".into()] {
         m["docsUrl"] = json!(good);
         validate_manifest(&m, b.clone()).unwrap_or_else(|e| panic!("{good}: {e}"));
     }
@@ -598,4 +599,7 @@ fn null_member_pointer_is_escaped() {
     m["topics"][0]["views"] = json!({"a/b~c": null});
     let msg = manifest_err(&m, &Bundle::default());
     assert!(msg.starts_with("/topics/0/views/a~1b~0c"), "{msg}");
+    m["topics"][0]["views"] = json!({"a/b~c": []});
+    let msg = manifest_err(&m, &Bundle::default());
+    assert!(msg.starts_with("/topics/0/views/a~1b~0c"), "identifier check: {msg}");
 }

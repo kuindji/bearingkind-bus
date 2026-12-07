@@ -96,3 +96,16 @@ Target: the round-4 fixes, `40dcf6f..f486e50`; finding 9 covers the two security
 9. **High, accepted. A decomposed `ü` failed the canonical-host comparison.** The written host is NFC-normalized (canonical equivalence only, no compatibility folding, so full-width letters stay refused) before it is compared with IDNA's Unicode form. Test: `docs_url_http_rejected` accepts `bu\u{308}cher.example`.
 
 Fixes: commit "03: Sol round 5 fixes".
+
+## Round 6 dispositions
+
+Target: `f486e50..a893a62` (the two `docsUrl` security commits and the round-5 fixes). Sol confirmed `OwnerDecision` and the `None` call sites, the activation name write, the 05b clamp, the required nullable envelope members and typed signature, the `?` object patterns, the notification nulls, and the round-5 `docsUrl` cases; no fixture or 0008 mismatch. Its report is `reviews/03-sol-round6.md`. Claude checked each finding. All six are accepted.
+
+1. **High, accepted. A held wake's token could outlive its chain names.** `log_node` refreshed them at acceptance, but 09 issues the token at delivery, up to 60 s later. `TraceState::touch_chain` (04 `chain_names_touch`) now refreshes the chain's rows in every issuing transaction; 09 calls it beside `issue_token`, and 00's `issue_token` comment says so. New 09 test `held_wake_token_keeps_chain_names`.
+2. **High, accepted. `docsUrl` compared the host as one string.** It now compares label by label: an ASCII label (`xn--` included) up to ASCII case, a Unicode label after NFC and per-character lowercasing (IDNA's `Σ` → `σ`, not the final `ς` of string lowercasing). `BÜCHER.xn--wgv71a.example` and `ΔΟΚΙΜΗΣ-1.example` pass.
+3. **High, accepted. `null` in typed optional B.2 params read as absent.** Every `Option` member in `wire.rs` with the plain default attribute now uses `present::some`, so `expiresInMs: null`, `bundle: null`, `wakeEntries: null` and the like are invalid params (`DecodeError`, mapped to -32602 by 08b's `route`); members declared as arbitrary JSON keep `null`. Test: `typed_optional_params_refuse_null`.
+4. **Medium, accepted. The confusable check ran only on the decoded label.** It now runs on the written (NFC) label too, so `ТЕСТ` (skeleton `TECT`) is refused. ASCII labels, `xn--` ones included, are shown literally and so cannot pass for another name; the doc comment says so.
+5. **Medium, accepted. `--force` export had no commit point.** The rename of the staging directory onto `--out` is the commit point; a failed backup removal after it still exits 0 and adds a warning naming the kept backup.
+6. **Low, accepted. Two manifest checks wrote unescaped keys.** View names and component keys go through `decode::escape`. Test: `null_member_pointer_is_escaped` covers the identifier-check path too.
+
+Fixes: commit "03: Sol round 6 fixes".

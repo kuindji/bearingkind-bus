@@ -507,3 +507,19 @@ fn durations_cover_json_integers() {
     let p: PublishParams = decode(&json!({"topic": "a.b/c", "schemaVersion": 1, "payload": {}, "expiresInMs": 4294967296u64})).unwrap();
     assert_eq!(p.expires_in_ms, Some(4294967296));
 }
+
+#[test]
+fn typed_optional_params_refuse_null() {
+    // B.2: an optional member, when present, has its type; `null` is not "absent".
+    let publish = json!({"topic": "a.b/c", "schemaVersion": 1, "payload": null});
+    assert_eq!(decode::<PublishParams>(&publish).unwrap().payload, Value::Null, "payload is any JSON");
+    for (k, v) in [("expiresInMs", Value::Null), ("traceToken", Value::Null)] {
+        let mut p = publish.clone();
+        p[k] = v;
+        assert_eq!(decode::<PublishParams>(&p).unwrap_err().path, format!("/{k}"));
+    }
+    assert!(decode::<RegisterParams>(&json!({"manifest": {}, "bundle": null})).is_err());
+    assert!(decode::<RegisterParams>(&json!({"manifest": {}})).unwrap().bundle.is_none());
+    assert!(decode::<ServeParams>(&json!({"wakeEntries": null})).is_err());
+    assert!(decode::<KvListParams>(&json!({"limit": null})).is_err());
+}

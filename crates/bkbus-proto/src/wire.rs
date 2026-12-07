@@ -39,7 +39,7 @@ pub struct PairParams {
     /// `"primary"` or a `components` key.
     pub component: String,
     pub component_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub launch: Option<Launch>,
 }
 
@@ -47,7 +47,7 @@ pub struct PairParams {
 #[serde(rename_all = "camelCase")]
 pub struct PairResult {
     pub pairing_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub bus_proofs: Option<Vec<String>>,
 }
 
@@ -70,7 +70,7 @@ pub struct PairCommitResult {
 pub struct PairRevealParams {
     pub pairing_id: String,
     pub nonce_c: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub join_proof: Option<String>,
 }
 
@@ -116,7 +116,7 @@ pub struct RegisterParams {
     /// `bkbus_manifest::validate_manifest` reads it.
     pub manifest: Value,
     /// A zip archive, standard base64.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub bundle: Option<String>,
 }
 
@@ -136,9 +136,9 @@ pub struct SetEnabledParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServeParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub wake_entries: Option<Vec<ServeEntry>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub notification_actions: Option<bool>,
 }
 
@@ -169,10 +169,10 @@ pub struct PublishParams {
     pub topic: String,
     pub schema_version: u32,
     pub payload: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     /// Any positive JSON integer; the bus clamps it to 24 hours (§7.1).
     pub expires_in_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub trace_token: Option<String>,
 }
 
@@ -180,7 +180,7 @@ pub struct PublishParams {
 #[serde(rename_all = "camelCase")]
 pub struct PublishResult {
     pub event_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub trace_warning: Option<TraceWarning>,
 }
 
@@ -191,10 +191,10 @@ pub struct CollectParams {
     pub schema_version: u32,
     pub payload: Value,
     pub strategy: Strategy,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     /// The caller's overall timeout, any positive JSON integer; the bus takes the minimum with the policy (§8.5).
     pub timeout_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub trace_token: Option<String>,
 }
 
@@ -214,7 +214,7 @@ pub struct CollectResult {
     pub cancelled: u32,
     pub dropped_from_value: u32,
     pub complete: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub trace_warning: Option<TraceWarning>,
 }
 
@@ -231,10 +231,10 @@ pub struct PipeParams {
     pub topic: String,
     pub schema_version: u32,
     pub payload: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     /// The caller's overall timeout, any positive JSON integer; the bus takes the minimum with the policy (§8.5).
     pub timeout_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub trace_token: Option<String>,
 }
 
@@ -245,7 +245,7 @@ pub struct PipeResult {
     pub value: Value,
     pub aborted: Option<PipeAborted>,
     pub steps: Vec<PipeStepStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub trace_warning: Option<TraceWarning>,
 }
 
@@ -253,7 +253,7 @@ pub struct PipeResult {
 #[serde(rename_all = "camelCase")]
 pub struct PipeAborted {
     pub at_index: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
@@ -278,9 +278,9 @@ pub struct WakeParams {
     pub entry: String,
     pub entry_version: u32,
     pub payload: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub trace_token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
 }
 
@@ -288,7 +288,7 @@ pub struct WakeParams {
 #[serde(rename_all = "camelCase")]
 pub struct WakeResult {
     pub wake_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub trace_warning: Option<TraceWarning>,
 }
 
@@ -296,7 +296,7 @@ pub struct WakeResult {
 #[serde(rename_all = "camelCase")]
 pub struct NotifyParams {
     pub notification: Notification,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub trace_token: Option<String>,
 }
 
@@ -304,7 +304,7 @@ pub struct NotifyParams {
 #[serde(rename_all = "camelCase")]
 pub struct NotifyResult {
     pub notification_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub trace_warning: Option<TraceWarning>,
 }
 
@@ -322,7 +322,7 @@ pub struct AckParams {
     pub id: String,
     pub outcome: AckOutcome,
     /// At most 1 KiB.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
@@ -385,11 +385,11 @@ pub struct KvSetParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KvListParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
 }
 
@@ -397,7 +397,7 @@ pub struct KvListParams {
 #[serde(rename_all = "camelCase")]
 pub struct KvListResult {
     pub keys: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
 
@@ -446,7 +446,7 @@ pub struct WakeDeliveryParams {
     pub source: EventSource,
     pub timeout_ms: u32,
     pub trace_token: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
 }
 

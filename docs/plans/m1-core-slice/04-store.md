@@ -774,6 +774,7 @@ pub struct TraceRow { pub at_ms: i64, pub trace_id: String, pub node_id: String,
 fn trace_append(&mut self, row: &TraceRow, caps: &TraceCaps) -> Result<(), StoreError>;
 fn chain_names_put(&mut self, key: &ChainKey, entry: &ChainEntry, now_ms: i64) -> Result<(), StoreError>;   // upsert, last_seen_ms = now
 fn chain_names_get(&self, keys: &[ChainKey]) -> Result<Vec<Option<ChainEntry>>, StoreError>;
+fn chain_names_touch(&mut self, keys: &[ChainKey], now_ms: i64) -> Result<(), StoreError>;   // last_seen_ms = now for existing rows (a token issued from them)
 fn purge_chain_names(&mut self, before_ms: i64) -> Result<u64, StoreError>;
 fn trace_set_token(&mut self, node_id: &str, presenter: &str, status: TokenStatus, stale_parent: Option<(&str /* trace ID */, &str /* node ID */)>)
     -> Result<bool, StoreError>;   // 07b's log_token_use with Node(id): sets presenter and token_status on that node's row and, for a stale

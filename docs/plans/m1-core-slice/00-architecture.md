@@ -475,7 +475,7 @@ impl NodeSnapshot {                                            // 07a; read by 0
 ```rust
 pub(crate) enum TokenKind { Wake /* 24 h */, Action /* 1 h */ }                                    // §12.2
 impl TraceState {
-    pub fn issue_token(&self, origin_node_id: &str, ctx: &TraceContext, kind: TokenKind, now_ms: i64) -> String;   // 09 (wakes), 07c (actions); TTL from Limits::{token_ttl_ms, action_token_ttl_ms},
+    pub fn issue_token(&self, origin_node_id: &str, ctx: &TraceContext, kind: TokenKind, now_ms: i64) -> String;   // 09 (wakes), 07c (actions); pure: the caller also runs 07b's touch_chain(tx, &ctx.chain, now_ms) in the same transaction; TTL from Limits::{token_ttl_ms, action_token_ttl_ms},
                                                                        // which TraceState::load_or_create takes (so bkbusd-fixture's --token-ttl-ms reaches it)
     pub fn load_or_create(store: &Store, limits: &Limits) -> Result<TraceState, StoreError>;      // 07b: key; keeps the two token TTLs
     pub fn resolve_token(&self, token: Option<&str>, presenter: &str, now_ms: i64) -> Resolved;                       // pure: writes nothing
