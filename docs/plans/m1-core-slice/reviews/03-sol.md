@@ -443,3 +443,15 @@ Target: `c5a0927..b152f68`. Sol confirmed the submitted-reason storage, the view
 7. **Medium · later unit, pre-existing, accepted. 10a restated decision ordering wrongly.** 10a forwards the decision and defers comparison, ordering and eligibility to 07a (eligibility for approvals only).
 
 Fixes: commit "03: Sol round 30 fixes".
+
+## Round 31 dispositions
+
+Target: `b152f68..fb3879f`. Sol confirmed the repeated-version fix (arrays kept for hashing), the 07b Task 5 live test, the notify-only reason and 10a's forwarding; no finding in the crates, fixtures or 0008. Its report is `reviews/03-sol-round31.md`. Claude checked each finding. All five are accepted.
+
+1. **High · unit 03, accepted. Re-approval could offer a deleted view.** The stored request is first resolved against the current version (named view still declared, requested fields in it; otherwise `WaitingObject` with no projection), then the view-or-`full` predicate applies. Test `suspended_grant_on_deleted_view_not_reapprovable`.
+2. **Medium · unit 03, accepted. Registration still derived twice.** Step 7 derives once against the incoming `OwnObjects` and counts; step 11 persists those consent rows (no `Implicit` ones); the two cap tests run in Task 4 through `Session::register`.
+3. **Medium · unit 03, accepted. 10a's helper call lacked the new `reason` argument.** It passes one.
+4. **Medium · later unit, pre-existing, accepted. The removed-target test had no topic to observe.** A test participant declares `ping`, the `observe` row is seeded, and the publisher re-registers without it under a fresh label.
+5. **Low · later unit, pre-existing, accepted. The summary test assumed TaskTray first.** It selects TaskTray by ID.
+
+Fixes: commit "03: Sol round 31 fixes".
