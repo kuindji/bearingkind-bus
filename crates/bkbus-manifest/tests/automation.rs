@@ -161,10 +161,10 @@ fn timeout_5001_rejected() {
     let mut m = starred();
     m["timeoutMs"] = json!(5000);
     validate_automation(with_index(&m)).unwrap();
-    for bad in [5001, 0] {
-        m["timeoutMs"] = json!(bad);
-        manifest_err(with_index(&m));
-    }
+    m["timeoutMs"] = json!(5001);
+    validate_automation(with_index(&m)).unwrap(); // a cap; the bus maximum applies at run time (§8.5)
+    m["timeoutMs"] = json!(0);
+    manifest_err(with_index(&m));
     let mut m = starred();
     m["retry"] = json!({"max": 3});
     validate_automation(with_index(&m)).unwrap();
@@ -189,7 +189,6 @@ fn subscription_shapes() {
         ("schemaVersions", json!([])),
         ("schemaVersions", json!([0])),
         ("schemaVersions", json!([1, 1])),
-        ("fields", json!([])),
         ("fields", json!(["subject", "subject"])),
         ("view", json!("Headers")),
         ("topic", json!("mail.starred")),
@@ -200,6 +199,8 @@ fn subscription_shapes() {
     }
     let mut m = starred();
     m["subscribe"][0]["view"] = json!("full");
+    validate_automation(with_index(&m)).unwrap();
+    m["subscribe"][0]["fields"] = json!([]); // a subset of any view (§7.2)
     validate_automation(with_index(&m)).unwrap();
 }
 

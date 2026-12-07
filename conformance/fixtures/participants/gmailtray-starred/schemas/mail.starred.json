@@ -14,7 +14,7 @@
     },
     "subject": {
       "type": "string",
-      "maxLength": 1000,
+      "maxLength": 500,
       "description": "The Subject header; may be empty."
     },
     "fromAddress": {

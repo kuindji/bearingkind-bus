@@ -15,7 +15,6 @@ use crate::manifest::{
     MAX_MANIFEST_BYTES, Resources, ValidatedTopic, add_topic_schemas, at_path, bad, deserialize, validate_requests,
     validate_topics,
 };
-use crate::policy::BUS_MAX_LISTENER_TIMEOUT_MS;
 
 /// The automation manifest's path at the bundle root.
 pub const AUTOMATION_JSON: &str = "automation.json";
@@ -59,9 +58,6 @@ fn check_subscriptions(id: &str, subs: &[Subscription]) -> Result<(), BusError> 
         }
         if let Some(fields) = &s.fields {
             let fat = format!("{at}/fields");
-            if fields.is_empty() {
-                return Err(bad(&fat, "names at least one field"));
-            }
             let mut seen = BTreeSet::new();
             // Field names are the payload schema's property names (`threadId`
             // in §17.4), not identifiers: no grammar beyond being listed once.
@@ -107,10 +103,10 @@ pub fn validate_automation(bundle: Bundle) -> Result<ValidatedAutomation, BusErr
     }
     check_subscriptions(&manifest.id, &manifest.subscribe)?;
     validate_requests(manifest.requests.as_ref())?;
-    if let Some(ms) = manifest.timeout_ms
-        && !(1..=BUS_MAX_LISTENER_TIMEOUT_MS).contains(&ms)
-    {
-        return Err(bad("/timeoutMs", format!("{ms} is not in 1..={BUS_MAX_LISTENER_TIMEOUT_MS}")));
+    // A cap, not a promise: the deadline is the smallest of this, the topic's
+    // maxListenerTimeoutMs and the bus maximum (§8.5), which the owner may change.
+    if manifest.timeout_ms == Some(0) {
+        return Err(bad("/timeoutMs", "must be at least 1"));
     }
     if let Some(r) = manifest.retry
         && !(1..=3).contains(&r.max)

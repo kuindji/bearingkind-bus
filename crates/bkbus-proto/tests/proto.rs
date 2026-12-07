@@ -328,10 +328,26 @@ fn dry_run_shapes() {
     assert_eq!(j, CallJudgement::Refused("not-granted".into()));
     assert!(serde_json::from_value::<CallJudgement>(json!("maybe")).is_err());
 
-    let abstain = DryRunHandlerResult::Collect { answer: None, abstain: true };
+    let abstain = DryRunHandlerResult::CollectAbstain;
     assert_eq!(serde_json::to_value(&abstain).unwrap(), json!({"mode": "collect", "abstain": true}));
-    let null_answer = DryRunHandlerResult::Collect { answer: Some(Value::Null), abstain: false };
-    assert_eq!(serde_json::to_value(&null_answer).unwrap(), json!({"mode": "collect", "answer": null}));
+    let null_answer = DryRunHandlerResult::CollectAnswer(Value::Null);
+    let v = serde_json::to_value(&null_answer).unwrap();
+    assert_eq!(v, json!({"mode": "collect", "answer": null}));
+    assert_eq!(serde_json::from_value::<DryRunHandlerResult>(v).unwrap(), null_answer);
+    for bad in [
+        json!({"mode": "collect"}),
+        json!({"mode": "collect", "answer": 1, "abstain": true}),
+        json!({"mode": "collect", "abstain": false}),
+        json!({"mode": "collect", "answer": 1, "step": "modified"}),
+        json!({"mode": "pipe", "step": "modified", "patch": 1, "payload": {}}),
+        json!({"mode": "pipe", "step": "modified"}),
+        json!({"mode": "pipe", "step": "modified", "payload": {}, "answer": 1}),
+    ] {
+        assert!(serde_json::from_value::<DryRunHandlerResult>(bad.clone()).is_err(), "{bad}");
+    }
+    let pipe = json!({"mode": "pipe", "step": "modified", "patch": {"body": "x"}, "remove": ["a"], "payload": {"body": "x"}});
+    let p: DryRunHandlerResult = serde_json::from_value(pipe.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&p).unwrap(), pipe);
     let s = AutomationStatus {
         id: "a".into(),
         state: AutomationState::Proposed,

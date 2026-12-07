@@ -7,7 +7,7 @@ use bkbus_json::Hash;
 use bkbus_types::{EventSource, LogLevel};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::envelope::Notification;
 use crate::manifest::{AutomationManifest, Grant, Pending, Request, TopicMode, TopicPolicy, WakeableBy};
@@ -144,28 +144,108 @@ pub struct DryRunResult {
     pub duration_ms: u64,
 }
 
-/// The handler's own result, by mode: `{ mode: "collect", answer }`,
-/// `{ mode: "collect", abstain: true }`, or the pipe step.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "camelCase", rename_all_fields = "camelCase")]
+/// The handler's own result, by mode (Appendix E): `{ mode: "collect", answer }`
+/// (`null` is an answer), `{ mode: "collect", abstain: true }`, or the pipe step.
+#[derive(Debug, Clone, PartialEq)]
 pub enum DryRunHandlerResult {
-    Collect {
-        #[serde(default, deserialize_with = "present::value", skip_serializing_if = "Option::is_none")]
-        answer: Option<Value>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        abstain: bool,
-    },
+    CollectAnswer(Value),
+    CollectAbstain,
     Pipe {
         step: DryRunPipeStep,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        patch: Option<Value>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        patch: Option<Map<String, Value>>,
         remove: Option<Vec<String>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         abort_reason: Option<String>,
         /// The merged payload, validated against the topic schema.
         payload: Value,
     },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ResultMode {
+    Collect,
+    Pipe,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HandlerResultRepr {
+    mode: ResultMode,
+    #[serde(default, deserialize_with = "present::value", skip_serializing_if = "Option::is_none")]
+    answer: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    abstain: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step: Option<DryRunPipeStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    patch: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remove: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    abort_reason: Option<String>,
+    #[serde(default, deserialize_with = "present::value", skip_serializing_if = "Option::is_none")]
+    payload: Option<Value>,
+}
+
+impl HandlerResultRepr {
+    fn collect() -> Self {
+        HandlerResultRepr {
+            mode: ResultMode::Collect,
+            answer: None,
+            abstain: None,
+            step: None,
+            patch: None,
+            remove: None,
+            abort_reason: None,
+            payload: None,
+        }
+    }
+}
+
+impl Serialize for DryRunHandlerResult {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let repr = match self {
+            DryRunHandlerResult::CollectAnswer(v) => HandlerResultRepr { answer: Some(v.clone()), ..HandlerResultRepr::collect() },
+            DryRunHandlerResult::CollectAbstain => HandlerResultRepr { abstain: Some(true), ..HandlerResultRepr::collect() },
+            DryRunHandlerResult::Pipe { step, patch, remove, abort_reason, payload } => HandlerResultRepr {
+                mode: ResultMode::Pipe,
+                step: Some(*step),
+                patch: patch.clone(),
+                remove: remove.clone(),
+                abort_reason: abort_reason.clone(),
+                payload: Some(payload.clone()),
+                ..HandlerResultRepr::collect()
+            },
+        };
+        repr.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for DryRunHandlerResult {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let r = HandlerResultRepr::deserialize(d)?;
+        let pipe_only = r.step.is_some() || r.patch.is_some() || r.remove.is_some() || r.abort_reason.is_some() || r.payload.is_some();
+        match r.mode {
+            ResultMode::Collect if pipe_only => Err(D::Error::custom("a collect result has no pipe members")),
+            ResultMode::Collect => match (r.answer, r.abstain) {
+                (Some(v), None) => Ok(DryRunHandlerResult::CollectAnswer(v)),
+                (None, Some(true)) => Ok(DryRunHandlerResult::CollectAbstain),
+                _ => Err(D::Error::custom("a collect result has either `answer` or `abstain: true`")),
+            },
+            ResultMode::Pipe => {
+                if r.answer.is_some() || r.abstain.is_some() {
+                    return Err(D::Error::custom("a pipe result has no collect members"));
+                }
+                Ok(DryRunHandlerResult::Pipe {
+                    step: r.step.ok_or_else(|| D::Error::missing_field("step"))?,
+                    patch: r.patch,
+                    remove: r.remove,
+                    abort_reason: r.abort_reason,
+                    payload: r.payload.ok_or_else(|| D::Error::missing_field("payload"))?,
+                })
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,7 +441,8 @@ pub struct ProposeResult {
 pub struct Proposal {
     pub id: String,
     pub content_hash: Hash,
+    /// The content hash the revision was based on (`--replaces <id>=<hash>`, §13.6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replaces: Option<String>,
+    pub replaces: Option<Hash>,
     pub stale: bool,
 }

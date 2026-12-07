@@ -11,9 +11,9 @@ use bkbus_schema::CompiledSchema;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
-/// The bus maximum for one listener invocation (§8.5).
+/// The bus maximum for one listener invocation (§8.5), the default the owner may change.
 pub const BUS_MAX_LISTENER_TIMEOUT_MS: u32 = 5_000;
-/// The bus maximum for a whole collect or pipe (§8.5).
+/// The bus maximum for a whole collect or pipe (§8.5), the default the owner may change.
 pub const BUS_MAX_TOTAL_TIMEOUT_MS: u32 = 10_000;
 /// The largest collect answer (§8.3).
 pub const MAX_ANSWER_BYTES: u32 = 65_536;
@@ -204,20 +204,16 @@ pub(crate) fn resolve(
         None => Sym::AllCompatible,
     };
 
-    let max_listener_timeout_ms = match p.max_listener_timeout_ms {
-        Some(ms) if (1..=BUS_MAX_LISTENER_TIMEOUT_MS).contains(&ms) => Sym::Declared(ms),
-        Some(ms) => {
-            return Err(bad(&format!("{at}/maxListenerTimeoutMs"), format!("{ms} is not in 1..={BUS_MAX_LISTENER_TIMEOUT_MS}")));
-        }
-        None => Sym::BusMax,
+    // Declared timeouts are caps: the deadline is the smallest of the
+    // listener's timeoutMs, this, and the bus maximum for the mode, which the
+    // owner may change (§8.5). So any positive value is valid here.
+    let cap = |key: &str, v: Option<u32>| match v {
+        Some(0) => Err(bad(&format!("{at}/{key}"), "must be at least 1")),
+        Some(ms) => Ok(Sym::Declared(ms)),
+        None => Ok(Sym::BusMax),
     };
-    let max_total_timeout_ms = match p.max_total_timeout_ms {
-        Some(ms) if (1..=BUS_MAX_TOTAL_TIMEOUT_MS).contains(&ms) => Sym::Declared(ms),
-        Some(ms) => {
-            return Err(bad(&format!("{at}/maxTotalTimeoutMs"), format!("{ms} is not in 1..={BUS_MAX_TOTAL_TIMEOUT_MS}")));
-        }
-        None => Sym::BusMax,
-    };
+    let max_listener_timeout_ms = cap("maxListenerTimeoutMs", p.max_listener_timeout_ms)?;
+    let max_total_timeout_ms = cap("maxTotalTimeoutMs", p.max_total_timeout_ms)?;
 
     let (mut pipe_on_step_failure, mut pipe_allow_abort, mut pipe_return_view) = (None, None, None);
     if mode == TopicMode::Pipe {

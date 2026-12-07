@@ -75,4 +75,6 @@ fn skeleton_folds_confusables() {
     assert_eq!(name_skeleton("\u{0422}askTray"), latin, "Cyrillic capital Te");
     assert_eq!(name_skeleton("tasktray"), latin);
     assert_ne!(name_skeleton("TaskTrap"), latin);
+    // Full case folding, not lowercasing: ß folds to ss.
+    assert_eq!(name_skeleton("Straße"), name_skeleton("STRASSE"));
 }

@@ -17,7 +17,7 @@ pub struct BundleLimits {
     pub max_compressed: u64,
     /// The files' total length, declared and actual.
     pub max_expanded: u64,
-    /// File entries; directory entries are not counted.
+    /// Archive entries, directory entries included (§9.5); for `from_files`, files.
     pub max_entries: usize,
 }
 
@@ -88,51 +88,68 @@ impl Bundle {
         if archive.has_duplicate_names() {
             return Err(invalid("the archive has duplicate entries"));
         }
+        // §9.5 counts entries, directory entries included.
+        if archive.len() > limits.max_entries {
+            return Err(invalid(format!("{} entries; the limit is {}", archive.len(), limits.max_entries)));
+        }
+        // Every local header must agree with its central-directory entry, so
+        // the names checked and hashed below are the archive's only names.
+        archive.validate_header_consistency().map_err(|e| invalid(format!("inconsistent archive: {e}")))?;
 
         // Pass 1: the central directory only, nothing decompressed.
-        let mut entries: Vec<(usize, String)> = Vec::new();
+        let mut entries: Vec<(usize, String, u64)> = Vec::new();
         let mut declared: u64 = 0;
         for i in 0..archive.len() {
             let f = archive.by_index_raw(i).map_err(|e| invalid(format!("entry {i}: {e}")))?;
-            let path = std::str::from_utf8(f.name_raw())
+            let name = std::str::from_utf8(f.name_raw())
                 .map_err(|_| invalid(format!("entry {i}: the path is not UTF-8")))?
                 .to_owned();
             if f.is_dir() {
+                // A directory entry adds no file, but its path must stay inside
+                // the bundle like any other (§9.5): one trailing `/`, nothing else.
+                match name.strip_suffix('/') {
+                    Some(dir) => check_path(dir)?,
+                    None => return Err(invalid(format!("bundle path {}: a directory entry ends in `/`", shown(&name)))),
+                }
                 continue;
             }
-            check_path(&path)?;
+            check_path(&name)?;
             if let Some(mode) = f.unix_mode() {
                 let kind = mode & S_IFMT;
                 if kind != 0 && kind != S_IFREG {
-                    return Err(invalid(format!("bundle path {}: not a regular file (a symlink?)", shown(&path))));
+                    return Err(invalid(format!("bundle path {}: not a regular file (a symlink?)", shown(&name))));
                 }
             }
             if f.encrypted() {
-                return Err(invalid(format!("bundle path {}: encrypted", shown(&path))));
-            }
-            entries.push((i, path));
-            if entries.len() > limits.max_entries {
-                return Err(invalid(format!("more than {} files", limits.max_entries)));
+                return Err(invalid(format!("bundle path {}: encrypted", shown(&name))));
             }
             declared = declared.saturating_add(f.size());
             if declared > limits.max_expanded {
                 return Err(invalid(format!("the files declare more than {} bytes", limits.max_expanded)));
             }
+            entries.push((i, name, f.size()));
         }
 
         // Pass 2: extract, counting the bytes actually written.
         let mut files = BTreeMap::new();
         let mut total: u64 = 0;
-        for (i, path) in entries {
+        for (i, path, size) in entries {
             let f = archive.by_index(i).map_err(|e| invalid(format!("bundle path {}: {e}", shown(&path))))?;
             let remaining = limits.max_expanded - total;
-            let mut data = Vec::with_capacity(f.size().min(remaining) as usize);
+            let mut data = Vec::with_capacity(size.min(remaining) as usize);
             f.take(remaining + 1)
                 .read_to_end(&mut data)
                 .map_err(|e| invalid(format!("bundle path {}: {e}", shown(&path))))?;
             total += data.len() as u64;
             if total > limits.max_expanded {
                 return Err(invalid(format!("the files expand to more than {} bytes", limits.max_expanded)));
+            }
+            if data.len() as u64 != size {
+                return Err(invalid(format!(
+                    "bundle path {}: {} bytes, but the directory declares {size}",
+                    shown(&path),
+                    data.len()
+                )));
             }
             if files.insert(path.clone(), data).is_some() {
                 return Err(invalid(format!("bundle path {}: duplicate entry", shown(&path))));

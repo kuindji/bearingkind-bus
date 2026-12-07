@@ -222,28 +222,26 @@ pub struct PartialTopicPolicy {
 }
 
 /// `TopicPolicy` with its defaults filled in, as the catalogue shows it
-/// (Appendix E). The mode-specific fields are present only for their modes.
+/// (Appendix E): every field of Appendix A, including the ones that do not
+/// apply to the topic's mode, which carry their §6.3 defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TopicPolicy {
     pub triggerable_by: TriggerableBy,
     pub grantable_views: BTreeMap<Capability, Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bands: Option<Vec<Band>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub strategies: Option<Vec<Strategy>>,
+    pub bands: Vec<Band>,
+    pub strategies: Vec<Strategy>,
     pub max_listener_timeout_ms: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_total_timeout_ms: Option<u32>,
+    pub max_total_timeout_ms: u32,
     pub exportable: bool,
-    #[serde(rename = "pipe.onStepFailure", default, skip_serializing_if = "Option::is_none")]
-    pub pipe_on_step_failure: Option<OnStepFailure>,
-    #[serde(rename = "pipe.allowAbort", default, skip_serializing_if = "Option::is_none")]
-    pub pipe_allow_abort: Option<bool>,
-    #[serde(rename = "pipe.returnView", default, skip_serializing_if = "Option::is_none")]
-    pub pipe_return_view: Option<String>,
-    #[serde(rename = "collect.maxAnswerBytes", default, skip_serializing_if = "Option::is_none")]
-    pub collect_max_answer_bytes: Option<u32>,
+    #[serde(rename = "pipe.onStepFailure")]
+    pub pipe_on_step_failure: OnStepFailure,
+    #[serde(rename = "pipe.allowAbort")]
+    pub pipe_allow_abort: bool,
+    #[serde(rename = "pipe.returnView")]
+    pub pipe_return_view: String,
+    #[serde(rename = "collect.maxAnswerBytes")]
+    pub collect_max_answer_bytes: u32,
 }
 
 /// A hosted listener (§9.2). Participant manifests with listeners are

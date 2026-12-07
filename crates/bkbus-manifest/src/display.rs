@@ -33,11 +33,12 @@ pub fn check_display(field: &'static str, s: &str, max_chars: usize) -> Result<(
 }
 
 /// The UTS #39 skeleton of the case-folded string, for the name uniqueness and
-/// reserved-name checks of §5.3 (07a): skeleton, lowercase, skeleton. The
-/// first skeleton maps an uppercase confusable to its prototype before case
-/// folding (Cyrillic `Т` becomes `T`, then `t`); lowercasing first would give
-/// `т`, whose prototype is `ᴛ`, and the names would never meet.
+/// reserved-name checks of §5.3 (07a): skeleton, full Unicode case folding
+/// (`ß` folds to `ss`), skeleton. The first skeleton maps an uppercase
+/// confusable to its prototype before folding (Cyrillic `Т` becomes `T`, then
+/// `t`); folding first would give `т`, whose prototype is `ᴛ`, and the names
+/// would never meet.
 pub fn name_skeleton(s: &str) -> String {
     let once: String = unicode_security::skeleton(s).collect();
-    unicode_security::skeleton(&once.to_lowercase()).collect()
+    unicode_security::skeleton(&caseless::default_case_fold_str(&once)).collect()
 }

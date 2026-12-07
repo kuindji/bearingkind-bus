@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bkbus_json::{Hash, check_value, serialized_len};
 use bkbus_proto::{
-    BusError, EntryContract, ErrorCode, Launch, LinuxLaunch, MacLaunch, Manifest, Request, TopicDeclaration,
-    TopicMode, WakeEntry, WakeableBy,
+    Band, BusError, EntryContract, ErrorCode, Launch, LinuxLaunch, MacLaunch, Manifest, OnStepFailure, Request,
+    Strategy, TopicDeclaration, TopicMode, TopicPolicy, WakeEntry, WakeableBy,
 };
 use bkbus_schema::{CompiledSchema, ResourceMap, RootKind, SchemaError, StepMeter};
 use serde::de::DeserializeOwned;
@@ -16,7 +16,7 @@ use crate::bundle::Bundle;
 use crate::contract::{content_hash, doc_hash, topic_contract_hash};
 use crate::display::{MAX_DESCRIPTION, MAX_DOC, MAX_NAME, MAX_REASON, check_display};
 use crate::ident::{IdKind, check_identifier, is_local_name, shown};
-use crate::policy::{EffectivePolicy, resolve};
+use crate::policy::{EffectivePolicy, MAX_ANSWER_BYTES, Sym, compatible, resolve};
 
 pub const MAX_MANIFEST_BYTES: usize = 262_144;
 pub const MAX_TOPICS: usize = 64;
@@ -42,6 +42,36 @@ pub struct ValidatedTopic {
     pub policy: EffectivePolicy,
     /// The whole immutable contract of the version (gap #9).
     pub contract_hash: Hash,
+}
+
+impl ValidatedTopic {
+    /// The policy as the catalogue shows it (Appendix E): defaults filled in,
+    /// the bus-dependent ones from the bus's current maxima (§8.5).
+    pub fn catalogue_policy(&self, bus_max_listener_ms: u32, bus_max_total_ms: u32) -> TopicPolicy {
+        let p = &self.policy;
+        let ms = |v: &Sym<u32>, bus: u32| match v {
+            Sym::Declared(ms) => *ms,
+            _ => bus,
+        };
+        let strategies = match (&p.strategies, &self.result_schema) {
+            (Sym::Declared(list), _) => list.clone(),
+            (_, Some(result)) => Strategy::ALL.into_iter().filter(|s| compatible(*s, result)).collect(),
+            (_, None) => Vec::new(),
+        };
+        TopicPolicy {
+            triggerable_by: p.triggerable_by,
+            grantable_views: p.grantable_views.clone(),
+            bands: if p.bands.is_empty() { vec![Band::Normal] } else { p.bands.clone() },
+            strategies,
+            max_listener_timeout_ms: ms(&p.max_listener_timeout_ms, bus_max_listener_ms),
+            max_total_timeout_ms: ms(&p.max_total_timeout_ms, bus_max_total_ms),
+            exportable: p.exportable,
+            pipe_on_step_failure: p.pipe_on_step_failure.unwrap_or(OnStepFailure::Skip),
+            pipe_allow_abort: p.pipe_allow_abort.unwrap_or(false),
+            pipe_return_view: p.pipe_return_view.clone().unwrap_or_else(|| "full".to_owned()),
+            collect_max_answer_bytes: p.collect_max_answer_bytes.unwrap_or(MAX_ANSWER_BYTES),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -226,9 +256,6 @@ pub(crate) fn validate_topics(
             check_identifier(IdKind::LocalName, name).map_err(at_path(&vat))?;
             if name == "full" {
                 return Err(bad(&vat, "`full` is the implicit view and cannot be declared (§5.3)"));
-            }
-            if list.is_empty() {
-                return Err(bad(&vat, "a view names at least one field"));
             }
             let mut seen = BTreeSet::new();
             for f in list {
@@ -415,12 +442,17 @@ pub fn validate_manifest(manifest_json: &Value, bundle: Bundle) -> Result<Valida
     }
     check_display("description", &manifest.description, MAX_DESCRIPTION).map_err(at_path("/description"))?;
     if let Some(url) = &manifest.docs_url {
-        let ok = url.len() > "https://".len()
-            && url.starts_with("https://")
+        // The submitted string is kept as written (it is part of the content
+        // hash); parsing only checks it: https, a host, no spaces or controls.
+        // The authority as written: non-empty and without userinfo
+        // (`https://bearingkind.com@evil.example` would show one host and open another).
+        let authority = url.strip_prefix("https://").map(|r| r.split(['/', '?', '#']).next().unwrap_or_default());
+        let ok = authority.is_some_and(|a| !a.is_empty() && !a.contains('@'))
             && url.chars().count() <= MAX_DOCS_URL
-            && !url.chars().any(|c| c.is_control() || c.is_whitespace());
+            && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+            && url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| !h.is_empty()));
         if !ok {
-            return Err(bad("/docsUrl", format!("an https:// URL of at most {MAX_DOCS_URL} characters")));
+            return Err(bad("/docsUrl", format!("an https:// URL with a host, at most {MAX_DOCS_URL} characters")));
         }
     }
     for (key, c) in manifest.components.iter().flatten() {

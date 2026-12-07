@@ -253,12 +253,12 @@ fn timeouts_default_bus_max() {
     assert_eq!(form["collect.maxAnswerBytes"], json!(65536));
     let declared = ok_one("dispatch", json!({"policy": {"maxListenerTimeoutMs": 300}}));
     assert_eq!(declared.topics[0].policy.declared_form()["maxListenerTimeoutMs"], json!(300));
-    for bad in [json!(0), json!(5001)] {
-        let m = one_topic("dispatch", json!({"policy": {"maxListenerTimeoutMs": bad}}));
-        manifest_err(&m, &Bundle::default());
-    }
-    let m = one_topic("pipe", json!({"policy": {"maxTotalTimeoutMs": 10001}}));
-    manifest_err(&m, &Bundle::default());
+    // Declared timeouts are caps; the bus maximum (§8.5) is applied at run time and may be raised.
+    manifest_err(&one_topic("dispatch", json!({"policy": {"maxListenerTimeoutMs": 0}})), &Bundle::default());
+    let big = ok_one("dispatch", json!({"policy": {"maxListenerTimeoutMs": 5001}}));
+    assert_eq!(big.topics[0].policy.declared_form()["maxListenerTimeoutMs"], json!(5001));
+    ok_one("pipe", json!({"policy": {"maxTotalTimeoutMs": 10001}}));
+    manifest_err(&one_topic("pipe", json!({"policy": {"maxTotalTimeoutMs": 0}})), &Bundle::default());
 }
 
 #[test]
@@ -398,7 +398,15 @@ fn launch_empty_command_rejected() {
 #[test]
 fn docs_url_http_rejected() {
     let (mut m, b) = c1();
-    for bad in [json!("http://bearingkind.com/x"), json!("https://"), json!("https://a b"), json!(format!("https://{}", "a".repeat(2041)))] {
+    for bad in [
+        json!("http://bearingkind.com/x"),
+        json!("https://"),
+        json!("https://?x"),
+        json!("https:///path"),
+        json!("https://bearingkind.com@evil.example/"),
+        json!("https://a b"),
+        json!(format!("https://{}", "a".repeat(2041))),
+    ] {
         m["docsUrl"] = bad;
         manifest_err(&m, &b);
     }
@@ -495,4 +503,27 @@ fn too_many_topics() {
     validate_manifest(&m, Bundle::default()).unwrap();
     m["topics"] = Value::Array(topics);
     manifest_err(&m, &Bundle::default());
+}
+
+#[test]
+fn empty_view_allowed() {
+    // §6.2 only requires that every named field exists.
+    let v = ok_one("dispatch", json!({"views": {"none": []}}));
+    assert_eq!(v.topics[0].views["none"], Vec::<String>::new());
+}
+
+#[test]
+fn catalogue_policy_fills_every_field() {
+    let v = ok_one("dispatch", json!({"policy": {"maxListenerTimeoutMs": 300}}));
+    let p = serde_json::to_value(v.topics[0].catalogue_policy(5000, 10000)).unwrap();
+    assert_eq!(p, json!({
+        "triggerableBy": "publisher-only", "grantableViews": {"observe": ["full", "just-q"]},
+        "bands": ["normal"], "strategies": [], "maxListenerTimeoutMs": 300, "maxTotalTimeoutMs": 10000,
+        "exportable": false, "pipe.onStepFailure": "skip", "pipe.allowAbort": false, "pipe.returnView": "full",
+        "collect.maxAnswerBytes": 65536
+    }));
+    let c = ok_one("collect", json!({"resultSchema": {"type": "array"}}));
+    let p = c.topics[0].catalogue_policy(4000, 9000);
+    assert_eq!(serde_json::to_value(&p.strategies).unwrap(), json!(["all", "first", "last", "firstNonEmpty", "concat"]));
+    assert_eq!((p.max_listener_timeout_ms, p.max_total_timeout_ms), (4000, 9000));
 }

@@ -195,6 +195,42 @@ fn zip_declared_over_4mib_rejected() {
 }
 
 #[test]
+fn zip_directory_entries_count_and_are_checked() {
+    // 255 directories and one file fit; 256 directories and one file do not (§9.5 counts entries).
+    let build = |dirs: usize| {
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..dirs {
+            w.add_directory(format!("d{i}/"), opts(CompressionMethod::Stored)).unwrap();
+        }
+        w.start_file("a.json", opts(CompressionMethod::Stored)).unwrap();
+        w.write_all(A).unwrap();
+        w.finish().unwrap().into_inner()
+    };
+    assert!(from_zip(&build(255)).is_ok());
+    let msg = rejected(from_zip(&build(256)));
+    assert!(msg.contains("257 entries"), "{msg}");
+    // A directory entry's path must stay inside the bundle too.
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    w.add_directory("xx/", opts(CompressionMethod::Stored)).unwrap();
+    let z = patch(w.finish().unwrap().into_inner(), b"xx/", b"../");
+    rejected(from_zip(&z));
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    w.add_directory("ab/", opts(CompressionMethod::Stored)).unwrap();
+    let z = patch(w.finish().unwrap().into_inner(), b"ab/", b"ab\\");
+    rejected(from_zip(&z));
+}
+
+#[test]
+fn zip_local_and_central_names_must_agree() {
+    // Rename only the first occurrence (the local header): the central directory still says a.json.
+    let mut z = zip_of(&[("a.json", A)], CompressionMethod::Stored);
+    let i = z.windows(6).position(|w| w == b"a.json").unwrap();
+    z[i..i + 6].copy_from_slice(b"b.json");
+    let msg = rejected(from_zip(&z));
+    assert!(msg.contains("inconsistent"), "{msg}");
+}
+
+#[test]
 fn zip_over_2mib_rejected() {
     // Incompressible bytes, stored: the archive itself exceeds 2 MiB.
     let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
