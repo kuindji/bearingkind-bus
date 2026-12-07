@@ -22,7 +22,7 @@
 
 - **A participant manifest with `listeners` is rejected** in this slice (`invalid-manifest`, "hosted participant listeners arrive in M2"). §20 says M1 accepts participant bundles for schemas only. (gap #5)
 - **`launch` is accepted inertly** (00, slice simplifications). It is validated (Task 5, check 4) and returned in `ValidatedManifest::launch`. 07a stores it as an unapproved launch target; nothing in the slice approves or uses it, and wakes behave as if the participant had no launch target. Appendix C.1 therefore registers verbatim, and no no-launch variant exists.
-- **Bundle `.json` files** (gap #10, preserving the spec): every bundle file whose path ends in `.json` is parsed with `bkbus_json::parse_bytes`. One that parses is inserted into the resource map at `bundle:/<path>`. One that does not is kept as opaque bundle data (it still counts in the bundle hash) and is an error only when a schema `$ref` reaches it: then `invalid-bundle`, naming the file and the parse error. An unreferenced malformed `.json` file never makes the bundle invalid. Bundle paths starting with `.manifest/` are rejected (§6.4).
+- **Bundle files as schema resources** (gap #10, preserving the spec; any suffix, Sol's review of amendment 0004 #7: §6.4 names a resource by path, not by suffix): every bundle file is parsed with `bkbus_json::parse_bytes`. One that parses is inserted into the resource map at `bundle:/<path>`. One that does not is kept as opaque bundle data (it still counts in the bundle hash) and is an error only when a schema `$ref` reaches it: then `invalid-bundle`, naming the file and the parse error. An unreferenced file that does not parse (a `.js` module, a malformed `.json` file) never makes the bundle invalid. Bundle paths starting with `.manifest/` are rejected (§6.4).
 - **Policy keys that don't apply to the topic's mode** (for example `pipe.allowAbort` on a dispatch topic, per the "Applies to" column of §6.3) are `invalid-manifest`. (gap #6)
 - **Over-long display strings in manifests are rejected** (`invalid-manifest`), not cut. Only notification texts are cut (§10.4, unit 07c). (gap #7)
 - **`doc` hash** in an entry contract: `sha256(doc as UTF-8 bytes)`. (gap #8)
@@ -39,7 +39,7 @@
 4. **Two topic declarations with the same payload schema but a different view, policy, result schema or `doc`** get different contract hashes and the same schema hash. This is what lets 04 and 07a refuse a same-version change that `schema_hash` alone would miss (#8). Test: `contract_hash_covers_views_policy_doc_result`.
 5. **An entry change that lowers `maxPerHour` while also editing `doc`** is `Changed`, not `Narrowing`. Test: `entry_change_narrowing_plus_doc_is_changed`.
 6. **C.1 with its `launch` block** validates and keeps `launch` (inert). Test: `c1_launch_kept_inert`.
-7. **A bundle `.json` file that does not parse** fails only when a schema reaches it, as `invalid-bundle` naming the file. Tests: `unreferenced_malformed_json_accepted`, `referenced_malformed_json_rejected`.
+7. **A bundle file that does not parse** fails only when a schema reaches it, as `invalid-bundle` naming the file. Tests: `unreferenced_malformed_json_accepted`, `referenced_malformed_json_rejected`, `schema_file_without_json_suffix` (a schema at `schemas/task.schema`, referenced from a topic, registers; amendment 0004 review).
 
 ---
 
@@ -198,7 +198,7 @@ Checks, each giving `invalid-manifest` with a message naming the JSON path unles
    - A key outside its mode is rejected (Decisions).
 8. Wake entries: at most 32, unique names passing `LocalName`. `version` ≥ 1. Schema at `bundle:/.manifest/wake/<name>/schema`, compiled `WakeEntry`. `doc` ≤ 2 000. `examples` as for topics. `maxPerHour` in 1..=3600. `activates` defaults to false, `wakeableBy` to `granted`. Build the `EntryContract` and its `contract_hash`.
 9. `requests`: only `trigger`, `wake` and `notify` (`observe`/`respond`/`transform` are derived, never written; `export`/`import` are rejected in v1). `reason` is required and ≤ 200. A `trigger` topic passes `TopicName`. A `wake` target passes `WakeTarget`, and `entryVersions`, when present, are non-empty and ≥ 1.
-10. The `ResourceMap` holds the inline schemas plus every `.json` bundle file that parses (Decisions). `compile`'s `SchemaError::UnresolvedRef { path, .. }` becomes `invalid-bundle` naming `path` and its parse error when `path` is a bundle `.json` file that failed to parse, and `invalid-manifest` naming the URI otherwise.
+10. The `ResourceMap` holds the inline schemas plus every bundle file that parses, whatever its suffix (Decisions). `compile`'s `SchemaError::UnresolvedRef { path, .. }` becomes `invalid-bundle` naming `path` and its parse error when `path` is a bundle file (of any suffix) that failed to parse, and `invalid-manifest` naming the URI otherwise.
 11. `content_hash = content_hash(&manifest_json, &bundle.hash())`. `contract_hash` per topic and per entry as under Decisions.
 
 - [ ] **Step 1: Write the failing tests.** Every C.1 test loads the one fixture through `participant_fixture("tasktray")` (feature `testing`), so the two schema resources are the same bytes in every case.
