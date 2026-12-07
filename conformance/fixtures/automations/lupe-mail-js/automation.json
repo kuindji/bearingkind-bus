@@ -1,0 +1,12 @@
+{
+  "manifestVersion": 1,
+  "id": "lupe-mail",
+  "name": "Mail from Lupe starts an agent",
+  "module": "index.js",
+  "subscribe": [{
+    "topic": "com.bearingkind.gmailtray/mail.received", "view": "headers", "schemaVersions": [1],
+    "reason": "Notice mail from Lupe."
+  }],
+  "requests": [{ "capability": "wake", "target": "dev.taskflow/agent.run", "reason": "Start an agent for Lupe's mail." }],
+  "timeoutMs": 300
+}

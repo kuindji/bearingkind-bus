@@ -1,0 +1,12 @@
+{
+  "manifestVersion": 1,
+  "id": "agent-tasks",
+  "name": "Tasks tagged 'agent' start an agent",
+  "module": "index.js",
+  "subscribe": [{
+    "topic": "com.bearingkind.tasktray/task.created", "view": "summary", "schemaVersions": [1],
+    "reason": "Notice tasks meant for an agent."
+  }],
+  "requests": [{ "capability": "wake", "target": "dev.taskflow/agent.run", "reason": "Start an agent on the task." }],
+  "timeoutMs": 300
+}

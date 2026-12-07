@@ -1,0 +1,58 @@
+{
+  "manifestVersion": 1,
+  "id": "com.bearingkind.gmailtray",
+  "name": "GmailTray",
+  "version": "1.0.0",
+  "description": "Gmail in the menu bar. Publishes mail events when 'BearingKind Bus' is enabled in Settings.",
+  "topics": [
+    {
+      "name": "mail.received",
+      "mode": "dispatch",
+      "schemaVersion": 1,
+      "schema": {
+        "$ref": "/schemas/mail.received.json"
+      },
+      "views": {
+        "headers": [
+          "account",
+          "from",
+          "fromAddress",
+          "domainAuth",
+          "subject",
+          "receivedAt",
+          "threadId"
+        ]
+      },
+      "policy": {
+        "grantableViews": {
+          "observe": [
+            "headers",
+            "full"
+          ]
+        }
+      },
+      "doc": "Emitted once for each message that arrives in a connected Gmail account.",
+      "examples": [
+        {
+          "account": "owner@example.com",
+          "from": "Lupe <lupe@example.com>",
+          "fromAddress": "lupe@example.com",
+          "domainAuth": "pass",
+          "subject": "Invoice for November",
+          "receivedAt": "2026-12-01T09:30:00Z",
+          "threadId": "t_1",
+          "snippet": "Hi, the invoice is attached."
+        },
+        {
+          "account": "owner@example.com",
+          "from": "News <news@lists.example.org>",
+          "fromAddress": "news@lists.example.org",
+          "domainAuth": "none",
+          "subject": "Weekly digest",
+          "receivedAt": "2026-12-01T10:00:00Z",
+          "threadId": "t_2"
+        }
+      ]
+    }
+  ]
+}

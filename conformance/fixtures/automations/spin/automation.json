@@ -1,0 +1,18 @@
+{
+  "manifestVersion": 1,
+  "id": "spin",
+  "name": "Never returns (timeout test)",
+  "description": "A dispatch handler that loops forever, for timeout tests.",
+  "module": "index.js",
+  "subscribe": [
+    {
+      "topic": "com.bearingkind.gmailtray/mail.starred",
+      "view": "headers",
+      "schemaVersions": [
+        1
+      ],
+      "reason": "Run on starred mail."
+    }
+  ],
+  "timeoutMs": 1000
+}

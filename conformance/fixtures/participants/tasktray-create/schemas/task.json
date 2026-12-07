@@ -1,0 +1,13 @@
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["taskId", "title", "attributes", "revision", "createdAt"],
+  "properties": {
+    "taskId": { "type": "string", "maxLength": 64, "description": "Stable ID of the task." },
+    "title": { "type": "string", "maxLength": 500, "description": "The task's title as the user wrote it." },
+    "attributes": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 32,
+                    "description": "The task's tags, for example \"agent\"." },
+    "revision": { "type": "integer", "minimum": 0, "description": "Increases on every change to the task." },
+    "createdAt": { "type": "string", "description": "Creation time, RFC 3339." },
+    "notes": { "type": "string", "maxLength": 20000, "description": "Free-text notes attached to the task." }
+  }
+}

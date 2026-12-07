@@ -1,0 +1,13 @@
+{
+  "manifestVersion": 1,
+  "id": "starred-to-task",
+  "name": "Starred mail becomes a task",
+  "description": "Creates a TaskTray task with the mail's subject when you star an email in GmailTray.",
+  "module": "index.js",
+  "subscribe": [{
+    "topic": "com.bearingkind.gmailtray/mail.starred", "view": "headers", "fields": ["subject", "threadId"], "schemaVersions": [1],
+    "reason": "Notice starred mail."
+  }],
+  "requests": [{ "capability": "wake", "target": "com.bearingkind.tasktray/task.create", "reason": "Create the task." }],
+  "timeoutMs": 300
+}

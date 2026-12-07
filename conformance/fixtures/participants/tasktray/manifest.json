@@ -1,0 +1,34 @@
+{
+  "manifestVersion": 1,
+  "id": "com.bearingkind.tasktray",
+  "name": "TaskTray",
+  "version": "2.3.0",
+  "description": "Tasks in the menu bar. Publishes task events when 'BearingKind Bus' is enabled in Settings.",
+  "docsUrl": "https://bearingkind.com/tasktray/bus",
+  "components": { "cli": { "name": "TaskTray CLI", "macosSigningIdentifier": "com.bearingkind.tasktray.cli" } },
+  "launch": { "macos": { "bundleId": "com.bearingkind.tasktray" } },
+  "topics": [
+    {
+      "name": "task.created", "mode": "dispatch", "schemaVersion": 1,
+      "schema": { "$ref": "/schemas/task.json" },
+      "views": { "summary": ["taskId", "title", "attributes", "revision"] },
+      "policy": { "grantableViews": { "observe": ["summary", "full"] } },
+      "doc": "Emitted once when a task is created, from the app or the CLI."
+    },
+    {
+      "name": "task.status-changed", "mode": "dispatch", "schemaVersion": 1,
+      "schema": { "$ref": "/schemas/task-status.json" },
+      "policy": { "grantableViews": { "observe": ["full"] } },
+      "doc": "Emitted when a task's status changes."
+    }
+  ],
+  "wakeEntries": [
+    {
+      "name": "task.update", "version": 1, "maxPerHour": 60,
+      "schema": { "type": "object", "required": ["taskId", "status", "expectedRevision"], "additionalProperties": false,
+                  "properties": { "taskId": { "type": "string" }, "status": { "enum": ["todo", "review", "done"] },
+                                  "expectedRevision": { "type": "integer", "minimum": 0 } } },
+      "doc": "Sets a task's status if the task is still at expectedRevision; otherwise does nothing and reports a conflict. Does not open a window."
+    }
+  ]
+}

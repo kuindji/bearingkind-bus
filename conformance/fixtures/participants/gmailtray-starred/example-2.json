@@ -1,0 +1,9 @@
+{
+  "kind": "event",
+  "topic": "com.bearingkind.gmailtray/mail.starred",
+  "payload": {
+    "threadId": "t_3",
+    "subject": "",
+    "fromAddress": "noreply@shop.example.net"
+  }
+}

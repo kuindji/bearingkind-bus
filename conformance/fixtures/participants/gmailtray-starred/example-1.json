@@ -1,0 +1,10 @@
+{
+  "kind": "event",
+  "topic": "com.bearingkind.gmailtray/mail.starred",
+  "payload": {
+    "threadId": "t_1",
+    "subject": "Re: invoice",
+    "fromAddress": "lupe@example.com",
+    "snippet": "Thanks, paid today."
+  }
+}

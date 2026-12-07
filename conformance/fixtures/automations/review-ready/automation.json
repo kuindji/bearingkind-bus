@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "id": "review-ready",
+  "name": "Notify when a task is ready for review",
+  "module": "index.js",
+  "subscribe": [{
+    "topic": "com.bearingkind.tasktray/task.status-changed", "view": "full", "schemaVersions": [1],
+    "reason": "Notice tasks moved to review."
+  }],
+  "requests": [
+    { "capability": "notify", "reason": "Ask the owner to approve or reopen the task." },
+    { "capability": "wake", "target": "com.bearingkind.tasktray/task.update", "reason": "Apply the owner's decision." }
+  ],
+  "timeoutMs": 300
+}

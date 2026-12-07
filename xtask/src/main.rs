@@ -8,7 +8,8 @@ usage: cargo xtask <command>
 
 commands:
   help      show this text
-  vectors   check that every conformance/vectors/**/*.json file is valid under the JSON profile
+  vectors   check that every conformance/vectors/**/*.json and conformance/fixtures/**/*.json file
+            is valid under the JSON profile
 ";
 
 fn main() -> ExitCode {
@@ -33,14 +34,16 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Parses every vector file with `bkbus_json::parse_bytes`: a guard against
+/// Parses every vector and fixture JSON file with `bkbus_json::parse_bytes`: a guard against
 /// hand edits that break the profile (duplicate names, literal noncharacters).
 fn vectors() -> ExitCode {
-    let dir = repo_root().join("conformance/vectors");
     let mut files = Vec::new();
-    if let Err(e) = collect_json(&dir, &mut files) {
-        eprintln!("xtask vectors: reading {}: {e}", dir.display());
-        return ExitCode::FAILURE;
+    for sub in ["conformance/vectors", "conformance/fixtures"] {
+        let dir = repo_root().join(sub);
+        if let Err(e) = collect_json(&dir, &mut files) {
+            eprintln!("xtask vectors: reading {}: {e}", dir.display());
+            return ExitCode::FAILURE;
+        }
     }
     files.sort();
     let mut failed = 0;
@@ -61,7 +64,7 @@ fn vectors() -> ExitCode {
         }
     }
     if files.is_empty() {
-        eprintln!("xtask vectors: no vector files under {}", dir.display());
+        eprintln!("xtask vectors: no JSON files under conformance/");
         return ExitCode::FAILURE;
     }
     if failed > 0 {
@@ -75,6 +78,10 @@ fn collect_json(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
+            // Build output of the crate-backed fixtures (05a) is not fixture data.
+            if path.file_name().is_some_and(|n| n == "target") {
+                continue;
+            }
             collect_json(&path, out)?;
         } else if path.extension().is_some_and(|e| e == "json") {
             out.push(path);

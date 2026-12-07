@@ -1,0 +1,27 @@
+{
+  "manifestVersion": 1,
+  "id": "dev.taskflow",
+  "name": "Taskflow",
+  "version": "1.0.0",
+  "description": "Runs agent sessions in projects.",
+  "wakeEntries": [
+    {
+      "name": "agent.run",
+      "version": 1,
+      "schema": {
+        "$ref": "/schemas/agent.run.json"
+      },
+      "doc": "Starts an agent session in the given project with the given prompt.",
+      "maxPerHour": 20,
+      "activates": false,
+      "wakeableBy": "automations",
+      "examples": [
+        {
+          "project": "inbox",
+          "prompt": "Read Gmail thread t_1 and create a TaskTray task for it.",
+          "label": "Mail from Lupe"
+        }
+      ]
+    }
+  ]
+}
