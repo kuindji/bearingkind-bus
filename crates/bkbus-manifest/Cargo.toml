@@ -16,6 +16,7 @@ zip.workspace = true
 unicode-security.workspace = true
 caseless.workspace = true
 url.workspace = true
+idna.workspace = true
 
 [dev-dependencies]
 zip.workspace = true

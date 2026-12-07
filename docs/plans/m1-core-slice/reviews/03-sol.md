@@ -74,3 +74,7 @@ Target: the round-3 fixes, `d4152ee..40dcf6f`, with the whole unit in the workin
 Sol also noted that the marker test declared a non-zero size and never reached the read. It now uses a deflated `d/` whose sizes say 0 and whose mode says directory; the bounded read rejects it.
 
 Fixes: commit "03: Sol round 4 fixes".
+
+## Automated security review of `f486e50`
+
+**Medium, accepted. Round 4's `docsUrl` host check accepted every spelling that parses to the URL's host.** `%64ocs.example`, `0x7f.1` and IDNA mapping (full-width letters, look-alike characters that fold) would be shown to the owner as one string and open another. The written host must now be a canonical spelling: the parser's ASCII host up to ASCII case; the Unicode form of its punycode (`idna::domain_to_unicode`) up to case, each label in one script (`unicode_security::MixedScript`); or an IPv6 literal naming the same address. That keeps Sol's round-4 cases (`bücher.example`, `[2001:0db8:0:0:0:0:0:1]`, `:000443`) and refuses `%64ocs`, `0x7f.1`, `127.1`, full-width `ｄocs`, Cyrillic-Latin `аpple.com` and an ideographic full stop. Test: `docs_url_http_rejected`. Commit "03: docsUrl canonical host (security review)".

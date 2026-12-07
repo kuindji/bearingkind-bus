@@ -54,6 +54,7 @@ dependencies = [
  "bkbus-proto",
  "bkbus-schema",
  "caseless",
+ "idna",
  "serde",
  "serde_json",
  "unicode-security",

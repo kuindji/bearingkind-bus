@@ -417,21 +417,29 @@ fn validate_launch(id: &str, launch: &Launch) -> Result<(), BusError> {
 }
 
 /// `docsUrl` (Appendix C: https only). The string is kept as written (it is
-/// in the content hash), so it must open the host it shows: no spaces,
-/// controls or backslashes (WHATWG parsing turns `\\` into `/`), and the
-/// authority as written must be `host[:port]`, where the host, parsed on its
-/// own by the WHATWG host parser (IDNA, IPv4 and IPv6 forms), is the host of
-/// the whole URL, and the port is a decimal number naming the URL's port.
-/// So userinfo, and every other repair that makes the written authority
-/// differ from the opened one, is refused; `bücher.example`,
-/// `[2001:0db8::1]` and `:000443` are fine.
+/// in the content hash) and shown to the owner, so the host it shows must be
+/// the host it opens, written in a canonical form: no spaces, controls or
+/// backslashes (WHATWG parsing turns `\\` into `/`), and the authority as
+/// written is `host[:port]` with a decimal port naming the URL's port, where
+/// the host is one of:
+/// - the parser's ASCII host, up to ASCII case (`Docs.Example`, `127.0.0.1`);
+/// - the Unicode form of the parser's punycode host, up to case, each label
+///   in a single script (`Bücher.example`; not a Cyrillic/Latin mix);
+/// - an IPv6 literal naming the parser's address (`[2001:0db8::1]`).
+///
+/// So userinfo, percent-encoding, non-canonical IPv4 (`0x7f.1`), and IDNA
+/// mapping (full-width or other characters that fold to something else) are
+/// refused: each would let the shown host differ from the opened one.
 fn docs_url_ok(url: &str) -> bool {
+    use std::net::Ipv6Addr;
+    use unicode_security::MixedScript;
+    use url::Host;
     if url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
         return false;
     }
     let Some(rest) = url.strip_prefix("https://") else { return false };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    // The port follows the last `:` outside an IPv6 literal.
+    // The port follows the first `:` after an IPv6 literal, if any.
     let host_end = authority.rfind(']').map_or(0, |i| i + 1);
     let (host, port) = match authority[host_end..].find(':') {
         Some(i) => (&authority[..host_end + i], Some(&authority[host_end + i + 1..])),
@@ -449,10 +457,23 @@ fn docs_url_ok(url: &str) -> bool {
         Some(_) => return false,
     };
     let Ok(parsed) = url::Url::parse(url) else { return false };
-    let Ok(written) = url::Host::parse(host) else { return false };
-    parsed.scheme() == "https"
-        && parsed.port_or_known_default() == Some(port)
-        && parsed.host().map(|h| h.to_owned()) == Some(written)
+    if parsed.scheme() != "https" || parsed.port_or_known_default() != Some(port) || host.is_empty() {
+        return false;
+    }
+    match parsed.host() {
+        Some(Host::Ipv6(addr)) => {
+            host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).and_then(|h| h.parse::<Ipv6Addr>().ok()) == Some(addr)
+        }
+        Some(Host::Ipv4(addr)) => host == addr.to_string(),
+        Some(Host::Domain(ascii)) => {
+            if host.is_ascii() {
+                return host.eq_ignore_ascii_case(ascii);
+            }
+            let (unicode, errors) = idna::domain_to_unicode(ascii);
+            errors.is_ok() && host.to_lowercase() == unicode && unicode.split('.').all(|label| label.is_single_script())
+        }
+        None => false,
+    }
 }
 
 /// Validates a participant manifest and its bundle (Task 5 of unit 03).
