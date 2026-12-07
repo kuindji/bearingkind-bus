@@ -215,3 +215,19 @@ Target: `7c23049..c2da026`. Sol confirmed the round-14 fixes and, for the third 
 6. **Medium, accepted. More guide fields than consumers read `Limits`.** KV rate, key size and quota, the invocation bucket, and the proposal window now read `Limits`; linear memory is reported as fixed in the slice (06's 16 MiB). New boundary tests: `publish_buckets_are_configured`, `kv_list_default_is_configured` (07b), `notify_limits_are_configured` (07c).
 
 Fixes: commit "03: Sol round 15 fixes".
+
+## Round 16 dispositions
+
+Target: `c2da026..2977008`. From this round the prompt states the unit's scope (its crates, the `bkbus-types` changes, the fixtures, 0008, and every plan passage unit 03's review changed, with its consequences) and asks Sol to label each finding "unit 03" or "later unit, pre-existing"; the stopping rule is judged on "unit 03" findings, and pre-existing ones are still fixed or recorded for their unit. Sol confirmed the round-15 fixes and found no defect in `bkbus-manifest`, the `bkbus-types` changes, the fixtures or 0008. Its report is `reviews/03-sol-round16.md`. Claude checked each finding: eight accepted, one declined.
+
+1. **High · unit 03, accepted. A well-formed cursor the bus never issued passed.** B.2: "an unknown cursor is invalid params". 07b's cursor is now `base64url(tag ‖ last key)` with an 8-byte HMAC tag over grantee, prefix and last key (key derived from the trace key, label `kv-cursor`); an unverified cursor is invalid params before any query, and a verified one seeks after its key even if deleted. Tests: `list_cursor_never_issued_refused`, `list_cursor_survives_deleted_key`.
+2. **High · unit 03, accepted. An approvable bundle could exceed the export frame.** 07a's proposal preparation now checks each member's serialized `automation.export` response against the new `limits.ws_message_bytes` (§13.7 "WebSocket message"), `InvalidBundle` otherwise. Test `export_bound_checked_at_proposal` at the boundary.
+3. **High · unit 03, accepted. Dry-run sizes disagreed with live ones.** `judge` takes `&Limits` (10a passes `Node::limits()`), and each step-0 size goes through the live function: publish `limits.payload_bytes`, wake the new `limits.wake_payload_bytes` (§13.7's separate "Wake payload"; 09's step 0 uses the same function), notify §10.4's fixed 64 KiB. Test `judge_sizes_match_live`.
+4. **High · unit 03, accepted. A dropped own topic could still resolve.** 07a states one own-namespace rule: names under `owner/<id>/` resolve only from the draft's declarations, the draft as enabled publisher; 07c's `judge` and 10a's check and dry run use it. Test `dropped_own_topic_is_unknown`.
+5. **High · unit 03, declined. "Status can emit `trap`."** Appendix E's `AutomationStatus.recent` outcome union is `"ok" | "error" | "trap" | "timeout" | "refused-downstream"`, which includes `"trap"`; `RecentOutcome` reusing `RunOutcome` matches it.
+6. **Medium · unit 03, accepted. The `guide` preflight contradicted the "no connection" tests.** 10b's tests now allow the `guide` preflight and assert that no draft request follows a local refusal; the group bound reads the node's `ownerMessageBytes`.
+7. **High · later unit, pre-existing, accepted. KV refused the empty key.** §9.4 sets no minimum. 07b allows `""` (test `empty_key_round_trips`); cursor validity is the tag's, independent of key length.
+8. **Medium · later unit, pre-existing, accepted. Proposal group size and byte window were literal.** 07a reads `limits.proposal_group_max` and `limits.proposal_bytes_per_hour`. Test `proposal_limits_are_configured`.
+9. **Medium · later unit, pre-existing, accepted. Linear memory is fixed while §13.7 lists it as configurable.** Recorded in 00's slice simplifications (06 passes 16 MiB; the Owner UI plan adds the setting).
+
+Fixes: commit "03: Sol round 16 fixes".

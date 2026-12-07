@@ -79,7 +79,7 @@ impl Node { #[cfg(feature = "dev-approval")] pub async fn dev_activate_action(&s
 // dryrun.rs (00 names it router::dryrun::judge)
 pub struct RequestSet { /* request keys the draft is assumed to hold */ }
 impl RequestSet { pub fn from_draft(grantee: &Grantee, draft: &ValidatedAutomation) -> RequestSet; }  // explicit + derived subscription requests
-pub fn judge(snapshot: &NodeSnapshot, caller: &Grantee, op: &ActCall, assume_requested: &RequestSet, draft: &ValidatedAutomation, handlers: &HandlerSet)
+pub fn judge(snapshot: &NodeSnapshot, limits: &Limits, caller: &Grantee, op: &ActCall, assume_requested: &RequestSet, draft: &ValidatedAutomation, handlers: &HandlerSet)
     -> Result<(), BusError>;
 impl Node {
     pub async fn charge_dry_run(&self) -> Result<(), BusError>;   // rolling 60/h window `dry-run`, persisted, WindowClock; rate-limited with retryAfterMs
@@ -315,12 +315,12 @@ Rules (00 "Action delivery", §10.4). An API-posted action has no execution row 
 
 The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recorder` is 10a's implementation of 06's `DryRunRecorder` (00 "Worker pool"), and calls `Node::dry_run`, which forwards it to `backend.dry_run` unchanged. 06 runs it under a fresh `GranteeId::DryRun(<ulid>)` and calls `recorder.compiled(&HandlerSet)` in the dry-run lane before `admit`, so the recorder holds the draft's `HandlerSet` when it judges each `act` with `judge` and records it. The actor records nothing: it never sees a dry run's host calls. `compile_draft` compiles with `GranteeId::DryRun(<ulid>)` and calls `backend.forget` on it after; both go to the backend from the `Node` handle, without an actor turn. `charge_dry_run` is one actor turn: `RollingWindow::admit` on bucket `dry-run` (limit `limits.dry_runs_per_hour`, 60 by default, weight 1, `wnow_ms`; test `dry_run_window_is_configured`: with 2, the third dry run in the hour is `RateLimited`); over the limit → `RateLimited` with `retryAfterMs` (`Refusal::Keep`, it records nothing). 10a calls it before every `automation.test` (§13.7 "dry runs").
 
-`judge(snapshot, caller = owner/<draft id>, op, assume_requested, draft, handlers)` is a **prediction** (gap #30, Task 0's amendment, Appendix E): `Ok` means "valid now, and accepted at run time once the requested grants are approved, subject to rate limits and the state then". It uses 07b's `authz::steps` functions on `&NodeSnapshot`, with the draft's own topics added (so implicit rights apply first).
+`judge(snapshot, limits, caller = owner/<draft id>, op, assume_requested, draft, handlers)` is a **prediction** (gap #30, Task 0's amendment, Appendix E): `Ok` means "valid now, and accepted at run time once the requested grants are approved, subject to rate limits and the state then". It uses 07b's `authz::steps` functions on `&NodeSnapshot`, with the draft's own namespace resolved by 07a's own-namespace rule (only from the draft's declarations, the draft as enabled publisher; installed topics under `owner/<id>/` are not visible), so implicit rights apply first.
 
 | Check | Applied |
 |---|---|
 | JSON-profile decoding of the call's JSON texts | yes |
-| Step 0 sizes: payload, wake payload and notification at most `limits.payload_bytes`, KV key at most `limits.kv_key_bytes` (the node's configured values, through the same size checks live publish, wake, notify and KV use) | yes |
+| Step 0 sizes, through the live functions with the node's `Limits` (passed to `judge` by 10a's recorder from `Node::limits()`): publish `check_publish_size` (`limits.payload_bytes`), wake `check_wake_size` (`limits.wake_payload_bytes`), notify the fixed 64 KiB of §10.4 (`NOTIFICATION_BYTES`), KV keys `limits.kv_key_bytes`. Test `judge_sizes_match_live` (`payload_bytes = 32 KiB`, `wake_payload_bytes` default: a 40 KiB publish is refused and a 40 KiB wake accepted, in the dry run and live alike) | yes |
 | Step 0 rate limits (publish, notify, KV), step 10 limits (idempotency, `maxPerHour` and shares, per-topic rate, node budgets) | no |
 | Step 1 pause, step 2 caller active | no (the draft is judged as an enabled automation) |
 | Step 3 target active, step 4 object exists | yes, against the current snapshot |
