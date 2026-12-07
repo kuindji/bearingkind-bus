@@ -6,6 +6,7 @@ mod check;
 mod compile;
 mod decimal;
 mod error;
+mod hash;
 mod keywords;
 mod re2;
 mod resource;

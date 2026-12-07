@@ -1,0 +1,57 @@
+{
+  "cases": {
+    "c": {
+      "fields": {},
+      "hash": "83f92014dcaea5a5185fbc30577926d2836decb866532f88542860e3475b5bf1"
+    },
+    "odd": {
+      "fields": {
+        "$ref": "83eed93ea4a2003e3cc0497ce1178ba2a2938164d68d15722a66c1f8e357101d",
+        "50%": "ce79dffceb1728e0256815034153aca91240f4994b4aaa5d0dc04a21912f1880",
+        "a b": "cd37235ad2614c3f9789eb735a11f0c57e3087bd90a7974a50c3849f0761966f",
+        "a/b": "c200c44621da0b3244a04c9191657500b9f1255f49b1008d23156e351f0d0e86",
+        "ext": "c47a77dee6ceca5240c2763e155a979cc4d38e87c1837d79f4e0bb936bd9b308",
+        "é": "80364f52c0e55942b5d24705c5165d90cb19e6516fbd48c2e851d9c0b466f054"
+      },
+      "hash": "f26be1449e027c4fffbb023c14b32b4d0e9a00f5b94aa5203f1887dad8d2171f"
+    },
+    "pa": {
+      "fields": {
+        "b": "cdf7d908f1a1dbc6b79da94e5a0ec5886aeb655b7442421f157f19e0fa995474",
+        "doc": "27cd266bd17a2811a1ac6b0d5ae39d54676748b3e899f07b046b0d2ed21a3535"
+      },
+      "hash": "fc5a1e55723afc3c55039cbc7d7efc1d1b380ef5424298b5a965db545c72e875"
+    },
+    "pb": {
+      "fields": {
+        "a": "a70a456295ce9d0a38bd0edbaafc8852432a330f5e64eeb3ee36f9b8f52cb9b9"
+      },
+      "hash": "ac107e90dba4bfaa4207e218f3151840cd011072a718865ab3df7c68b30cac62"
+    },
+    "t": {
+      "fields": {
+        "id": "0d11b02cd642516aff801a750d3819f1f119cb75751ca820f5c6ff0f5bca723d",
+        "kind": "384c6ebe5ed3af50282394433a9d60550262fd84c0eee20f902ac314cbf3df35",
+        "parent": "596fd69f68045b565676e8dc627470015ede5caeeff544dfa78c5fd1f8fae75e",
+        "tags": "bff6c440489e10b07cf1652e7ff5221a7854fc57cc02d9d34290585b96c83cf8",
+        "title": "3203bcadae5335511ed4a6ee22b584ded9492882e37bc43a737659134ca11858",
+        "tree": "b37bc29b49a9fa905cbdc863f414b30fe9eab910cd0d831767e23f7e0f4b6c99"
+      },
+      "hash": "5527968410751367aa413d57ee19d1506a0d58e623f573ff0fc8fc32a93080cb"
+    },
+    "task.update": {
+      "fields": {
+        "expectedRevision": "442ad7daf8445c95e46f63e06374f88716556daad741a737db01d78b4b792fac",
+        "status": "86692ff95b585dd964898677d7c8fb7b02f67e6c9a5101b739d3a8e7d4e55371",
+        "taskId": "f2d12df90e5511d3bc704e9e536c21d560b79517014384818f38eec3f6155a77"
+      },
+      "hash": "93ddf2f6121e369fd5382fce50d8cd8bbb26ea2615d51362197adfd1fbb943b4"
+    },
+    "w": {
+      "fields": {},
+      "hash": "64ea6544463cd5695992529710722cbdd725da2ffd68e57a70613e48fef8ac2d"
+    }
+  },
+  "version": 1,
+  "viewCases": {}
+}

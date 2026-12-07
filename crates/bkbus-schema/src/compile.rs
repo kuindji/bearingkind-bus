@@ -1,7 +1,7 @@
 //! `compile`: the registration checks, root-alias resolution and the
 //! topic-root rule, giving a shareable `CompiledSchema`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use regex::Regex;
@@ -33,8 +33,6 @@ pub(crate) struct Inner {
     pub(crate) map: ResourceMap,
     /// The resolved root: root aliases followed (decision 8).
     pub(crate) root: Loc,
-    #[allow(dead_code)] // read by validate and hash (Tasks 3 and 4)
-    pub(crate) positions: HashSet<Loc>,
     pub(crate) regexes: HashMap<(Loc, String), Regex>,
     /// Each `$ref`'s target, by the schema position that holds it.
     pub(crate) refs: HashMap<Loc, Loc>,
@@ -75,7 +73,6 @@ pub fn compile(
         inner: Arc::new(Inner {
             map: checked.map,
             root,
-            positions: checked.positions,
             regexes: checked.regexes,
             refs: checked.refs,
         }),

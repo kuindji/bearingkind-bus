@@ -22,8 +22,6 @@ const MAX_ENUM_MEMBER_BYTES: usize = 4_096;
 pub(crate) struct Checked {
     /// Every checked resource, whole.
     pub(crate) map: ResourceMap,
-    /// Every schema position of every checked resource.
-    pub(crate) positions: HashSet<Loc>,
     /// Compiled patterns, by (schema position, pattern text).
     pub(crate) regexes: HashMap<(Loc, String), Regex>,
     /// Each `$ref`'s target, by the schema position that holds it.
@@ -99,7 +97,6 @@ pub(crate) fn check(map: &ResourceMap, root_path: &str) -> Result<Checked, Schem
     let refs = st.refs.into_iter().map(|r| (r.from, r.target)).collect();
     Ok(Checked {
         map: checked,
-        positions: st.positions,
         regexes: st.regexes,
         refs,
     })
