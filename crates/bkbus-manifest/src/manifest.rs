@@ -47,9 +47,9 @@ pub struct ValidatedTopic {
 impl ValidatedTopic {
     /// The policy as the catalogue shows it (Appendix E): defaults filled in,
     /// the bus-dependent ones from the bus's current maxima (§8.5).
-    pub fn catalogue_policy(&self, bus_max_listener_ms: u32, bus_max_total_ms: u32) -> TopicPolicy {
+    pub fn catalogue_policy(&self, bus_max_listener_ms: u64, bus_max_total_ms: u64) -> TopicPolicy {
         let p = &self.policy;
-        let ms = |v: &Sym<u32>, bus: u32| match v {
+        let ms = |v: &Sym<u64>, bus: u64| match v {
             Sym::Declared(ms) => *ms,
             _ => bus,
         };
@@ -61,7 +61,8 @@ impl ValidatedTopic {
         TopicPolicy {
             triggerable_by: p.triggerable_by,
             grantable_views: p.grantable_views.clone(),
-            bands: if p.bands.is_empty() { vec![Band::Normal] } else { p.bands.clone() },
+            // Dispatch has no bands; it shows the §6.3 default. Collect and pipe keep theirs, even `[]`.
+            bands: if p.mode == TopicMode::Dispatch { vec![Band::Normal] } else { p.bands.clone() },
             strategies,
             max_listener_timeout_ms: ms(&p.max_listener_timeout_ms, bus_max_listener_ms),
             max_total_timeout_ms: ms(&p.max_total_timeout_ms, bus_max_total_ms),
@@ -128,9 +129,49 @@ fn reject_null_members(v: &Value, at: &str) -> Result<(), BusError> {
     Ok(())
 }
 
+/// Where Appendix C has an object. Serde would also read a struct from an
+/// array of its fields in order; these positions must hold objects.
+/// `*` is any array element or object member.
+pub(crate) const MANIFEST_OBJECTS: &[&str] = &[
+    "",
+    "/components/*",
+    "/launch",
+    "/launch/macos",
+    "/launch/linux",
+    "/topics/*",
+    "/topics/*/policy",
+    "/listeners/*",
+    "/listeners/*/subscribe/*",
+    "/listeners/*/retry",
+    "/wakeEntries/*",
+    "/requests/*",
+];
+pub(crate) const AUTOMATION_OBJECTS: &[&str] =
+    &["", "/subscribe/*", "/requests/*", "/topics/*", "/topics/*/policy", "/retry"];
+
+fn require_objects(v: &Value, pattern: &[&str], at: &str) -> Result<(), BusError> {
+    let Some((first, rest)) = pattern.split_first() else {
+        return if v.is_object() { Ok(()) } else { Err(bad(at, "must be an object")) };
+    };
+    let children: Vec<(String, &Value)> = match (v, *first) {
+        (Value::Array(a), "*") => a.iter().enumerate().map(|(i, x)| (i.to_string(), x)).collect(),
+        (Value::Object(m), "*") => m.iter().map(|(k, x)| (k.clone(), x)).collect(),
+        (Value::Object(m), key) => m.get(key).map(|x| vec![(key.to_owned(), x)]).unwrap_or_default(),
+        _ => Vec::new(), // a wrong container is reported by the deserializer
+    };
+    for (k, x) in children {
+        require_objects(x, rest, &format!("{at}/{k}"))?;
+    }
+    Ok(())
+}
+
 /// Deserializes a manifest-shaped value, with the JSON path of the failing
-/// member in the message.
-pub(crate) fn deserialize<T: DeserializeOwned>(v: &Value) -> Result<T, BusError> {
+/// member in the message. `objects` lists the positions that must be objects.
+pub(crate) fn deserialize<T: DeserializeOwned>(v: &Value, objects: &[&str]) -> Result<T, BusError> {
+    for pattern in objects {
+        let segments: Vec<&str> = pattern.split('/').skip(1).collect();
+        require_objects(v, &segments, "")?;
+    }
     reject_null_members(v, "")?;
     serde_path_to_error::deserialize(v).map_err(|e| {
         let path = e.path().to_string();
@@ -429,7 +470,7 @@ pub fn validate_manifest(manifest_json: &Value, bundle: Bundle) -> Result<Valida
         ));
     }
     check_value(manifest_json).map_err(|e| bad("", format!("not I-JSON: {e}")))?;
-    let manifest: Manifest = deserialize(manifest_json)?;
+    let manifest: Manifest = deserialize(manifest_json, MANIFEST_OBJECTS)?;
 
     if manifest.manifest_version != 1 {
         return Err(bad("/manifestVersion", "must be 1"));
@@ -443,14 +484,27 @@ pub fn validate_manifest(manifest_json: &Value, bundle: Bundle) -> Result<Valida
     check_display("description", &manifest.description, MAX_DESCRIPTION).map_err(at_path("/description"))?;
     if let Some(url) = &manifest.docs_url {
         // The submitted string is kept as written (it is part of the content
-        // hash); parsing only checks it: https, a host, no spaces or controls.
-        // The authority as written: non-empty and without userinfo
-        // (`https://bearingkind.com@evil.example` would show one host and open another).
+        // hash). It must read the way a browser opens it: https, no backslash
+        // (WHATWG parsing turns `\` into `/`), no spaces or controls, and the
+        // authority as written must be exactly the host the parser finds (and
+        // port), so no userinfo, percent-decoding, IDNA or other repair can
+        // make the shown host differ from the opened one.
         let authority = url.strip_prefix("https://").map(|r| r.split(['/', '?', '#']).next().unwrap_or_default());
-        let ok = authority.is_some_and(|a| !a.is_empty() && !a.contains('@'))
-            && url.chars().count() <= MAX_DOCS_URL
-            && !url.chars().any(|c| c.is_control() || c.is_whitespace())
-            && url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| !h.is_empty()));
+        let ok = url.chars().count() <= MAX_DOCS_URL
+            && !url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+            && authority.is_some_and(|a| {
+                url::Url::parse(url).is_ok_and(|u| {
+                    let host = u.host_str().unwrap_or_default();
+                    let expect = match u.port() {
+                        Some(p) => format!("{host}:{p}"),
+                        None => host.to_owned(),
+                    };
+                    let default_port = format!("{host}:443");
+                    u.scheme() == "https"
+                        && !host.is_empty()
+                        && (a.eq_ignore_ascii_case(&expect) || a.eq_ignore_ascii_case(&default_port))
+                })
+            });
         if !ok {
             return Err(bad("/docsUrl", format!("an https:// URL with a host, at most {MAX_DOCS_URL} characters")));
         }

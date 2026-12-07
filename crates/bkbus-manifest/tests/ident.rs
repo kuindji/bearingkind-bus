@@ -71,10 +71,14 @@ fn sanitize_strips_controls_and_bidi() {
 
 #[test]
 fn skeleton_folds_confusables() {
-    let latin = name_skeleton("TaskTray");
-    assert_eq!(name_skeleton("\u{0422}askTray"), latin, "Cyrillic capital Te");
-    assert_eq!(name_skeleton("tasktray"), latin);
-    assert_ne!(name_skeleton("TaskTrap"), latin);
+    let latin = name_keys("TaskTray");
+    assert!(name_keys("\u{0422}askTray").collides(&latin), "Cyrillic capital Te");
+    assert!(name_keys("tasktray").collides(&latin));
+    assert!(!name_keys("TaskTrap").collides(&latin));
     // Full case folding, not lowercasing: ß folds to ss.
-    assert_eq!(name_skeleton("Straße"), name_skeleton("STRASSE"));
+    assert!(name_keys("Straße").collides(&name_keys("STRASSE")));
+    // Case alone: the skeleton maps capital I to l, case folding to i.
+    assert!(name_keys("Invoice").collides(&name_keys("invoice")));
+    assert!(name_keys("lnvoice").collides(&name_keys("Invoice")), "I and l are confusable");
+    assert!(!name_keys("Invoices").collides(&name_keys("invoice")));
 }

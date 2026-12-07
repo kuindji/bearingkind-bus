@@ -15,7 +15,7 @@
 - Manifest ≤ 256 KiB. Topics per participant ≤ 64, wake entries ≤ 32, listeners ≤ 32. Bundle ≤ 2 MiB compressed, ≤ 4 MiB expanded, ≤ 256 entries. `examples` ≤ 3, each ≤ 4 KiB. `maxPerHour` ≤ 3 600. `docsUrl` is `https://` only, ≤ 2 048 characters. Payload ≤ 64 KiB.
 - Unknown fields in a manifest or automation manifest are rejected.
 - Content hash: `SHA-256(JCS(manifest) ‖ bundleHash)`, with the 32 raw bytes of the bundle hash appended (the hash of an empty bundle when there is none). Bundle hash: SHA-256 over JCS of `[[path, lowercase-hex SHA-256(file)]…]`, sorted by path in UTF-8 byte order. An automation's content hash is the bundle hash of its files, `automation.json` included.
-- Policy defaults are recorded symbolically, so changing a bus-wide setting never invalidates a grant (§6.5).
+- Policy defaults are recorded symbolically, so changing a bus-wide setting never invalidates a grant (§6.5). Every omitted policy field is recorded symbolically, not only the bus-dependent ones: `"bus-max"`, `"all-compatible"`, and `"default"` for the fixed defaults (Sol 03 round 2 #1, spec-gaps #69).
 - In v1 the bus rejects `export` and `import` requests (§11.1). M1 participant bundles carry schemas only; hosted participant listeners arrive in M2 (§20).
 
 ## Decisions this section makes
@@ -129,7 +129,7 @@ B.4 table (normative for `rpc_code`): `unsupported-version` −32001, `not-paire
 - Create: `crates/bkbus-manifest/Cargo.toml`, `src/lib.rs`, `src/ident.rs`, `src/display.rs`
 - Test: `crates/bkbus-manifest/tests/ident.rs`
 
-**Interfaces (from 00):** `check_identifier(kind: IdKind, s: &str) -> Result<(), BusError>`, `IdKind { ParticipantId, LocalName, TopicName, WakeTarget }`, `split_topic(name: &str) -> Option<TopicOwner<'_>>` with `pub enum TopicOwner<'a> { Participant { id: &'a str, local: &'a str }, Automation { id: &'a str, local: &'a str }, Bus { local: &'a str } }`, `sanitize_display(s: &str, max_chars: usize) -> String`, `check_display(field: &'static str, s: &str, max_chars: usize) -> Result<(), BusError>` (rejects over-long strings with `invalid-manifest`), `name_skeleton(s: &str) -> String` (UTS #39 skeleton of the case-folded string, through `unicode_security::skeleton`, for the uniqueness and reserved-name checks in 07a).
+**Interfaces (from 00):** `check_identifier(kind: IdKind, s: &str) -> Result<(), BusError>`, `IdKind { ParticipantId, LocalName, TopicName, WakeTarget }`, `split_topic(name: &str) -> Option<TopicOwner<'_>>` with `pub enum TopicOwner<'a> { Participant { id: &'a str, local: &'a str }, Automation { id: &'a str, local: &'a str }, Bus { local: &'a str } }`, `sanitize_display(s: &str, max_chars: usize) -> String`, `check_display(field: &'static str, s: &str, max_chars: usize) -> Result<(), BusError>` (rejects over-long strings with `invalid-manifest`), `name_keys(s: &str) -> NameKeys` (two UTS #39 skeleton keys with full case folding, `folded` and `confusable`; two names collide when either is equal, `NameKeys::collides`; for the uniqueness and reserved-name checks in 07a; changed from a single `name_skeleton` in Sol 03 round 2 #3).
 
 - [ ] **Step 1: Write the failing tests:**
   - `participant_ids`: `com.bearingkind.tasktray` and `A1.b_c-d` are OK. `bus`, `owner`, `com`, `.com`, `com.`, `com..x`, `com.bear/x`, `com.ü`, and a 129-character ID are all rejected.
@@ -137,7 +137,7 @@ B.4 table (normative for `rpc_code`): `unsupported-version` −32001, `not-paire
   - `topic_names`: `com.bearingkind.gmailtray/mail.received` and `owner/lupe-mail/x` are OK. `owner/x`, `bus/` and `com.x/` are rejected. `bus/loop.detected` is OK, and `split_topic` gives `Bus`.
   - `wake_targets`: `dev.taskflow/agent.run` is OK. `owner/x/y` is rejected, because automations declare no entries.
   - `sanitize_strips_controls_and_bidi`: `sanitize_display("a\u{202E}b\u{0007}c\u{2066}", 64) == "abc"`, and a 70-character input is cut to 64 characters.
-  - `skeleton_folds_confusables`: `name_skeleton("TaskTray") == name_skeleton("ТaskTray")` (Cyrillic Т) and `== name_skeleton("tasktray")`.
+  - `skeleton_folds_confusables`: `TaskTray` collides with `ТaskTray` (Cyrillic Т) and `tasktray`; `Straße` with `STRASSE`; `Invoice` with `invoice` and `lnvoice`.
 - [ ] **Step 2: Run** `cargo test -p bkbus-manifest --test ident`. Expected: FAIL.
 - [ ] **Step 3: Implement.** The grammars are hand-written matchers, not regexes. Bidi formatting set: U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069. Controls: `char::is_control`.
 - [ ] **Step 4: Run.** Expected: PASS.
@@ -281,6 +281,6 @@ Verify each finding. Record it as fixed or declined, with a reason, in `docs/pla
 
 Update `handoff.md` in the last commit:
 - 04 stores `ValidatedManifest`/`ValidatedAutomation` pieces: the manifest JSON, the bundle files, `content_hash`, per-topic `contract_hash`, `schema.hash()`, `field_hashes()`, `EffectivePolicy::declared_form()`, each `EntryContract` with its `contract_hash`, and `launch` (inert). 04 calls `EntryContract::change_from` for its entry-history guard.
-- 07a runs the checks deferred to proposal and approval time: mode-dependent `band`/`fields`/handler checks, `trigger` on collect/pipe, and name uniqueness and reserved names through `name_skeleton`. 07a maps contract changes to error codes; `change_from` only classifies.
+- 07a runs the checks deferred to proposal and approval time: mode-dependent `band`/`fields`/handler checks, `trigger` on collect/pipe, and name uniqueness and reserved names through `name_keys`. 07a maps contract changes to error codes; `change_from` only classifies.
 - 05a owns the `lupe-mail-rust` and `noop-dispatch-rust` crates and `cargo xtask fixtures`, which builds `conformance/fixtures/automations/lupe-mail-rust/lupe_mail.wasm`.
 - The fixtures under `conformance/fixtures/` (Task 1) are shared by 05a, 07a–c, 09, 10a, 10b and 11. Rust consumers load them only through `bkbus_manifest::testing::{participant_fixture, automation_fixture}`; 11 applies the README's bundle rules. Don't fork copies.

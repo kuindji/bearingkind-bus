@@ -221,6 +221,22 @@ fn zip_directory_entries_count_and_are_checked() {
 }
 
 #[test]
+fn zip_directory_markers_are_plain() {
+    // A slash-suffixed entry with symlink mode is not a directory marker.
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    w.add_symlink("x/", "/etc", opts(CompressionMethod::Stored)).unwrap();
+    let msg = rejected(from_zip(&w.finish().unwrap().into_inner()));
+    assert!(msg.contains("not a plain directory entry"), "{msg}");
+    // A file `a` and a directory entry `a/` cannot both exist.
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    w.start_file("a", opts(CompressionMethod::Stored)).unwrap();
+    w.write_all(A).unwrap();
+    w.add_directory("a/", opts(CompressionMethod::Stored)).unwrap();
+    let msg = rejected(from_zip(&w.finish().unwrap().into_inner()));
+    assert!(msg.contains("both a file and a directory"), "{msg}");
+}
+
+#[test]
 fn zip_local_and_central_names_must_agree() {
     // Rename only the first occurrence (the local header): the central directory still says a.json.
     let mut z = zip_of(&[("a.json", A)], CompressionMethod::Stored);

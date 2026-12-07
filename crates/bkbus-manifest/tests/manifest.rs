@@ -225,9 +225,12 @@ fn grantable_views_default_recorded() {
     m["topics"][0].as_object_mut().unwrap().remove("policy");
     let v = validate_manifest(&m, b).unwrap();
     let form = v.topics[0].policy.declared_form();
-    assert_eq!(form["grantableViews"], json!({"observe": ["full", "summary"]}));
-    assert_eq!(form["triggerableBy"], json!("publisher-only"));
-    assert_eq!(form["exportable"], json!(false));
+    // Omitted fixed defaults are recorded symbolically (§6.5); the effective value is still applied.
+    assert_eq!(form["grantableViews"], json!("default"));
+    assert_eq!(form["triggerableBy"], json!("default"));
+    assert_eq!(form["exportable"], json!("default"));
+    let effective = &v.topics[0].policy.grantable_views;
+    assert_eq!(serde_json::to_value(effective).unwrap(), json!({"observe": ["full", "summary"]}));
     // A grantableViews entry for another capability than the topic's own (or export) is refused.
     let (mut m, b) = c1();
     m["topics"][0]["policy"]["grantableViews"] = json!({"respond": ["full"]});
@@ -249,8 +252,9 @@ fn timeouts_default_bus_max() {
     let form = collect.topics[0].policy.declared_form();
     assert_eq!(form["maxTotalTimeoutMs"], json!("bus-max"));
     assert_eq!(form["strategies"], json!("all-compatible"));
-    assert_eq!(form["bands"], json!(["normal"]));
-    assert_eq!(form["collect.maxAnswerBytes"], json!(65536));
+    assert_eq!(form["bands"], json!("default"));
+    assert_eq!(form["collect.maxAnswerBytes"], json!("default"));
+    assert_eq!(collect.topics[0].policy.bands, vec![bkbus_proto::Band::Normal]);
     let declared = ok_one("dispatch", json!({"policy": {"maxListenerTimeoutMs": 300}}));
     assert_eq!(declared.topics[0].policy.declared_form()["maxListenerTimeoutMs"], json!(300));
     // Declared timeouts are caps; the bus maximum (§8.5) is applied at run time and may be raised.
@@ -258,6 +262,7 @@ fn timeouts_default_bus_max() {
     let big = ok_one("dispatch", json!({"policy": {"maxListenerTimeoutMs": 5001}}));
     assert_eq!(big.topics[0].policy.declared_form()["maxListenerTimeoutMs"], json!(5001));
     ok_one("pipe", json!({"policy": {"maxTotalTimeoutMs": 10001}}));
+    ok_one("dispatch", json!({"policy": {"maxListenerTimeoutMs": 4294967296u64}}));
     manifest_err(&one_topic("pipe", json!({"policy": {"maxTotalTimeoutMs": 0}})), &Bundle::default());
 }
 
@@ -297,7 +302,9 @@ fn abort_needs_allow_abort() {
     assert_eq!(form["pipe.returnView"], json!("just-q"));
     let v = ok_one("pipe", json!({}));
     let form = v.topics[0].policy.declared_form();
-    assert_eq!((&form["pipe.onStepFailure"], &form["pipe.allowAbort"], &form["pipe.returnView"]), (&json!("skip"), &json!(false), &json!("full")));
+    assert_eq!((&form["pipe.onStepFailure"], &form["pipe.allowAbort"], &form["pipe.returnView"]), (&json!("default"), &json!("default"), &json!("default")));
+    let p = &v.topics[0].policy;
+    assert_eq!((p.pipe_on_step_failure, p.pipe_allow_abort, p.pipe_return_view.as_deref()), (Some(bkbus_proto::OnStepFailure::Skip), Some(false), Some("full")));
     manifest_err(&one_topic("pipe", json!({"policy": {"pipe.returnView": "nope"}})), &Bundle::default());
 }
 
@@ -404,14 +411,20 @@ fn docs_url_http_rejected() {
         json!("https://?x"),
         json!("https:///path"),
         json!("https://bearingkind.com@evil.example/"),
+        json!("https://\\docs.example/"),
+        json!("https://docs.example\\@evil.example/"),
+        json!("https://%64ocs.example/"),
+        json!("https://docs.example:8443x/"),
         json!("https://a b"),
         json!(format!("https://{}", "a".repeat(2041))),
     ] {
         m["docsUrl"] = bad;
         manifest_err(&m, &b);
     }
-    m["docsUrl"] = json!(format!("https://{}", "a".repeat(2040)));
-    validate_manifest(&m, b).unwrap();
+    for good in [format!("https://{}", "a".repeat(2040)), "https://Docs.Example/x?y#z".into(), "https://docs.example:443/".into(), "https://docs.example:8443/".into()] {
+        m["docsUrl"] = json!(good);
+        validate_manifest(&m, b.clone()).unwrap_or_else(|e| panic!("{good}: {e}"));
+    }
 }
 
 #[test]
@@ -526,4 +539,39 @@ fn catalogue_policy_fills_every_field() {
     let p = c.topics[0].catalogue_policy(4000, 9000);
     assert_eq!(serde_json::to_value(&p.strategies).unwrap(), json!(["all", "first", "last", "firstNonEmpty", "concat"]));
     assert_eq!((p.max_listener_timeout_ms, p.max_total_timeout_ms), (4000, 9000));
+}
+
+#[test]
+fn explicit_default_is_a_policy_change() {
+    // §6.5: "compared as declared": writing a default out changes the declared policy.
+    let (m, b) = c1();
+    let omitted = validate_manifest(&m, b.clone()).unwrap().topics.remove(1);
+    let mut m2 = m.clone();
+    m2["topics"][1]["policy"]["triggerableBy"] = json!("publisher-only");
+    let explicit = validate_manifest(&m2, b).unwrap().topics.remove(1);
+    assert_eq!(omitted.policy.triggerable_by, explicit.policy.triggerable_by);
+    assert_ne!(omitted.policy.declared_form(), explicit.policy.declared_form());
+    assert_ne!(omitted.contract_hash, explicit.contract_hash);
+}
+
+#[test]
+fn catalogue_keeps_empty_bands() {
+    let v = ok_one("collect", json!({"resultSchema": {"type": "array"}, "policy": {"bands": []}}));
+    assert!(v.topics[0].catalogue_policy(5000, 10000).bands.is_empty());
+}
+
+#[test]
+fn positional_arrays_are_not_objects() {
+    let msg = manifest_err(&json!([1, "com.example.app", "Example", "1", "Description"]), &Bundle::default());
+    assert!(msg.contains("object"), "{msg}");
+    let mut m = one_topic("dispatch", json!({}));
+    m["topics"][0] = json!(["t", "dispatch", 1, {"type": "object"}, null, null, null, "doc"]);
+    let msg = manifest_err(&m, &Bundle::default());
+    assert!(msg.starts_with("/topics/0"), "{msg}");
+    let (mut m, b) = c1();
+    m["launch"]["macos"] = json!(["com.bearingkind.tasktray"]);
+    manifest_err(&m, &b);
+    let (mut m, b) = c1();
+    m["topics"][0]["policy"] = json!([]);
+    manifest_err(&m, &b);
 }

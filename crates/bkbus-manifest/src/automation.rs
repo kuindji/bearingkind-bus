@@ -12,7 +12,7 @@ use crate::bundle::Bundle;
 use crate::display::{MAX_DESCRIPTION, MAX_NAME, MAX_REASON, check_display};
 use crate::ident::{IdKind, check_identifier, shown};
 use crate::manifest::{
-    MAX_MANIFEST_BYTES, Resources, ValidatedTopic, add_topic_schemas, at_path, bad, deserialize, validate_requests,
+    AUTOMATION_OBJECTS, MAX_MANIFEST_BYTES, Resources, ValidatedTopic, add_topic_schemas, at_path, bad, deserialize, validate_requests,
     validate_topics,
 };
 
@@ -85,7 +85,7 @@ pub fn validate_automation(bundle: Bundle) -> Result<ValidatedAutomation, BusErr
             format!("automation.json is {size} bytes serialized; the limit is {MAX_MANIFEST_BYTES}"),
         ));
     }
-    let manifest: AutomationManifest = deserialize(&json)?;
+    let manifest: AutomationManifest = deserialize(&json, AUTOMATION_OBJECTS)?;
 
     if manifest.manifest_version != 1 {
         return Err(bad("/manifestVersion", "must be 1"));

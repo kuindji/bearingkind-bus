@@ -163,6 +163,8 @@ fn timeout_5001_rejected() {
     validate_automation(with_index(&m)).unwrap();
     m["timeoutMs"] = json!(5001);
     validate_automation(with_index(&m)).unwrap(); // a cap; the bus maximum applies at run time (§8.5)
+    m["timeoutMs"] = json!(4294967296u64);
+    validate_automation(with_index(&m)).unwrap();
     m["timeoutMs"] = json!(0);
     manifest_err(with_index(&m));
     let mut m = starred();
@@ -220,6 +222,9 @@ fn automation_requests_and_header() {
     manifest_err(with_index(&m));
     let mut m = starred();
     m["description"] = Value::Null;
+    manifest_err(with_index(&m));
+    let mut m = starred();
+    m["subscribe"][0] = json!(["com.bearingkind.gmailtray/mail.starred", "headers", [1]]);
     manifest_err(with_index(&m));
 }
 

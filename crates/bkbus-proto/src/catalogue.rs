@@ -173,15 +173,15 @@ struct HandlerResultRepr {
     mode: ResultMode,
     #[serde(default, deserialize_with = "present::value", skip_serializing_if = "Option::is_none")]
     answer: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     abstain: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     step: Option<DryRunPipeStep>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     patch: Option<Map<String, Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     remove: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     abort_reason: Option<String>,
     #[serde(default, deserialize_with = "present::value", skip_serializing_if = "Option::is_none")]
     payload: Option<Value>,

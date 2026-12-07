@@ -39,6 +39,7 @@ fn invalid(msg: impl Into<String>) -> BusError {
 
 const S_IFMT: u32 = 0o170000;
 const S_IFREG: u32 = 0o100000;
+const S_IFDIR: u32 = 0o040000;
 
 /// The path rules of §9.5 and 00: UTF-8 (the caller has a `&str`), no
 /// leading `/`, no `\`, no empty, `.` or `..` segment, not under
@@ -98,30 +99,34 @@ impl Bundle {
 
         // Pass 1: the central directory only, nothing decompressed.
         let mut entries: Vec<(usize, String, u64)> = Vec::new();
+        let mut dirs: Vec<String> = Vec::new();
         let mut declared: u64 = 0;
         for i in 0..archive.len() {
             let f = archive.by_index_raw(i).map_err(|e| invalid(format!("entry {i}: {e}")))?;
             let name = std::str::from_utf8(f.name_raw())
                 .map_err(|_| invalid(format!("entry {i}: the path is not UTF-8")))?
                 .to_owned();
+            if f.encrypted() {
+                return Err(invalid(format!("bundle path {}: encrypted", shown(&name))));
+            }
+            let kind = f.unix_mode().map_or(0, |m| m & S_IFMT);
             if f.is_dir() {
-                // A directory entry adds no file, but its path must stay inside
-                // the bundle like any other (§9.5): one trailing `/`, nothing else.
-                match name.strip_suffix('/') {
-                    Some(dir) => check_path(dir)?,
-                    None => return Err(invalid(format!("bundle path {}: a directory entry ends in `/`", shown(&name)))),
+                // A directory entry adds no file, but it is an entry like any
+                // other (§9.5): one trailing `/`, a path inside the bundle, no
+                // data, and a directory or unspecified type, never a symlink.
+                let Some(dir) = name.strip_suffix('/') else {
+                    return Err(invalid(format!("bundle path {}: a directory entry ends in `/`", shown(&name))));
+                };
+                check_path(dir)?;
+                if (kind != 0 && kind != S_IFDIR) || f.size() != 0 {
+                    return Err(invalid(format!("bundle path {}: not a plain directory entry", shown(&name))));
                 }
+                dirs.push(dir.to_owned());
                 continue;
             }
             check_path(&name)?;
-            if let Some(mode) = f.unix_mode() {
-                let kind = mode & S_IFMT;
-                if kind != 0 && kind != S_IFREG {
-                    return Err(invalid(format!("bundle path {}: not a regular file (a symlink?)", shown(&name))));
-                }
-            }
-            if f.encrypted() {
-                return Err(invalid(format!("bundle path {}: encrypted", shown(&name))));
+            if kind != 0 && kind != S_IFREG {
+                return Err(invalid(format!("bundle path {}: not a regular file (a symlink?)", shown(&name))));
             }
             declared = declared.saturating_add(f.size());
             if declared > limits.max_expanded {
@@ -154,6 +159,10 @@ impl Bundle {
             if files.insert(path.clone(), data).is_some() {
                 return Err(invalid(format!("bundle path {}: duplicate entry", shown(&path))));
             }
+        }
+        // An explicit directory entry must not name a file (`a` and `a/`).
+        if let Some(d) = dirs.iter().find(|d| files.contains_key(*d)) {
+            return Err(invalid(format!("bundle path {} is both a file and a directory", shown(d))));
         }
         Bundle::checked(files)
     }

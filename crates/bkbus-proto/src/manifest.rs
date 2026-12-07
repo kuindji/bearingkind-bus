@@ -206,9 +206,10 @@ pub struct PartialTopicPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategies: Option<Vec<Strategy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_listener_timeout_ms: Option<u32>,
+    /// Milliseconds; a cap, any positive JSON integer (§8.5 takes the minimum at run time).
+    pub max_listener_timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_total_timeout_ms: Option<u32>,
+    pub max_total_timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exportable: Option<bool>,
     #[serde(rename = "pipe.onStepFailure", default, skip_serializing_if = "Option::is_none")]
@@ -231,8 +232,8 @@ pub struct TopicPolicy {
     pub grantable_views: BTreeMap<Capability, Vec<String>>,
     pub bands: Vec<Band>,
     pub strategies: Vec<Strategy>,
-    pub max_listener_timeout_ms: u32,
-    pub max_total_timeout_ms: u32,
+    pub max_listener_timeout_ms: u64,
+    pub max_total_timeout_ms: u64,
     pub exportable: bool,
     #[serde(rename = "pipe.onStepFailure")]
     pub pipe_on_step_failure: OnStepFailure,
@@ -253,7 +254,8 @@ pub struct ListenerDeclaration {
     pub module: String,
     pub subscribe: Vec<Subscription>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u32>,
+    /// Milliseconds; a cap (§8.5).
+    pub timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<Retry>,
 }
@@ -294,7 +296,8 @@ pub struct AutomationManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topics: Option<Vec<TopicDeclaration>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u32>,
+    /// Milliseconds; a cap (§8.5).
+    pub timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<Retry>,
 }

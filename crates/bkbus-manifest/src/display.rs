@@ -32,13 +32,34 @@ pub fn check_display(field: &'static str, s: &str, max_chars: usize) -> Result<(
     Ok(())
 }
 
-/// The UTS #39 skeleton of the case-folded string, for the name uniqueness and
-/// reserved-name checks of §5.3 (07a): skeleton, full Unicode case folding
-/// (`ß` folds to `ss`), skeleton. The first skeleton maps an uppercase
-/// confusable to its prototype before folding (Cyrillic `Т` becomes `T`, then
-/// `t`); folding first would give `т`, whose prototype is `ᴛ`, and the names
-/// would never meet.
-pub fn name_skeleton(s: &str) -> String {
-    let once: String = unicode_security::skeleton(s).collect();
-    unicode_security::skeleton(&caseless::default_case_fold_str(&once)).collect()
+/// The keys under which two names are "the same" for the uniqueness and
+/// reserved-name checks of §5.3 (case folding and UTS #39 confusable
+/// folding; 07a). Two names collide when either key is equal. One key cannot
+/// do both: the skeleton maps capital `I` to `l` while case folding maps it to
+/// `i`, and folding Cyrillic `Т` first gives `т`, whose prototype is `ᴛ`, not `t`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NameKeys {
+    /// skeleton(casefold(s)): `Invoice` and `invoice` meet here.
+    pub folded: String,
+    /// skeleton(casefold(skeleton(s))): `ТaskTray` (Cyrillic `Т`) and `TaskTray` meet here.
+    pub confusable: String,
+}
+
+impl NameKeys {
+    pub fn collides(&self, other: &NameKeys) -> bool {
+        self.folded == other.folded || self.confusable == other.confusable
+    }
+}
+
+/// Full Unicode case folding (`ß` folds to `ss`), not lowercasing.
+fn fold(s: &str) -> String {
+    caseless::default_case_fold_str(s)
+}
+
+fn skeleton(s: &str) -> String {
+    unicode_security::skeleton(s).collect()
+}
+
+pub fn name_keys(s: &str) -> NameKeys {
+    NameKeys { folded: skeleton(&fold(s)), confusable: skeleton(&fold(&skeleton(s))) }
 }

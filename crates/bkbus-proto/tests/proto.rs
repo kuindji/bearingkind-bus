@@ -342,6 +342,8 @@ fn dry_run_shapes() {
         json!({"mode": "pipe", "step": "modified", "patch": 1, "payload": {}}),
         json!({"mode": "pipe", "step": "modified"}),
         json!({"mode": "pipe", "step": "modified", "payload": {}, "answer": 1}),
+        json!({"mode": "pipe", "step": "modified", "patch": null, "payload": {}}),
+        json!({"mode": "collect", "answer": 1, "abstain": null}),
     ] {
         assert!(serde_json::from_value::<DryRunHandlerResult>(bad.clone()).is_err(), "{bad}");
     }

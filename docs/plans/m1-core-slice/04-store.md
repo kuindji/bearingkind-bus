@@ -28,7 +28,7 @@ CREATE TABLE participants (
   approved_name TEXT NOT NULL,              -- the display name the owner approved; stays until a rename is confirmed (§5.3)
   pending_name TEXT,                        -- a manifest's different `name`, waiting for the owner (a rename row in dev_requests)
   local_name TEXT,                          -- the owner's local display name after a skeleton collision (§5.3)
-  name_skeleton TEXT NOT NULL,              -- skeleton of approved_name
+  name_folded TEXT NOT NULL, name_confusable TEXT NOT NULL,  -- bkbus_manifest::name_keys(approved_name); names collide when either key is equal (03)
   enabled_by_participant INTEGER NOT NULL DEFAULT 1, suspended_by_owner INTEGER NOT NULL DEFAULT 0,
   unavailable_since_ms INTEGER, active_label TEXT, active_content_hash TEXT,
   launch_json TEXT,                         -- the declared Launch (Appendix C); NULL when none. Inert in the slice
@@ -36,7 +36,8 @@ CREATE TABLE participants (
   removed_at_ms INTEGER,                    -- unregister: binding kept 30 days (§5.4); cleared when the same key re-binds
   created_at_ms INTEGER NOT NULL);
 CREATE UNIQUE INDEX participants_id_ci ON participants(lower(id));
-CREATE INDEX participants_skeleton ON participants(name_skeleton);
+CREATE INDEX participants_name_folded ON participants(name_folded);
+CREATE INDEX participants_name_confusable ON participants(name_confusable);
 CREATE TABLE components (
   participant_id TEXT NOT NULL, component TEXT NOT NULL, name TEXT NOT NULL,
   key_spki BLOB NOT NULL, paired_at_ms INTEGER NOT NULL, retired_at_ms INTEGER);
@@ -76,9 +77,10 @@ CREATE TABLE entry_versions (                                             -- per
 
 -- §9.6: automations and proposals
 CREATE TABLE automations (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, name_skeleton TEXT NOT NULL, enabled INTEGER NOT NULL,
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, name_folded TEXT NOT NULL, name_confusable TEXT NOT NULL, enabled INTEGER NOT NULL,
   active_content_hash TEXT, hide_proposals INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL);
-CREATE INDEX automations_skeleton ON automations(name_skeleton);
+CREATE INDEX automations_name_folded ON automations(name_folded);
+CREATE INDEX automations_name_confusable ON automations(name_confusable);
 CREATE TABLE automation_versions (
   id TEXT NOT NULL, content_hash TEXT NOT NULL, manifest_json TEXT NOT NULL, bundle_hash TEXT NOT NULL,
   state TEXT NOT NULL,                                                    -- proposed | approved | declined | superseded
@@ -306,11 +308,11 @@ pub struct ParticipantRow { pub id: String, pub approved_name: String, pub pendi
 pub struct ComponentRow { pub participant_id: String, pub component: String, pub name: String, pub key_spki: Vec<u8>, pub paired_at_ms: i64, pub retired_at_ms: Option<i64> }
 pub enum NameOwner { Participant(String), Automation(String) }
 // WriteTx
-fn insert_participant(&mut self, p: &ParticipantRow, name_skeleton: &str, at_ms: i64) -> Result<(), StoreError>;   // Conflict if lower(id) taken
+fn insert_participant(&mut self, p: &ParticipantRow, name_keys: &NameKeys, at_ms: i64) -> Result<(), StoreError>;   // Conflict if lower(id) taken
 fn update_participant_flags(&mut self, id: &str, enabled: Option<bool>, suspended: Option<bool>, unavailable_since_ms: Option<Option<i64>>) -> Result<(), StoreError>;
 fn set_active_manifest(&mut self, id: &str, label: &str, content_hash: &Hash) -> Result<(), StoreError>;
 fn set_pending_name(&mut self, id: &str, name: Option<&str>) -> Result<(), StoreError>;     // a manifest's new `name`; None withdraws it
-fn confirm_rename(&mut self, id: &str, name_skeleton: &str) -> Result<String, StoreError>; // pending → approved, returns it; Conflict if none pending
+fn confirm_rename(&mut self, id: &str, name_keys: &NameKeys) -> Result<String, StoreError>; // pending → approved, returns it; Conflict if none pending
 fn set_local_name(&mut self, id: &str, local_name: Option<&str>) -> Result<(), StoreError>;
 fn set_launch_target(&mut self, id: &str, launch: Option<&Launch>) -> Result<(), StoreError>; // Some: stored with launch_approved = false; None: cleared.
                                                                                             // The one launch writer: 07a's register and 08b's pairing both call it
@@ -329,12 +331,12 @@ fn removed_participants_before(&self, before_ms: i64) -> Result<Vec<String>, Sto
 fn component_by_key(&self, key_spki: &[u8]) -> Result<Option<ComponentRow>, StoreError>;  // active only
 fn components_of(&self, participant_id: &str) -> Result<Vec<ComponentRow>, StoreError>;   // active only
 fn component_keys_ever(&self, participant_id: &str) -> Result<Vec<ComponentRow>, StoreError>;  // retired ones included (08b: a removed participant's keys)
-fn name_skeleton_owners(&self, skeleton: &str) -> Result<Vec<NameOwner>, StoreError>;     // participants and automations
+fn name_key_owners(&self, keys: &NameKeys) -> Result<Vec<NameOwner>, StoreError>;     // participants and automations whose folded or confusable key equals one of `keys` (bkbus_manifest::NameKeys)
 fn pairing_declined_since(&self, key_hash: &Hash, since_ms: i64) -> Result<bool, StoreError>;
 ```
 `Node::is_paired` (08b, 07a) calls `component_by_key` through `Store::reader()` (the read-only connection), never through the actor.
 
-- [ ] **Step 1: tests:** `participant_ids_unique_case_insensitively` (insert `com.a.app`, then `COM.A.App` → `StoreError::Conflict`), `one_active_key_per_component` (a second key for (p, "primary") → Conflict; after `retire_component_key` the insert succeeds), `retired_key_not_found_by_key`, `pairing_decline_window` (declined at t; `pairing_declined_since(h, t - 30*86_400_000)` true, with `since = t + 1` false), `name_skeleton_shared_with_automations` (insert an automation named "Foo"; `name_skeleton_owners(skeleton("foo"))` names it; the skeleton is computed by the caller with `name_skeleton`), `rename_waits_for_confirmation` (approved "TaskTray"; `set_pending_name("TaskTray Pro")`: `approved_name` is still "TaskTray"; `confirm_rename` → approved "TaskTray Pro", pending `None`, skeleton updated; a second `confirm_rename` → Conflict), `launch_target_stored_unapproved` (C.1's `launch` → read back equal, `approved == false`; `None` clears it), `removed_participant_keeps_binding` (`mark_participant_removed` at t: the row stays, `removed_participants_before(t + 30 days + 1)` lists it, `before = t` does not), `rebind_within_30_days_clears_tombstone` (removed at t; `restore_participant` → `removed_at_ms == None`, and `removed_participants_before` no longer lists it), `removed_participant_keys_include_retired` (two components, one retired before removal: `component_keys_ever` returns both, `components_of` only the active one), `purge_deletes_old_tombstones_with_components` (P removed at t, Q removed at t + 10 days: `purge_removed_participants(t + 1)` returns `[P]`; P and all its component rows are gone, Q is untouched), `component_lookup_through_reader` (a component inserted and committed through `write` is found by `component_by_key` on `store.reader()`; a retired one is not).
+- [ ] **Step 1: tests:** `participant_ids_unique_case_insensitively` (insert `com.a.app`, then `COM.A.App` → `StoreError::Conflict`), `one_active_key_per_component` (a second key for (p, "primary") → Conflict; after `retire_component_key` the insert succeeds), `retired_key_not_found_by_key`, `pairing_decline_window` (declined at t; `pairing_declined_since(h, t - 30*86_400_000)` true, with `since = t + 1` false), `name_keys_shared_with_automations` (insert an automation named "Foo"; `name_key_owners(&name_keys("foo"))` names it, and so does `name_key_owners(&name_keys("FOO"))`; the keys are computed by the caller with `bkbus_manifest::name_keys`), `rename_waits_for_confirmation` (approved "TaskTray"; `set_pending_name("TaskTray Pro")`: `approved_name` is still "TaskTray"; `confirm_rename` → approved "TaskTray Pro", pending `None`, name keys updated; a second `confirm_rename` → Conflict), `launch_target_stored_unapproved` (C.1's `launch` → read back equal, `approved == false`; `None` clears it), `removed_participant_keeps_binding` (`mark_participant_removed` at t: the row stays, `removed_participants_before(t + 30 days + 1)` lists it, `before = t` does not), `rebind_within_30_days_clears_tombstone` (removed at t; `restore_participant` → `removed_at_ms == None`, and `removed_participants_before` no longer lists it), `removed_participant_keys_include_retired` (two components, one retired before removal: `component_keys_ever` returns both, `components_of` only the active one), `purge_deletes_old_tombstones_with_components` (P removed at t, Q removed at t + 10 days: `purge_removed_participants(t + 1)` returns `[P]`; P and all its component rows are gone, Q is untouched), `component_lookup_through_reader` (a component inserted and committed through `write` is found by `component_by_key` on `store.reader()`; a retired one is not).
 - [ ] **Steps 2–5:** run (fail), implement, run (pass), commit `04: participants, components, names, launch targets`.
 
 ### Task 3: manifests, bundles, topics, entries, listeners
@@ -427,7 +429,7 @@ pub struct AutomationVersionRow { pub id: String, pub content_hash: Hash, pub ma
 pub enum ProposalState { Open, Approved, Declined, Superseded }    // Superseded: a pending group replaced by a newer proposal (07a)
 pub struct ProposalRow { pub proposal_id: String, pub title: Option<String>, pub members: Vec<(String, Hash)>, pub origin: Value, pub created_at_ms: i64, pub state: ProposalState }
 // WriteTx
-fn upsert_automation(&mut self, a: &AutomationRow, name_skeleton: &str, at_ms: i64) -> Result<(), StoreError>;
+fn upsert_automation(&mut self, a: &AutomationRow, name_keys: &NameKeys, at_ms: i64) -> Result<(), StoreError>;
 fn delete_automation(&mut self, id: &str) -> Result<(), StoreError>;          // versions kept as Superseded for status; KV removed by the caller
 fn put_automation_version(&mut self, v: &AutomationVersionRow) -> Result<(), StoreError>;   // proposing the same (id, hash) again: Conflict
 fn set_automation_version_state(&mut self, id: &str, hash: &Hash, s: AutomationVersionState, rows: Option<&Value>, at_ms: i64) -> Result<(), StoreError>;

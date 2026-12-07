@@ -12,13 +12,13 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
 /// The bus maximum for one listener invocation (§8.5), the default the owner may change.
-pub const BUS_MAX_LISTENER_TIMEOUT_MS: u32 = 5_000;
+pub const BUS_MAX_LISTENER_TIMEOUT_MS: u64 = 5_000;
 /// The bus maximum for a whole collect or pipe (§8.5), the default the owner may change.
-pub const BUS_MAX_TOTAL_TIMEOUT_MS: u32 = 10_000;
+pub const BUS_MAX_TOTAL_TIMEOUT_MS: u64 = 10_000;
 /// The largest collect answer (§8.3).
 pub const MAX_ANSWER_BYTES: u32 = 65_536;
 
-/// A policy value as declared, or a default that depends on the bus.
+/// A policy value as declared, or a default recorded symbolically (§6.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sym<T> {
     Declared(T),
@@ -27,6 +27,9 @@ pub enum Sym<T> {
     /// Every strategy compatible with the result schema (§8.3), recorded as `"all-compatible"`.
     AllCompatible,
 }
+
+/// How `declared_form` records a fixed default the publisher left out.
+pub const DEFAULT_SYMBOL: &str = "default";
 
 impl<T: Serialize> Serialize for Sym<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -38,8 +41,9 @@ impl<T: Serialize> Serialize for Sym<T> {
     }
 }
 
-/// A topic's policy with every default applied. The mode-specific fields
-/// are `None` for the other modes.
+/// A topic's policy with every default applied (for running and for the
+/// catalogue), and the declaration it came from (for `declared_form`). The
+/// mode-specific fields are `None` for the other modes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectivePolicy {
     pub triggerable_by: TriggerableBy,
@@ -48,42 +52,49 @@ pub struct EffectivePolicy {
     pub bands: Vec<Band>,
     /// Collect only (other modes carry `AllCompatible`, left out of `declared_form`).
     pub strategies: Sym<Vec<Strategy>>,
-    pub max_listener_timeout_ms: Sym<u32>,
+    pub max_listener_timeout_ms: Sym<u64>,
     /// Collect and pipe only (`BusMax` for dispatch, left out of `declared_form`).
-    pub max_total_timeout_ms: Sym<u32>,
+    pub max_total_timeout_ms: Sym<u64>,
     pub pipe_on_step_failure: Option<OnStepFailure>,
     pub pipe_allow_abort: Option<bool>,
     pub pipe_return_view: Option<String>,
     pub collect_max_answer_bytes: Option<u32>,
     pub exportable: bool,
     pub mode: TopicMode,
+    /// The policy as written in the manifest (empty when absent).
+    pub declared: PartialTopicPolicy,
 }
 
 impl EffectivePolicy {
-    /// The snapshot grants record (§6.5): every field that applies to the
-    /// topic's mode, under its manifest key, with bus-dependent defaults
-    /// symbolic (`"bus-max"`, `"all-compatible"`).
+    /// The snapshot grants record and the topic contract hash covers (§6.5):
+    /// every field that applies to the topic's mode, under its manifest key,
+    /// "as declared". A field the publisher left out is recorded symbolically:
+    /// `"bus-max"` for the timeouts, `"all-compatible"` for `strategies`, and
+    /// `"default"` for the fixed defaults of §6.3. So writing a default out
+    /// explicitly is a policy change, like any other edit.
     pub fn declared_form(&self) -> Value {
+        let d = &self.declared;
+        let or_default = |v: Option<Value>| v.unwrap_or_else(|| json!(DEFAULT_SYMBOL));
         let mut m = Map::new();
         let mut put = |k: &str, v: Value| {
             m.insert(k.to_owned(), v);
         };
-        put("triggerableBy", json!(self.triggerable_by));
-        put("grantableViews", json!(self.grantable_views));
+        put("triggerableBy", or_default(d.triggerable_by.map(|v| json!(v))));
+        put("grantableViews", or_default(d.grantable_views.as_ref().map(|v| json!(v))));
         put("maxListenerTimeoutMs", json!(self.max_listener_timeout_ms));
-        put("exportable", json!(self.exportable));
+        put("exportable", or_default(d.exportable.map(|v| json!(v))));
         if self.mode != TopicMode::Dispatch {
-            put("bands", json!(self.bands));
+            put("bands", or_default(d.bands.as_ref().map(|v| json!(v))));
             put("maxTotalTimeoutMs", json!(self.max_total_timeout_ms));
         }
         if self.mode == TopicMode::Collect {
             put("strategies", json!(self.strategies));
-            put("collect.maxAnswerBytes", json!(self.collect_max_answer_bytes));
+            put("collect.maxAnswerBytes", or_default(d.collect_max_answer_bytes.map(|v| json!(v))));
         }
         if self.mode == TopicMode::Pipe {
-            put("pipe.onStepFailure", json!(self.pipe_on_step_failure));
-            put("pipe.allowAbort", json!(self.pipe_allow_abort));
-            put("pipe.returnView", json!(self.pipe_return_view));
+            put("pipe.onStepFailure", or_default(d.pipe_on_step_failure.map(|v| json!(v))));
+            put("pipe.allowAbort", or_default(d.pipe_allow_abort.map(|v| json!(v))));
+            put("pipe.returnView", or_default(d.pipe_return_view.as_ref().map(|v| json!(v))));
         }
         Value::Object(m)
     }
@@ -207,7 +218,7 @@ pub(crate) fn resolve(
     // Declared timeouts are caps: the deadline is the smallest of the
     // listener's timeoutMs, this, and the bus maximum for the mode, which the
     // owner may change (§8.5). So any positive value is valid here.
-    let cap = |key: &str, v: Option<u32>| match v {
+    let cap = |key: &str, v: Option<u64>| match v {
         Some(0) => Err(bad(&format!("{at}/{key}"), "must be at least 1")),
         Some(ms) => Ok(Sym::Declared(ms)),
         None => Ok(Sym::BusMax),
@@ -251,5 +262,6 @@ pub(crate) fn resolve(
         collect_max_answer_bytes,
         exportable: p.exportable.unwrap_or(false),
         mode,
+        declared: p.clone(),
     })
 }

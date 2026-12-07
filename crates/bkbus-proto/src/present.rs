@@ -9,3 +9,9 @@ use serde_json::Value;
 pub(crate) fn value<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
 }
+
+/// For `Option<T>` members whose value may not be `null`: absent is `None`,
+/// present must be a `T` (so `null` is an error unless `T` accepts it).
+pub(crate) fn some<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
