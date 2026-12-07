@@ -135,6 +135,26 @@
     "a",
     "aA"
    ]
+  },
+  {
+   "note": "a class weighs one unit per 16 UTF-8 byte-range sequences: \\p{L} weighs 52, so 19 copies weigh 988",
+   "pattern": "^\\p{L}{19}$",
+   "match": [
+    "aaaaaaaaaaaaaaaaaaa"
+   ],
+   "noMatch": [
+    "aaaaaaaaaaaaaaaaaa"
+   ]
+  },
+  {
+   "note": "(?i)[\\x{80}-\\x{1E00}] weighs 2 (28 sequences after folding): 499 copies and two anchors weigh 1 000",
+   "pattern": "^(?i)[\\x{80}-\\x{1E00}]{499}$",
+   "match": [
+    ""
+   ],
+   "noMatch": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ]
   }
  ],
  "rejected": [
@@ -153,6 +173,14 @@
   {
    "note": "every alternative of an alternation weighs at least 1: 1 001 empty alternatives repeated 1 000 times",
    "pattern": "(?:||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||){1000}"
+  },
+  {
+   "note": "\\p{L} weighs 52: 20 copies weigh 1 040",
+   "pattern": "\\p{L}{20}"
+  },
+  {
+   "note": "Sol 02 round 4: the folded range weighs 2, so 1 000 copies weigh 2 000 (RE2 compiles 42 004 instructions)",
+   "pattern": "(?i)[\\x{80}-\\x{1E00}]{1000}"
   }
  ]
 }

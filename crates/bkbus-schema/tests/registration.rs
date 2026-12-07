@@ -502,7 +502,8 @@ fn regex_subset_enforced() {
         r"^\Q.\E$",
         "a**",
         "a{2}{3}",
-        r"\p{L}{16}",
+        r"\p{L}{20}",
+        r"(?i)[\x{80}-\x{1e00}]{1000}",
         r"\x{D800}",
     ] {
         assert!(bad_regex(p), "{p} should be rejected");
@@ -532,15 +533,15 @@ fn regex_subset_enforced() {
 
 #[test]
 fn regex_weight_per_schema() {
-    let p = r"(?:\p{L}|[a-z]){15}"; // weight 990
+    let p = r"(?:\p{L}|[a-z]){18}"; // weight 972
     let props = |n: usize| -> Value {
         let m: serde_json::Map<String, Value> = (0..n)
             .map(|i| (format!("f{i:02}"), json!({"type": "string", "pattern": p})))
             .collect();
         json!({ "properties": m })
     };
-    assert!(one(props(10)).is_ok()); // 9 900
-    assert!(matches!(one(props(11)), Err(SchemaError::BadRegex { .. }))); // 10 890
+    assert!(one(props(10)).is_ok()); // 9 720
+    assert!(matches!(one(props(11)), Err(SchemaError::BadRegex { .. }))); // 10 692
 }
 
 #[test]

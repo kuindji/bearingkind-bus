@@ -46,6 +46,7 @@ version = "0.0.0"
 dependencies = [
  "bkbus-json",
  "regex",
+ "regex-syntax",
  "serde_json",
  "stacker",
  "thiserror",

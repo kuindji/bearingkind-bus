@@ -7,6 +7,9 @@
 //! engines read the same way: Perl classes are written out as ASCII bracket
 //! classes, `\b`/`\B` become ASCII boundaries, `\p{^X}` becomes `\P{X}`, and
 //! every literal is escaped where Rust gives it a meaning RE2 does not.
+//! A class is weighed by the UTF-8 byte-range sequences of its code point set
+//! (amendment 0007); under `(?i)` that set is folded here and written out, so
+//! Rust never folds a wide range one code point at a time.
 
 /// Per-pattern weight limit.
 pub(crate) const MAX_PATTERN_WEIGHT: u64 = 1_000;
@@ -16,8 +19,8 @@ pub(crate) const MAX_SCHEMA_WEIGHT: u64 = 10_000;
 const MAX_REPEAT: u64 = 1_000;
 /// Groups nest at most this deep (a portable limit; RE2's is higher).
 const MAX_GROUP_DEPTH: usize = 100;
-/// Weight of a Unicode class `\p…`/`\P…`.
-const UNICODE_CLASS_WEIGHT: u64 = 64;
+/// A class weighs one unit per this many UTF-8 byte-range sequences.
+const SEQUENCES_PER_UNIT: usize = 16;
 
 /// The Unicode classes the subset allows: general categories and `Any`.
 const CATEGORIES: &[&str] = &[
@@ -31,6 +34,9 @@ const POSIX: &[&str] = &[
     "alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct",
     "space", "upper", "word", "xdigit",
 ];
+
+use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, HirKind};
+use regex_syntax::utf8::Utf8Sequences;
 
 const DIGIT: &str = "0-9";
 const SPACE: &str = "\\t\\n\\x0C\\r ";
@@ -50,6 +56,7 @@ pub(crate) fn translate(pattern: &str) -> Result<Translated, String> {
         out: String::new(),
         depth: 0,
         directive: false,
+        fold: false,
     };
     let (weight, product) = p.alternation()?;
     if p.pos < p.chars.len() {
@@ -80,6 +87,8 @@ struct Parser {
     /// Set by `group` when it parsed a flag directive `(?flags)`, which is
     /// not an operand: a quantifier after it applies to the atom before it.
     directive: bool,
+    /// Whether `(?i)` is in effect at the cursor.
+    fold: bool,
 }
 
 /// A parsed construct: its weight, and the largest product of counted
@@ -278,6 +287,8 @@ impl Parser {
 
     fn group(&mut self) -> Result<Sized, String> {
         self.pos += 1; // `(`
+        // Flags set inside a group end with it.
+        let outer_fold = self.fold;
         if self.eat('?') {
             match self.peek() {
                 Some('P') if self.peek_at(1) == Some('<') => {
@@ -289,15 +300,18 @@ impl Parser {
                     self.group_name()?;
                 }
                 _ => {
-                    let flags = self.flags()?;
+                    let (flags, fold) = self.flags()?;
                     if self.eat(')') {
-                        // `(?)` sets no flag: nothing to write.
+                        // `(?)` sets no flag: nothing to write. A directive
+                        // lasts to the end of the enclosing group.
                         if !flags.is_empty() {
                             self.out.push_str(&format!("(?{flags})"));
                         }
+                        self.fold = fold.unwrap_or(outer_fold);
                         self.directive = true;
                         return Ok((0, 1));
                     }
+                    self.fold = fold.unwrap_or(outer_fold);
                     self.pos += 1; // `:`
                     self.out.push_str(&format!("(?{flags}:"));
                 }
@@ -313,6 +327,7 @@ impl Parser {
         // A directive inside the group stays inside it: the group itself is
         // an operand.
         self.directive = false;
+        self.fold = outer_fold;
         self.depth -= 1;
         if !self.eat(')') {
             return self.err("missing `)`");
@@ -324,8 +339,9 @@ impl Parser {
 
     /// RE2 flags `imsU` with at most one `-`, repeats allowed, at least one
     /// flag after a `-`; up to `:` or `)`. Returns them normalized for Rust
-    /// (each named flag once, at its final state).
-    fn flags(&mut self) -> Result<String, String> {
+    /// (each named flag once, at its final state), and the state of `i` if
+    /// named.
+    fn flags(&mut self) -> Result<(String, Option<bool>), String> {
         let mut state: Vec<(char, bool)> = Vec::new();
         let mut negated = false;
         let mut after_dash = 0;
@@ -351,11 +367,13 @@ impl Parser {
         }
         let on: String = state.iter().filter(|(_, v)| *v).map(|(f, _)| *f).collect();
         let off: String = state.iter().filter(|(_, v)| !*v).map(|(f, _)| *f).collect();
-        Ok(if off.is_empty() {
+        let fold = state.iter().find(|(f, _)| *f == 'i').map(|(_, v)| *v);
+        let text = if off.is_empty() {
             on
         } else {
             format!("{on}-{off}")
-        })
+        };
+        Ok((text, fold))
     }
 
     /// A capture name: RE2's word characters (Unicode L, Nl, Mn, Mc, Nd and
@@ -395,20 +413,29 @@ impl Parser {
         };
         self.pos += 1;
         match c {
-            'd' => self.out.push_str(&format!("[{DIGIT}]")),
-            'D' => self.out.push_str(&format!("[^{DIGIT}]")),
-            's' => self.out.push_str(&format!("[{SPACE}]")),
-            'S' => self.out.push_str(&format!("[^{SPACE}]")),
-            'w' => self.out.push_str(&format!("[{WORD}]")),
-            'W' => self.out.push_str(&format!("[^{WORD}]")),
+            'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
+                let chars = match c.to_ascii_lowercase() {
+                    'd' => DIGIT,
+                    's' => SPACE,
+                    _ => WORD,
+                };
+                let neg = c.is_ascii_uppercase();
+                let at = self.out.len();
+                self.out
+                    .push_str(&format!("[{}{chars}]", if neg { "^" } else { "" }));
+                let set = self.item(rust_set(&format!("[{chars}]")), neg);
+                return Ok(self.finish_class(at, &set));
+            }
             // A group, so a repetition after it (`\b{2}`, as in RE2) never
             // reads as Rust's `\b{start}`; any other `{` is rejected as
             // not beginning a counted repetition.
             'b' | 'B' => self.out.push_str(&format!("(?-u:\\{c})")),
             'A' | 'z' => self.out.push_str(&format!("\\{c}")),
             'p' | 'P' => {
-                self.unicode_class(c == 'P')?;
-                return Ok(UNICODE_CLASS_WEIGHT);
+                let at = self.out.len();
+                let (set, neg) = self.unicode_class(c == 'P')?;
+                let set = self.item(set, neg);
+                return Ok(self.finish_class(at, &set));
             }
             _ => {
                 let lit = self.escaped_char(c)?;
@@ -479,7 +506,9 @@ impl Parser {
     }
 
     /// `\pX`, `\p{Name}`, `\p{^Name}` (and `\P…`); the cursor is after `p`/`P`.
-    fn unicode_class(&mut self, negated: bool) -> Result<(), String> {
+    /// Writes the class and returns its positive set and whether it is
+    /// negated.
+    fn unicode_class(&mut self, negated: bool) -> Result<(ClassUnicode, bool), String> {
         let (mut neg, name) = if self.eat('{') {
             let mut n = String::new();
             while let Some(c) = self.peek() {
@@ -522,17 +551,54 @@ impl Parser {
                 .out
                 .push_str(&format!("\\{}{{{name}}}", if neg { 'P' } else { 'p' })),
         }
-        Ok(())
+        let set = match name.as_str() {
+            "Cs" => ClassUnicode::empty(),
+            "C" => {
+                let mut c = rust_set(r"\p{Cc}");
+                c.union(&rust_set(r"\p{Cf}"));
+                c.union(&rust_set(r"\p{Co}"));
+                c
+            }
+            _ => rust_set(&format!("\\p{{{name}}}")),
+        };
+        Ok((set, neg))
+    }
+
+    /// One item of a class: its set, case-folded under `(?i)` and then
+    /// negated if it is, as RE2 and Rust build items.
+    fn item(&self, mut set: ClassUnicode, negated: bool) -> ClassUnicode {
+        if self.fold {
+            fold(&mut set);
+        }
+        if negated {
+            set.negate();
+        }
+        set
+    }
+
+    /// Ends a class written from `at`: under `(?i)` it is rewritten as its
+    /// folded set, so Rust does not fold it again (Rust folds a range one
+    /// code point at a time). Returns the class's weight.
+    fn finish_class(&mut self, at: usize, set: &ClassUnicode) -> u64 {
+        if self.fold {
+            self.out.truncate(at);
+            self.out.push_str("(?-i:");
+            write_set(&mut self.out, set);
+            self.out.push(')');
+        }
+        class_weight(set)
     }
 
     /// A bracket class; the cursor is after `[`.
     fn class(&mut self) -> Result<u64, String> {
         self.check_class_operators()?;
+        let at = self.out.len();
         self.out.push('[');
-        if self.eat('^') {
+        let negated = self.eat('^');
+        if negated {
             self.out.push('^');
         }
-        let mut weight = 0u64;
+        let mut set = ClassUnicode::empty();
         let mut first = true;
         loop {
             let Some(c) = self.peek() else {
@@ -551,8 +617,15 @@ impl Parser {
             }
             if c == '[' {
                 if self.peek_at(1) == Some(':') {
+                    let from = self.out.len();
                     self.posix_class()?;
-                    weight += 1;
+                    let text = &self.out[from..];
+                    let neg = text.starts_with("[:^");
+                    let positive = format!(
+                        "[[:{}]",
+                        text.trim_start_matches("[:^").trim_start_matches("[:")
+                    );
+                    set.union(&self.item(rust_set(&positive), neg));
                     continue;
                 }
                 return self.err("unescaped `[` in a bracket class");
@@ -563,23 +636,24 @@ impl Parser {
                 match self.peek_at(1) {
                     Some(k @ ('d' | 'D' | 's' | 'S' | 'w' | 'W')) => {
                         self.pos += 2;
-                        let set = match k.to_ascii_lowercase() {
+                        let chars = match k.to_ascii_lowercase() {
                             'd' => DIGIT,
                             's' => SPACE,
                             _ => WORD,
                         };
-                        if k.is_ascii_uppercase() {
-                            self.out.push_str(&format!("[^{set}]"));
+                        let neg = k.is_ascii_uppercase();
+                        if neg {
+                            self.out.push_str(&format!("[^{chars}]"));
                         } else {
-                            self.out.push_str(set);
+                            self.out.push_str(chars);
                         }
-                        weight += 1;
+                        set.union(&self.item(rust_set(&format!("[{chars}]")), neg));
                         continue;
                     }
                     Some(k @ ('p' | 'P')) => {
                         self.pos += 2;
-                        self.unicode_class(k == 'P')?;
-                        weight += UNICODE_CLASS_WEIGHT;
+                        let (positive, neg) = self.unicode_class(k == 'P')?;
+                        set.union(&self.item(positive, neg));
                         continue;
                     }
                     _ => {}
@@ -606,13 +680,17 @@ impl Parser {
                 push_class_char(&mut self.out, lo);
                 self.out.push('-');
                 push_class_char(&mut self.out, hi);
+                set.union(&self.item(range(lo, hi), false));
             } else {
                 push_class_char(&mut self.out, lo);
+                set.union(&self.item(range(lo, lo), false));
             }
-            weight += 1;
         }
         self.out.push(']');
-        Ok(weight.max(1))
+        if negated {
+            set.negate();
+        }
+        Ok(self.finish_class(at, &set))
     }
 
     /// Rejects an unescaped `&&`, `--` or `~~` anywhere in the bracket class
@@ -686,6 +764,86 @@ fn name_chars() -> &'static regex::Regex {
     })
 }
 
+/// The set of a class Rust parses without case folding.
+fn rust_set(text: &str) -> ClassUnicode {
+    let hir = regex_syntax::ParserBuilder::new()
+        .build()
+        .parse(text)
+        .expect("the translator writes valid classes");
+    match hir.kind() {
+        HirKind::Class(Class::Unicode(c)) => c.clone(),
+        HirKind::Literal(lit) => {
+            let c = std::str::from_utf8(&lit.0)
+                .ok()
+                .and_then(|s| s.chars().next())
+                .expect("a one-character class");
+            range(c, c)
+        }
+        other => unreachable!("{text} parsed as {other:?}"),
+    }
+}
+
+fn range(lo: char, hi: char) -> ClassUnicode {
+    ClassUnicode::new([ClassUnicodeRange::new(lo, hi)])
+}
+
+/// A superset of the characters with a simple case folding partner
+/// (`CaseFolding.txt` `C` and `S`, through Rust's tables), closed under
+/// folding. `Changes_When_Casefolded` alone is not enough: it is defined on
+/// NFD, so U+0390 and U+1FD3, a simple folding pair, are not in it. A test
+/// checks every code point.
+fn fold_domain() -> &'static ClassUnicode {
+    static SET: std::sync::OnceLock<ClassUnicode> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        let mut set = rust_set(r"\p{Cased}");
+        set.union(&rust_set(r"\p{Changes_When_Casemapped}"));
+        set.union(&rust_set(r"\p{Changes_When_Casefolded}"));
+        set.case_fold_simple();
+        set
+    })
+}
+
+/// Adds every character's simple case folding partners to `set`, in work
+/// bounded by the fold domain (Rust's own folding visits each code point of
+/// each range).
+fn fold(set: &mut ClassUnicode) {
+    let mut cased = set.clone();
+    cased.intersect(fold_domain());
+    cased.case_fold_simple();
+    set.union(&cased);
+}
+
+/// The number of UTF-8 byte-range sequences that encode `set`, as RE2 and
+/// Rust compile it: each range is split where the encoding length changes
+/// and wherever a continuation byte would not cover its full range.
+fn utf8_sequences(set: &ClassUnicode) -> usize {
+    set.ranges()
+        .iter()
+        .map(|r| Utf8Sequences::new(r.start(), r.end()).count())
+        .sum()
+}
+
+/// A class weighs one unit per 16 byte-range sequences, at least 1.
+fn class_weight(set: &ClassUnicode) -> u64 {
+    utf8_sequences(set).div_ceil(SEQUENCES_PER_UNIT).max(1) as u64
+}
+
+/// Writes `set` as a Rust bracket class.
+fn write_set(out: &mut String, set: &ClassUnicode) {
+    if set.ranges().is_empty() {
+        out.push_str("[^\\x{0}-\\x{10FFFF}]");
+        return;
+    }
+    out.push('[');
+    for r in set.ranges() {
+        out.push_str(&format!("\\x{{{:X}}}", r.start() as u32));
+        if r.end() != r.start() {
+            out.push_str(&format!("-\\x{{{:X}}}", r.end() as u32));
+        }
+    }
+    out.push(']');
+}
+
 /// Writes a literal outside a class, escaped where Rust gives it meaning.
 fn push_literal(out: &mut String, c: char) {
     if "\\.+*?()|[]{}^$#&-~".contains(c) {
@@ -746,11 +904,13 @@ mod tests {
     #[test]
     fn weights() {
         assert_eq!(weight("abc"), 3);
-        assert_eq!(weight(r"\p{L}{15}"), 960);
+        // A class weighs one unit per 16 UTF-8 byte-range sequences of its
+        // set (Sol round 4 #1): `\p{L}` has 827.
+        assert_eq!(weight(r"\p{L}{15}"), 780);
         // A group weighs 1 plus its contents (Sol round 2 #8).
-        assert_eq!(weight(r"(?:\p{L}|[a-z]){15}"), 990);
+        assert_eq!(weight(r"(?:\p{L}|[a-z]){15}"), 810);
         assert_eq!(weight("a*"), 1);
-        assert_eq!(weight("[a-z0-9_]"), 3);
+        assert_eq!(weight("[a-z0-9_]"), 1);
         assert_eq!(weight("(?:a{10}){90}"), 990);
         assert!(translate("(?:a{10}){100}").is_err());
         assert_eq!(weight("()"), 1);
@@ -770,7 +930,107 @@ mod tests {
         assert_eq!(weight(""), 0, "one empty alternative is not an alternation");
         assert!(translate(&format!("(?:{}){{1000}}", "|".repeat(1_000))).is_err());
         assert_eq!(weight(&format!("(?:{}){{2}}", "|".repeat(9))), 22);
-        assert!(translate(r"\p{L}{16}").is_err());
+        assert_eq!(weight(r"\p{L}{19}"), 988);
+        assert!(translate(r"\p{L}{20}").is_err());
+    }
+
+    #[test]
+    fn class_weight_follows_compiled_size() {
+        // Sol round 4 #1: equal weights, 1 004 and 42 004 RE2 instructions.
+        assert_eq!(weight(r"[A-Z]{1000}"), 1_000);
+        assert_eq!(weight(r"(?i)[\x{80}-\x{1e00}]"), 2);
+        assert!(translate(r"(?i)[\x{80}-\x{1e00}]{1000}").is_err());
+        assert!(translate(r"(?i)[\x{80}-\x{1e00}]{500}").is_ok());
+        assert_eq!(weight(r"[\x{80}-\x{1e00}]"), 1, "4 sequences unfolded");
+        for (p, w) in [
+            (r"\p{Lu}", 42),
+            (r"\P{L}", 52),
+            (r"(?i)\p{Lu}", 14),
+            (r"[\p{L}\p{N}_]", 59),
+            (r"\p{N}", 10),
+            (r"\p{Nd}", 5),
+            (r"\p{C}", 3),
+            (r"\p{Cs}", 1),
+            (r"[^a]", 1),
+            (r"\pL", 52),
+        ] {
+            assert_eq!(weight(p), w, "{p}");
+        }
+        // A directive lasts to the end of its group; `(?i:…)` only inside.
+        assert_eq!(weight(r"(?:(?i)[\x{80}-\x{1e00}])[\x{80}-\x{1e00}]"), 4);
+        assert_eq!(weight(r"(?i:[\x{80}-\x{1e00}])[\x{80}-\x{1e00}]"), 4);
+        assert_eq!(weight(r"(?i)a|[\x{80}-\x{1e00}]"), 3, "it crosses `|`");
+        assert_eq!(weight(r"(?i)(?-i)[\x{80}-\x{1e00}]"), 1);
+        // `.` weighs 1 with or without `s`: it needs at most 16 sequences.
+        for p in [".", "(?s)."] {
+            assert!(utf8_sequences(&rust_set(p)) <= 16, "{p}");
+        }
+        // Perl classes are classes: `(?i)\W` leaves out U+017F and U+212A.
+        assert_eq!(weight(r"\W"), 1);
+        assert_eq!(weight(r"(?i)\W"), 2);
+        assert_eq!(weight(r"(?i)\w"), 1);
+    }
+
+    #[test]
+    fn folded_classes_match_rust_folding() {
+        // Under `(?i)` a class is written as its folded set. The set is what
+        // Rust's own folding gives, for items that fold, negate or both.
+        for p in [
+            r"[\x{80}-\x{1e00}]",
+            r"[^a]",
+            r"[a-z\W]",
+            r"[^\D\p{Lu}]",
+            r"[[:^alpha:]k]",
+            r"[[:upper:]]",
+            r"\P{L}",
+            r"\p{Lu}",
+            r"[\P{Cs}]",
+            r"\p{Cs}",
+            r"[^\p{C}]",
+            r"[\x{0}-\x{10ffff}]",
+            r"[\x{1c80}-\x{1c8a}]",
+        ] {
+            let ours = translate(&format!("(?i){p}")).unwrap().rust;
+            let set = |r: &str| {
+                let hir = regex_syntax::ParserBuilder::new().build().parse(r).unwrap();
+                match hir.kind() {
+                    HirKind::Class(Class::Unicode(c)) => c.ranges().to_vec(),
+                    HirKind::Class(Class::Bytes(b)) if b.ranges().is_empty() => vec![],
+                    HirKind::Literal(_) => rust_set(r).ranges().to_vec(),
+                    k => panic!("{r}: {k:?}"),
+                }
+            };
+            let theirs = format!("(?i){}", translate(p).unwrap().rust);
+            assert_eq!(set(&ours), set(&theirs), "{p}: {ours}");
+            assert!(ours.starts_with("(?i)(?-i:["), "{ours}");
+        }
+    }
+
+    #[test]
+    fn fold_domain_holds_every_folding_character() {
+        // Every character of Rust's fold table span either has no partner or
+        // is in the domain, so folding only the domain loses nothing.
+        let dom = fold_domain();
+        let inside = |c: char| {
+            dom.ranges()
+                .binary_search_by(|r| {
+                    if r.end() < c {
+                        std::cmp::Ordering::Less
+                    } else if r.start() > c {
+                        std::cmp::Ordering::Greater
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .is_ok()
+        };
+        for c in (0..=0x1_FFFFu32).filter_map(char::from_u32) {
+            let mut one = range(c, c);
+            one.case_fold_simple();
+            if one.ranges() != [ClassUnicodeRange::new(c, c)] {
+                assert!(inside(c), "U+{:04X}", c as u32);
+            }
+        }
     }
 
     #[test]
@@ -844,7 +1104,7 @@ mod tests {
         }
         // A directive nested in a group does not make the group a directive.
         let t = translate(r"x(\p{L}(?i)){10}").unwrap();
-        assert_eq!((t.rust.as_str(), t.weight), (r"x(\p{L}(?i)){10}", 1 + 650));
+        assert_eq!((t.rust.as_str(), t.weight), (r"x(\p{L}(?i)){10}", 1 + 530));
         assert!(
             translate(r"x(\p{L}(?i)){20}").is_err(),
             "the group's weight counts"
@@ -852,7 +1112,7 @@ mod tests {
         assert_eq!(rust("((?i))a"), "((?i))a");
         // #7: `{0,}` weighs like `*`; an exact `{0}` weighs nothing.
         assert!(translate(r"(?:\p{L}{1000}){0,}").is_err());
-        assert_eq!(weight(r"(?:\p{L}{15}){0,}"), 961);
+        assert_eq!(weight(r"(?:\p{L}{15}){0,}"), 781);
         assert_eq!(weight(r"(?:\p{L}{15}){0}"), 0);
         // #8: group depth is limited before Rust's parser sees it.
         let deep = |n: usize| format!("{}a{}", "(?:".repeat(n), ")".repeat(n));

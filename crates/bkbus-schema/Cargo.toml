@@ -11,6 +11,7 @@ bkbus-json = { path = "../bkbus-json" }
 serde_json.workspace = true
 thiserror.workspace = true
 regex.workspace = true
+regex-syntax.workspace = true
 stacker.workspace = true
 
 [dev-dependencies]
