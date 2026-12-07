@@ -496,6 +496,7 @@ Fixtures (`tests/common/wake.rs`): participant `com.example.src` publishing topi
 #[tokio::test] async fn wire_serve_undeclared_entry_is_unknown_entry() {
     assert_eq!(client.call("serve", json!({"wakeEntries":[{"name":"nope","versions":[1]}]})).await.unwrap_err()["data"]["code"], "unknown-entry"); }
 #[tokio::test] async fn wire_api_wake_masked_for_stranger() { /* a second paired participant without a grant: error object equals the masked triple */ }
+#[tokio::test] async fn wire_wake_oversized_entry_version() { /* entryVersion 4294967296 (a RequestedVersion, 08b): a granted waker → schema-version-conflict; a stranger → the masked not-granted (-32010), the grant check first */ }
 #[tokio::test] async fn wire_hosted_wake_dedup() { // section acceptance: same default key twice → one notification, second repeated
     let a = t.hosted_wake(&a1(), req(def("e1","a1",0), p1())).await.unwrap(); let b = t.hosted_wake(&a1(), req(def("e1","a1",0), p1())).await.unwrap();
     assert!(b.repeated); assert!(client.next_notification(1.s()).await.is_some()); assert!(client.next_notification(300.ms()).await.is_none()); let _ = a; }

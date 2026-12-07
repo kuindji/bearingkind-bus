@@ -116,7 +116,7 @@ CREATE TABLE grant_revisions (                                            -- eve
 CREATE TABLE requests (
   grantee TEXT NOT NULL, req_key TEXT NOT NULL, request_json TEXT NOT NULL,
   object TEXT,                                                            -- the topic or wake target the request names; NULL for notify
-  state TEXT NOT NULL,                                                    -- pending | waiting-object | forbidden | approved | declined | deferred (spec-gaps #74)
+  state TEXT NOT NULL,                                                    -- pending | waiting-object | forbidden | approved | declined | deferred (spec-gaps #74) | review (grant suspended, awaiting the owner)
   reason TEXT,                                                            -- why the request is in its state (updated with the state)
   submitted_reason TEXT,                                                  -- the grantee's own §11.3 reason, as submitted; written only from the manifest or draft, never by a state change
   created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (grantee, req_key));
@@ -454,7 +454,7 @@ fn open_proposals(&self) -> Result<Vec<ProposalRow>, StoreError>;               
 ```rust
 pub struct GrantRow { pub grant_id: String, pub grant: bkbus_proto::Grant, pub approved_contract_hash: Option<Hash>,
     pub suspended_reason: Option<String>, pub suspended_until_ms: Option<i64>, pub expires_at_ms: Option<i64> }
-pub enum RequestState { Pending, WaitingObject, Forbidden, Approved, Declined, Deferred /* over the pending cap, not listed, promoted as slots open (spec-gaps #74) */ }   // Declined: the owner's disposition, kept with the 30-day decline memory
+pub enum RequestState { Pending, WaitingObject, Forbidden, Approved, Declined, Deferred /* over the pending cap, not listed, promoted as slots open (spec-gaps #74) */, Review /* its grant is suspended and awaits the owner: an open slot, listed as SuspendedForReview or Incompatible */ }   // Declined: the owner's disposition, kept with the 30-day decline memory
 pub struct GrantRevisionRow { pub grant_id: String, pub revision: u32, pub grant: bkbus_proto::Grant, pub approved_contract_hash: Option<Hash>,
     pub expires_at_ms: Option<i64>, pub written_at_ms: i64 }
 pub struct RequestRow { pub grantee: String, pub req_key: String, pub request: Value /* Request or subscription-shaped Pending */,

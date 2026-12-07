@@ -534,3 +534,15 @@ Target: `445cfc2..a4f8cff`. Sol confirmed the shared restoration rule, the decis
 6. **Medium · later unit, pre-existing, accepted. Example edits were not audited by topic.** `install_topics` updates changed examples under an unchanged contract and audits `topic.examples-changed`, for participants and automations. Test `example_only_edit_audited`.
 
 Fixes: commit "03: Sol round 37 fixes".
+
+## Round 38 dispositions
+
+Target: `a4f8cff..b25f261`. Sol confirmed the slot-adding rule, promotion after proposal changes, `Approved` rows on activation, the §17.4 selectors, and `RequestedVersion` through all four params, 07b's `Op`, `WakeRequest` and 09; frozen hashes and 0008 unchanged. Its report is `reviews/03-sol-round38.md`. Claude checked each finding. All five are accepted.
+
+1. **High · unit 03, accepted. The ungranted socket test expected `not-permitted`.** §11.5 masks a stranger's call as `not-granted` (`-32010`). The 08b test expects that.
+2. **High · unit 03, accepted. Review rows were admitted only in the listing.** A new stored request state `Review` (04): every suspension, whatever its reason or display (`SuspendedForReview` or `Incompatible`), reopens the request as `Review` through `reopen_request`, or `Deferred` at the cap; counting, listing, decisions and promotion read it. Tests for a widening, a schema change and a timely restoration at the cap.
+3. **Medium · unit 03, accepted. The wake socket cases ran against `StubWakes`.** 08b keeps the `publish` cases; 09's `wake_api.rs` has `wire_wake_oversized_entry_version` with real `Wakes`.
+4. **Medium · unit 03, accepted. Examples were audited only under an unchanged contract.** They are compared with the previous active version's independently of the contract hash. Test `version_bump_with_new_examples_audited`.
+5. **Medium · later unit, pre-existing, accepted. The install audit had no changed files.** `manifest.installed` carries `changedFiles {added, changed, removed}` from the old and new path-hash maps, computed before the old bundle is released. Test `install_audit_lists_changed_files`.
+
+Fixes: commit "03: Sol round 38 fixes".
