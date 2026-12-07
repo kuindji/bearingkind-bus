@@ -17,6 +17,7 @@ use crate::display::{MAX_DESCRIPTION, MAX_DOC, MAX_NAME, MAX_REASON, check_displ
 use crate::ident::{IdKind, check_identifier, is_local_name, shown};
 use crate::policy::{EffectivePolicy, MAX_ANSWER_BYTES, Sym, compatible, resolve};
 
+/// The default manifest-size limit (§13.7); the node passes its configured one.
 pub const MAX_MANIFEST_BYTES: usize = 262_144;
 pub const MAX_TOPICS: usize = 64;
 pub const MAX_WAKE_ENTRIES: usize = 32;
@@ -390,8 +391,10 @@ fn launch_command(at: &str, command: &[String]) -> Result<(), BusError> {
     if command.is_empty() {
         return Err(bad(at, "the command names a program"));
     }
-    if command.iter().any(String::is_empty) {
-        return Err(bad(at, "command arguments are non-empty strings"));
+    // Appendix C: `string[]`. The program is named; later arguments may be
+    // empty (an empty option value is still an argument).
+    if command[0].is_empty() {
+        return Err(bad(at, "the command names a program"));
     }
     Ok(())
 }
@@ -500,12 +503,14 @@ fn docs_label_ok(written: &str, ascii: &str) -> bool {
 }
 
 /// Validates a participant manifest and its bundle (Task 5 of unit 03).
-pub fn validate_manifest(manifest_json: &Value, bundle: Bundle) -> Result<ValidatedManifest, BusError> {
+/// `max_manifest_bytes` is the node's configured manifest-size limit (§13.7:
+/// owner-configurable, default `MAX_MANIFEST_BYTES`).
+pub fn validate_manifest(manifest_json: &Value, bundle: Bundle, max_manifest_bytes: usize) -> Result<ValidatedManifest, BusError> {
     let size = serialized_len(manifest_json);
-    if size > MAX_MANIFEST_BYTES {
+    if size > max_manifest_bytes {
         return Err(BusError::new(
             ErrorCode::TooLarge,
-            format!("the manifest is {size} bytes serialized; the limit is {MAX_MANIFEST_BYTES}"),
+            format!("the manifest is {size} bytes serialized; the limit is {max_manifest_bytes}"),
         ));
     }
     check_value(manifest_json).map_err(|e| bad("", format!("not I-JSON: {e}")))?;

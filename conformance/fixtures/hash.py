@@ -29,6 +29,7 @@ bundle includes a built file whose bytes depend on the toolchain.
 import hashlib
 import json
 import os
+import stat
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -115,16 +116,22 @@ def content_hash(manifest, bhash):
     return sha256(jcs(manifest) + bhash)
 
 
-def _walk(base, rel=""):
+def _walk(base, rel="", skip=lambda key, is_dir: False):
+    """Regular files under base, keyed by '/'-separated path. skip(key, is_dir)
+    leaves an entry out before it is read or entered (as the Rust loader does)."""
     out = {}
     for name in sorted(os.listdir(os.path.join(base, rel))):
         r = f"{rel}/{name}" if rel else name
         full = os.path.join(base, r)
-        if os.path.islink(full):
+        st = os.lstat(full)
+        is_dir = stat.S_ISDIR(st.st_mode)
+        if skip(r, is_dir):
+            continue
+        if stat.S_ISLNK(st.st_mode):
             raise Refused(f"symlink {full}")
-        if os.path.isdir(full):
-            out.update(_walk(base, r))
-        elif os.path.isfile(full):
+        if is_dir:
+            out.update(_walk(base, r, skip))
+        elif stat.S_ISREG(st.st_mode):
             with open(full, "rb") as f:
                 out[r] = f.read()
     return out
@@ -138,16 +145,13 @@ def participant_bundle(d):
 
 
 def automation_bundle(d):
-    files = _walk(d)
-    out = {}
-    for p, b in files.items():
-        parts = p.split("/")
-        if parts[0] in EXCLUDED_DIRS:
-            continue
-        if len(parts) == 1 and parts[0] in EXCLUDED_FILES:
-            continue
-        out[p] = b
-    return out
+    # Top-level exclusions apply before reading or descending: a directory
+    # named in EXCLUDED_DIRS, a regular file named in EXCLUDED_FILES.
+    def skip(key, is_dir):
+        if "/" in key:
+            return False
+        return key in EXCLUDED_DIRS if is_dir else key in EXCLUDED_FILES
+    return _walk(d, skip=skip)
 
 
 def automation_frozen(d):

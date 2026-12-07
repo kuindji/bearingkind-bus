@@ -168,7 +168,7 @@ Rules: `from_zip` checks the archive length ≤ `max_compressed`, reads the cent
 - Create: `src/manifest.rs`, `src/policy.rs`, `src/contract.rs`
 - Test: `crates/bkbus-manifest/tests/manifest.rs`, `crates/bkbus-manifest/tests/contract.rs`
 
-**Interfaces (from 00):** `validate_manifest(manifest_json: &Value, bundle: Bundle) -> Result<ValidatedManifest, BusError>`; `ValidatedManifest { manifest, bundle, content_hash, topics, entries, launch: Option<Launch> }`; `ValidatedTopic { decl, full_name, schema, result_schema, views, policy, contract_hash }`; `ValidatedEntry { decl, schema, contract, contract_hash }`; `EntryContract { version, schema_hash, doc_hash, max_per_hour, activates, wakeable_by }` with `change_from(&self, old) -> ContractChange`; `content_hash(manifest, bundle_hash)`; `Sym<T> { Declared(T), BusMax, AllCompatible }`. Added:
+**Interfaces (from 00):** `validate_manifest(manifest_json: &Value, bundle: Bundle, max_manifest_bytes: usize) -> Result<ValidatedManifest, BusError>` (the node's configured size limit, §13.7; Sol 03 round 10 #3); `ValidatedManifest { manifest, bundle, content_hash, topics, entries, launch: Option<Launch> }`; `ValidatedTopic { decl, full_name, schema, result_schema, views, policy, contract_hash }`; `ValidatedEntry { decl, schema, contract, contract_hash }`; `EntryContract { version, schema_hash, doc_hash, max_per_hour, activates, wakeable_by }` with `change_from(&self, old) -> ContractChange`; `content_hash(manifest, bundle_hash)`; `Sym<T> { Declared(T), BusMax, AllCompatible }`. Added:
 - `pub enum ContractChange { Same, Narrowing, Changed }`.
 - `EntryContract` derives `Serialize`/`Deserialize` in the Appendix C `entryContract` shape (camelCase, hashes as hex), so 07a puts it into `Grant.entryContract` unchanged and 04 stores it as JSON; `pub fn contract_hash(&self) -> Hash` (the Decisions formula; `ValidatedEntry::contract_hash` is this value).
 - One private function, `topic_contract_hash`, computes the topic formula of the Decisions; `validate_manifest` and `validate_automation` (Task 6) both call it, and `ValidatedTopic::contract_hash` is its value.
@@ -225,7 +225,7 @@ Checks, each giving `invalid-manifest` with a message naming the JSON path unles
 - Create: `src/automation.rs`
 - Test: `crates/bkbus-manifest/tests/automation.rs`
 
-**Interfaces (from 00):** `validate_automation(bundle: Bundle) -> Result<ValidatedAutomation, BusError>`.
+**Interfaces (from 00):** `validate_automation(bundle: Bundle, max_manifest_bytes: usize) -> Result<ValidatedAutomation, BusError>`.
 
 Checks:
 - `automation.json` exists at the bundle root and parses as I-JSON into `AutomationManifest` (unknown fields rejected). `manifestVersion == 1`. `id` passes `LocalName`, `name` ≤ 64, `description` ≤ 500.

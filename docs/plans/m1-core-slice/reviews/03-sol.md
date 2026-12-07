@@ -143,3 +143,15 @@ Target: `7eed6a9..1872251`. Sol confirmed `validate_launch` on both paths and th
 3. **Medium, accepted. The held-wake test sat in Task 4, before holds exist.** It moved to Task 5 (`wake_hold.rs`): a non-empty chain, a connected primary that has not served, rows asserted present, the wall clock jumped, the purge run, rows asserted gone, then delivery within the hold and a child with the trace, hops and names.
 
 Fixes: commit "03: Sol round 9 fixes".
+
+## Round 10 dispositions
+
+Target: `1872251..2f0a239`. Sol confirmed 07c's revised flow assertions and found no mismatch in the checked-in hashes or 0008. Its report is `reviews/03-sol-round10.md`. Claude checked each finding. All five are accepted.
+
+1. **High, accepted. `derive_child` returned keys but not names.** It now returns `Derived { ctx, names }`, the parent's names (Node's, or Token's after `attach_names`) plus the listener. The envelope's chain, the trace record, 09's `WakeRec.chain_names` and every `keep_chain_names` take them from there; 07c's stub uses `d.names`, and its live-token constructor and `token_roundtrip` test spell `names: Vec::new()`.
+2. **Medium, accepted. The held-wake test did not pin the parent.** It now asserts `caused_by == wake_id` and the wake's generation as well.
+3. **High, accepted. The manifest-size limit was hard-coded.** §13.7 makes it owner-configurable. `validate_manifest` and `validate_automation` take `max_manifest_bytes` (07a passes `Limits::manifest_bytes`, at its precheck and to both validators; `MAX_MANIFEST_BYTES` is the default). Test: `manifest_size_limit_is_the_callers`.
+4. **High, accepted. Empty command arguments were refused.** Appendix C types `command` as `string[]`; only the program must be non-empty. Tests: `launch_empty_command_rejected` (empty program), `launch_command_may_pass_empty_arguments`.
+5. **Medium, accepted. `hash.py` read excluded files and dropped a regular file named `src`.** Its walk now takes the same `skip(key, is_dir)` predicate as the Rust loader, applied before reading or descending, with `lstat` to tell directories, regular files and symlinks apart. Checked with an unreadable `target/artifact` (never opened) and a regular file `src` (kept, as in Rust); `--self-test` and `--check` pass.
+
+Fixes: commit "03: Sol round 10 fixes".

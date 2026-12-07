@@ -63,7 +63,10 @@ impl TraceState {
     pub fn load_or_create(store: &Store, limits: &Limits) -> Result<TraceState, StoreError>;   // 00 "Trace codec": keeps limits.token_ttl_ms and
         // limits.action_token_ttl_ms for 07c's issue_token (so bkbusd-fixture's --token-ttl-ms reaches it); 07c's codec uses the same key
     pub fn chain_key(&self, e: &ChainEntry) -> ChainKey;     // first 8 bytes of HMAC-SHA-256(key, grantee ‖ 0x00 ‖ listener ID)
-    pub fn derive_child(&mut self, effects: &mut Effects, parent: &TraceParent, listener: Option<&ChainEntry>) -> Result<TraceContext, BusError>;
+    pub fn derive_child(&mut self, effects: &mut Effects, parent: &TraceParent, listener: Option<&ChainEntry>) -> Result<Derived, BusError>;
+        // Derived { ctx: TraceContext, names: Vec<ChainEntry> /* ctx.chain's names, in order */ }: names = the parent's names (Node's, or
+        // Token's after attach_names; none for Root and Stale) plus `listener` when Some. The envelope's EnvelopeTrace.chain, the trace-log
+        // record, 09's WakeRec.chain_names and every keep_chain_names call take them from here.
         // Root, Stale → new trace; Token { origin: o, .. } → same trace and generation, caused_by o.origin_node_id, hops o.hops + 1, chain o.chain;
         // Node → same trace and generation, caused_by node_id, hops + 1, chain + chain_key(listener) when Some.
         // hops > hop_limit → HopLimit and Effect::OwnerNotice (§12.3); the caller refuses with Refusal::Keep so the notice runs
@@ -81,7 +84,7 @@ impl TraceState {
         // the one store-backed step after resolve_token, in the same turn and before derive_child: for Token { origin, .. },
         // 04's chain_names_get(&origin.chain); every key found → names filled, in chain order; any key missing →
         // r.parent = Stale { origin, presenter }, r.state = Some(TokenState::Stale), warning unchanged (a new trace linked by staleParent,
-        // as for an expired token). Other parents unchanged. derive_child copies Token's names and appends the listener's.
+        // as for an expired token). Other parents unchanged. derive_child returns them, with the listener's appended, as Derived.names.
         // stub: replaced by 07c Task 1. None → Resolved { parent: Root, warning: None, state: None, presenter };
         // Some(_) → Resolved { parent: Root, warning: None, state: Some(TokenState::Unverifiable), presenter }. Pure, writes nothing.
     pub fn log_token_use(&mut self, tx: &mut WriteTx, r: &Resolved, op: &'static str, result: TokenUseResult, now_ms: i64)

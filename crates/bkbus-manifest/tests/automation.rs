@@ -22,7 +22,7 @@ fn with_index(manifest: &Value) -> Bundle {
 }
 
 fn manifest_err(b: Bundle) -> String {
-    let e: BusError = validate_automation(b).expect_err("must be rejected");
+    let e: BusError = validate_automation(b, MAX_MANIFEST_BYTES).expect_err("must be rejected");
     assert_eq!(e.code, ErrorCode::InvalidManifest, "{e}");
     e.message.unwrap()
 }
@@ -42,10 +42,10 @@ fn own_topic(name: &str, mode: &str) -> Value {
 #[test]
 fn spec_automations_validate() {
     for name in ["lupe-mail-js", "agent-tasks", "review-ready", "starred-to-task", "starred-to-task-probe", "spin"] {
-        let v = validate_automation(automation_fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let v = validate_automation(automation_fixture(name), MAX_MANIFEST_BYTES).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(v.manifest.module, "index.js", "{name}");
     }
-    let v = validate_automation(automation_fixture("lupe-mail-js")).unwrap();
+    let v = validate_automation(automation_fixture("lupe-mail-js"), MAX_MANIFEST_BYTES).unwrap();
     assert_eq!(v.manifest.id, "lupe-mail");
 }
 
@@ -56,7 +56,7 @@ fn lupe_mail_rust_manifest_validates() {
         ("automation.json".to_owned(), std::fs::read(path).unwrap()),
         ("lupe_mail.wasm".to_owned(), b"\0asm\x01\0\0\0".to_vec()),
     ]);
-    let v = validate_automation(Bundle::from_files(files, &BundleLimits::default()).unwrap()).unwrap();
+    let v = validate_automation(Bundle::from_files(files, &BundleLimits::default()).unwrap(), MAX_MANIFEST_BYTES).unwrap();
     assert_eq!(v.manifest.module, "lupe_mail.wasm");
     assert_eq!(v.manifest.id, "lupe-mail");
 }
@@ -65,7 +65,7 @@ fn lupe_mail_rust_manifest_validates() {
 fn automation_content_hash_is_bundle_hash() {
     let b = automation_fixture("review-ready");
     let h = b.hash();
-    let v = validate_automation(b).unwrap();
+    let v = validate_automation(b, MAX_MANIFEST_BYTES).unwrap();
     assert_eq!(v.content_hash, h);
     assert!(v.bundle.files().contains_key("automation.json"));
 }
@@ -86,7 +86,7 @@ fn empty_subscribe_validates() {
     let m = json!({"manifestVersion": 1, "id": "counter", "name": "Counter", "module": "index.js", "subscribe": [],
                    "requests": [{"capability": "notify", "reason": "Say hello."}],
                    "topics": [own_topic("ticks", "dispatch")]});
-    let v = validate_automation(with_index(&m)).unwrap();
+    let v = validate_automation(with_index(&m), MAX_MANIFEST_BYTES).unwrap();
     assert_eq!(v.topics.len(), 1);
     assert_eq!(v.topics[0].full_name, "owner/counter/ticks");
 }
@@ -140,7 +140,7 @@ fn own_topic_needs_no_reason() {
     let mut m = starred();
     m["topics"] = json!([own_topic("ticks", "dispatch")]);
     m["subscribe"] = json!([{"topic": "owner/starred-to-task/ticks", "view": "full", "schemaVersions": [1]}]);
-    validate_automation(with_index(&m)).unwrap();
+    validate_automation(with_index(&m), MAX_MANIFEST_BYTES).unwrap();
     // another automation's topic is foreign
     m["subscribe"] = json!([{"topic": "owner/other/ticks", "view": "full", "schemaVersions": [1]}]);
     manifest_err(with_index(&m));
@@ -160,16 +160,16 @@ fn collect_topic_declaration_rejected() {
 fn timeout_5001_rejected() {
     let mut m = starred();
     m["timeoutMs"] = json!(5000);
-    validate_automation(with_index(&m)).unwrap();
+    validate_automation(with_index(&m), MAX_MANIFEST_BYTES).unwrap();
     m["timeoutMs"] = json!(5001);
-    validate_automation(with_index(&m)).unwrap(); // a cap; the bus maximum applies at run time (§8.5)
+    validate_automation(with_index(&m), MAX_MANIFEST_BYTES).unwrap(); // a cap; the bus maximum applies at run time (§8.5)
     m["timeoutMs"] = json!(4294967296u64);
-    validate_automation(with_index(&m)).unwrap();
+    validate_automation(with_index(&m), MAX_MANIFEST_BYTES).unwrap();
     m["timeoutMs"] = json!(0);
     manifest_err(with_index(&m));
     let mut m = starred();
     m["retry"] = json!({"max": 3});
-    validate_automation(with_index(&m)).unwrap();
+    validate_automation(with_index(&m), MAX_MANIFEST_BYTES).unwrap();
     m["retry"] = json!({"max": 4});
     manifest_err(with_index(&m));
 }
@@ -201,9 +201,9 @@ fn subscription_shapes() {
     }
     let mut m = starred();
     m["subscribe"][0]["view"] = json!("full");
-    validate_automation(with_index(&m)).unwrap();
+    validate_automation(with_index(&m), MAX_MANIFEST_BYTES).unwrap();
     m["subscribe"][0]["fields"] = json!([]); // a subset of any view (§7.2)
-    validate_automation(with_index(&m)).unwrap();
+    validate_automation(with_index(&m), MAX_MANIFEST_BYTES).unwrap();
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn automation_topic_schemas_from_bundle() {
     t["schema"] = json!({"$ref": "/schemas/ticks.json"});
     m["topics"] = json!([t]);
     let schema = br#"{"type":"object","additionalProperties":false,"properties":{"n":{"type":"integer","description":"N."}}}"#;
-    validate_automation(bundle(&m, &[("index.js", INDEX_JS), ("schemas/ticks.json", schema)])).unwrap();
-    let e = validate_automation(bundle(&m, &[("index.js", INDEX_JS), ("schemas/ticks.json", b"{")])).unwrap_err();
+    validate_automation(bundle(&m, &[("index.js", INDEX_JS), ("schemas/ticks.json", schema)]), MAX_MANIFEST_BYTES).unwrap();
+    let e = validate_automation(bundle(&m, &[("index.js", INDEX_JS), ("schemas/ticks.json", b"{")]), MAX_MANIFEST_BYTES).unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidBundle);
 }

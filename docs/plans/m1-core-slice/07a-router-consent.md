@@ -576,7 +576,7 @@ Uses: the `wakeShares` a row shows and the recomputation at decision time (Task 
 
 *Turn A (actor, `Command::Register`), its own committed transaction (the refusal kind of each step in brackets):*
 1. Only the primary component may call it (`NotPermitted`, `.discard()`: nothing written yet). Allowed while paused or inactive (§5.4).
-2. Size before decoding: the manifest at most 256 KiB serialized, the bundle's base64 text at most `ceil(2 MiB / 3) × 4` (`TooLarge`, `.discard()`).
+2. Size before decoding: the manifest at most `limits.manifest_bytes` serialized (256 KiB by default, owner-configurable, §13.7; the same value is passed to `validate_manifest` and `validate_automation`, so a raised limit is honoured at both checks), the bundle's base64 text at most `ceil(2 MiB / 3) × 4` (`TooLarge`, `.discard()`).
 3. Charge `register-bytes:<participant>` with weight = manifest bytes + bundle text bytes, **committed even if the rest fails**. Over 64 MiB in the window → `RateLimited` (`.keep()`; the refused check records nothing).
 4. `manifest.id` (a string field of the already-parsed params) must equal `Session::participant()`, else `IdentityMismatch` (`.keep()`: the step 3 charge commits). Nothing has derived a topic name, namespace or path from it yet.
 5. Calls are serialized per participant (§5.4): a second `register` from the same participant waits in a per-participant FIFO until the first's turn C has run.

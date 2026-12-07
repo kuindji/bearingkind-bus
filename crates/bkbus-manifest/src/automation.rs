@@ -12,7 +12,7 @@ use crate::bundle::Bundle;
 use crate::display::{MAX_DESCRIPTION, MAX_NAME, MAX_REASON, check_display};
 use crate::ident::{IdKind, check_identifier, shown};
 use crate::manifest::{
-    MAX_MANIFEST_BYTES, Resources, ValidatedTopic, add_topic_schemas, at_path, bad, deserialize, validate_requests,
+    Resources, ValidatedTopic, add_topic_schemas, at_path, bad, deserialize, validate_requests,
     validate_topics,
 };
 
@@ -73,16 +73,18 @@ fn check_subscriptions(id: &str, subs: &[Subscription]) -> Result<(), BusError> 
 
 /// Validates an automation bundle: `automation.json` at its root and the
 /// module it names (Task 6 of unit 03).
-pub fn validate_automation(bundle: Bundle) -> Result<ValidatedAutomation, BusError> {
+/// `max_manifest_bytes`: the node's configured manifest-size limit (§13.7),
+/// which `automation.json` shares.
+pub fn validate_automation(bundle: Bundle, max_manifest_bytes: usize) -> Result<ValidatedAutomation, BusError> {
     let Some(bytes) = bundle.get(AUTOMATION_JSON) else {
         return Err(bad("", "the bundle has no automation.json at its root (§9.6)"));
     };
     let json = bkbus_json::parse_bytes(bytes).map_err(|e| bad("", format!("automation.json is not I-JSON: {e}")))?;
     let size = serialized_len(&json);
-    if size > MAX_MANIFEST_BYTES {
+    if size > max_manifest_bytes {
         return Err(BusError::new(
             ErrorCode::TooLarge,
-            format!("automation.json is {size} bytes serialized; the limit is {MAX_MANIFEST_BYTES}"),
+            format!("automation.json is {size} bytes serialized; the limit is {max_manifest_bytes}"),
         ));
     }
     let manifest: AutomationManifest = deserialize(&json)?;

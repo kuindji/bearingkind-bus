@@ -11,7 +11,7 @@ fn c1() -> (Value, Bundle) {
 }
 
 fn entry(m: &Value, b: &Bundle) -> ValidatedEntry {
-    validate_manifest(m, b.clone()).unwrap().entries.remove(0)
+    validate_manifest(m, b.clone(), MAX_MANIFEST_BYTES).unwrap().entries.remove(0)
 }
 
 fn base() -> EntryContract {
@@ -52,12 +52,12 @@ fn entry_contract_json_shape() {
 #[test]
 fn contract_hash_ignores_examples() {
     let (mut m, b) = c1();
-    let before = validate_manifest(&m, b.clone()).unwrap();
+    let before = validate_manifest(&m, b.clone(), MAX_MANIFEST_BYTES).unwrap();
     m["topics"][0]["examples"] = json!([{
         "taskId": "t1", "title": "x", "attributes": ["agent"], "revision": 0, "createdAt": "2026-12-01T00:00:00Z"
     }]);
     m["wakeEntries"][0]["examples"] = json!([{"taskId": "t1", "status": "done", "expectedRevision": 0}]);
-    let after = validate_manifest(&m, b).unwrap();
+    let after = validate_manifest(&m, b, MAX_MANIFEST_BYTES).unwrap();
     assert_eq!(before.topics[0].contract_hash, after.topics[0].contract_hash);
     assert_eq!(before.entries[0].contract_hash, after.entries[0].contract_hash);
     assert_ne!(before.content_hash, after.content_hash);
@@ -66,11 +66,11 @@ fn contract_hash_ignores_examples() {
 #[test]
 fn contract_hash_covers_views_policy_doc_result() {
     let (m, b) = c1();
-    let base = validate_manifest(&m, b.clone()).unwrap().topics.remove(0);
+    let base = validate_manifest(&m, b.clone(), MAX_MANIFEST_BYTES).unwrap().topics.remove(0);
     let variant = |f: &dyn Fn(&mut Value)| {
         let mut m = m.clone();
         f(&mut m["topics"][0]);
-        validate_manifest(&m, b.clone()).unwrap().topics.remove(0)
+        validate_manifest(&m, b.clone(), MAX_MANIFEST_BYTES).unwrap().topics.remove(0)
     };
     let views = variant(&|t| t["views"]["summary"] = json!(["taskId", "title"]));
     let policy = variant(&|t| t["policy"]["grantableViews"]["observe"] = json!(["full"]));
@@ -86,7 +86,7 @@ fn contract_hash_covers_views_policy_doc_result() {
             "topics": [{"name": "q", "mode": "collect", "schemaVersion": 1,
                 "schema": {"type": "object", "additionalProperties": false, "properties": {"q": {"type": "string", "description": "Q."}}},
                 "resultSchema": result, "doc": "Ask."}]});
-        validate_manifest(&m, Bundle::default()).unwrap().topics.remove(0)
+        validate_manifest(&m, Bundle::default(), MAX_MANIFEST_BYTES).unwrap().topics.remove(0)
     };
     let a = collect(json!({"type": "array"}));
     let r = collect(json!({"type": "array", "maxItems": 3}));

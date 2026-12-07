@@ -113,7 +113,7 @@ Appendix E says a dry run judges each call "as the real run would … within lim
 - longer than `Limits::token_max_len` (4 KiB), not unpadded base64url, shorter than 8 + 24 + 16 bytes, or naming a key ID the bus does not hold (with no rotation in the slice, any other key ID) → `Unverifiable`: `Root`, no warning.
 - authentication fails under the key it names, which the bus holds → `Forged`: `Root`, `Some(InvalidTraceToken)`.
 - authentic and `expires_at_ms ≤ now_ms` → `Stale`: `TraceParent::Stale { origin, presenter }`, no warning.
-- authentic and live → `Valid`: `TraceParent::Token { origin, presenter }`.
+- authentic and live → `Valid`: `TraceParent::Token { origin, presenter, names: Vec::new() }` (07b's `attach_names` fills `names`).
 
 The presenter is the caller's participant ID, attached here, never decoded. `resolve_token` writes nothing.
 
@@ -124,7 +124,7 @@ Owner interruptions (§12.3): one budget for every bus notice (hop limit, repeti
 `dev_trace(id)`: a trace ID, or any node or token-record ID in it, returns the trace's nodes and token records in order as `TraceNodeInfo` (00 "Owner wire types": field `id` for every entry; `kind` `token` for use records, with `operation` and `result` (`{ nodeId }`, `{ repeatOf }` or `{ refused: <code> }`) set only on those; `outcome` as the node's record holds it, for a wake node 09's kebab-case `WakeFinal` string, which 09 writes onto the original node with 04's `trace_set_outcome` (one node per ID, never a second row), `acked`, `acked-error`, … `not-running`) (gap #32).
 
 - [ ] **Step 1: tests:**
-  - `token_roundtrip` (issue for node `W1` with hops 1 and a chain of one key; resolve → `Token { origin, presenter }` with the same origin);
+  - `token_roundtrip` (issue for node `W1` with hops 1 and a chain of one key; resolve → `Token { origin, presenter, names }` with the same origin and `names` empty, as `resolve_token` never reads the store);
   - `resolve_is_pure_and_attaches_presenter` (one token resolved for presenters `a` and `b`: each `Resolved` names its own presenter; the store's trace log is unchanged after both calls);
   - `publish_with_token_links_to_origin` (a token issued for a synthetic wake node `W1` (hops 1, generation `g1`); `Session::publish` with it: the event's `caused_by == "W1"`, hops 2, generation `g1`, same `traceId`; the event node has `presentedBy` = the participant and `token: "valid"`; one token record `{ operation: "publish", token: "valid", presentedBy, result: { nodeId: <event ID> } }` under `W1`'s trace);
   - `action_token_child_has_hops_one` (token for an action node: hops 0, new generation; a publish with it has hops 1 in that generation);
@@ -346,7 +346,7 @@ The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recor
 
 ### Task 6: router integration (§17.1 inside the core)
 
-**Files:** test `crates/bkbus-core/tests/flow_17_1.rs` (feature `dev-approval`; FakeBackend scripted per module: on invoke it plays the host calls the fixture's JS would make; `StubWakes` records wake requests). `TestNode::stub_wake_token(wake_id)` and `TestNode::activate_action(nid, aid)` (feature `testing`, without `dev-approval`; 07c adds both to `testing.rs` through `ext(07c)`): `stub_wake_token` derives the wake's context from the recorded request with `derive_child(origin, listener)`, and in one write transaction calls `keep_chain_names(tx, names, now_ms + token_ttl_ms)` with the chain's names (the origin's names plus the waking listener, as 07b derives them) and then `issue_token(wake_id, ctx, TokenKind::Wake, now_ms)`, as 09 will on delivery, so the token's keys resolve when TaskTray presents it (`caused_by == W1`, `hops == 2`) (stub: replaced by 09, which issues the token on the real `wake` notification; 11 checks it end to end).
+**Files:** test `crates/bkbus-core/tests/flow_17_1.rs` (feature `dev-approval`; FakeBackend scripted per module: on invoke it plays the host calls the fixture's JS would make; `StubWakes` records wake requests). `TestNode::stub_wake_token(wake_id)` and `TestNode::activate_action(nid, aid)` (feature `testing`, without `dev-approval`; 07c adds both to `testing.rs` through `ext(07c)`): `stub_wake_token` derives the wake's context from the recorded request with `let d = derive_child(origin, listener)`, and in one write transaction calls `keep_chain_names(tx, &d.names, now_ms + token_ttl_ms)` and then `issue_token(wake_id, &d.ctx, TokenKind::Wake, now_ms)`, as 09 will on delivery, so the token's keys resolve when TaskTray presents it (`caused_by == W1`, `hops == 2`) (stub: replaced by 09, which issues the token on the real `wake` notification; 11 checks it end to end).
 
 - [ ] **Step 1: test** `mail_to_review_path` (§17.1 table):
   - GmailTray, TaskTray (C.1 verbatim, `launch` stored inertly) and Taskflow register (`conformance/fixtures/participants/{gmailtray,tasktray,taskflow}/`). Three automations (`conformance/fixtures/automations/{lupe-mail-js,agent-tasks,review-ready}/`) are proposed as one group and approved with `approve_all`.
