@@ -90,6 +90,7 @@ The amendment states, from the rows of `spec-gaps.md`:
 
 - [ ] **Step 1: write failing tests.**
   - `every_owner_param_is_closed`: for each of this unit's params types, a copy of a valid value with the extra member `"path": "/etc/passwd"` (so the test reads as the attack it stands for) fails to deserialize when the member is added to a **typed** object, listed explicitly: the top-level params object of each type; `CheckParams.automation`; `TestParams.automation`; `TestParams.input` for the `event` and the `action` kind of `DryRunInput`, and `TestParams.input.source`; `ProposeParams.automations[0]`; `ProposeParams.automations[0].automation`. The `Dev*` types and `Resume` are 07a's and tested there.
+  - `positional_objects_rejected`: the same typed objects, each replaced by an array of its members' values in declaration order, fail `bkbus_proto::decode` (every params type here implements `Inbound`, 00, listing those positions).
   - `free_form_values_stay_open`: the same extra member inside `TestParams.input.payload`, `TestParams.input.data` and a `TestParams.kv` value deserializes (these are JSON values the spec does not close). A `FilesParam.files` key is a bundle path, not a member: an added `"path"` entry becomes a file and is judged by `draft_bundle` (invalid base64 → `invalid-bundle`).
   - `catalogue_params_default`: `{}` gives `summary = false` with every selector `None`.
   - `empty_params_closed`: `{}` deserializes to `EmptyParams`; `{"x":1}` fails.
@@ -318,7 +319,7 @@ The amendment states, from the rows of `spec-gaps.md`:
 - `dev_confirm_pairing` is a stub, because 08b is not a dependency of this unit:
 
 ```rust
-pub async fn dev_confirm_pairing(&self, _: &str, _: &str, _: bool) -> Result<(), BusError> {
+pub async fn dev_confirm_pairing(&self, _: &str, _: &str, _: bool, _: Option<&str>) -> Result<(), BusError> {
     Err(BusError::new(ErrorCode::NotPermitted, "pairing arrives with 08b"))  // stub: replaced by 10b Task 3 (08b's Node::confirm_pairing)
 }
 ```

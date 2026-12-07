@@ -56,7 +56,6 @@ dependencies = [
  "caseless",
  "serde",
  "serde_json",
- "serde_path_to_error",
  "unicode-security",
  "url",
  "zip",
@@ -71,6 +70,7 @@ dependencies = [
  "postcard",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "thiserror",
 ]
 

@@ -109,14 +109,28 @@ pub enum DryRunInput {
         /// The full payload, valid against the active schema.
         payload: Value,
         /// Default: the topic's publisher.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source: Option<EventSource>,
+        #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
+        source: Option<DryRunSource>,
     },
     Action {
         action_id: String,
         #[serde(default, deserialize_with = "present::value", skip_serializing_if = "Option::is_none")]
         data: Option<Value>,
     },
+}
+
+/// The `source` a dry-run event claims (Appendix E), a closed object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DryRunSource {
+    pub participant: String,
+    pub verified: bool,
+}
+
+impl From<DryRunSource> for EventSource {
+    fn from(s: DryRunSource) -> EventSource {
+        EventSource { participant: s.participant, verified: s.verified }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,7 +150,7 @@ pub struct DryRunResult {
     pub outcome: RunOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present::some", skip_serializing_if = "Option::is_none")]
     pub result: Option<DryRunHandlerResult>,
     pub calls: Vec<DryRunCall>,
     pub log: Vec<DryRunLog>,

@@ -99,7 +99,7 @@ impl Bundle {
 
         // Pass 1: the central directory only, nothing decompressed.
         let mut entries: Vec<(usize, String, u64)> = Vec::new();
-        let mut dirs: Vec<String> = Vec::new();
+        let mut dirs: Vec<(usize, String)> = Vec::new();
         let mut declared: u64 = 0;
         for i in 0..archive.len() {
             let f = archive.by_index_raw(i).map_err(|e| invalid(format!("entry {i}: {e}")))?;
@@ -121,7 +121,7 @@ impl Bundle {
                 if (kind != 0 && kind != S_IFDIR) || f.size() != 0 {
                     return Err(invalid(format!("bundle path {}: not a plain directory entry", shown(&name))));
                 }
-                dirs.push(dir.to_owned());
+                dirs.push((i, dir.to_owned()));
                 continue;
             }
             check_path(&name)?;
@@ -160,11 +160,17 @@ impl Bundle {
                 return Err(invalid(format!("bundle path {}: duplicate entry", shown(&path))));
             }
         }
-        // An explicit directory entry must not name a file (`a` and `a/`).
-        if let Some(d) = dirs.iter().find(|d| files.contains_key(*d)) {
-            return Err(invalid(format!("bundle path {} is both a file and a directory", shown(d))));
+        // A directory marker produces no data, whatever its header says.
+        for (i, dir) in &dirs {
+            let f = archive.by_index(*i).map_err(|e| invalid(format!("bundle path {}: {e}", shown(dir))))?;
+            let mut probe = Vec::new();
+            f.take(1).read_to_end(&mut probe).map_err(|e| invalid(format!("bundle path {}: {e}", shown(dir))))?;
+            if !probe.is_empty() {
+                return Err(invalid(format!("bundle path {}: a directory entry holds data", shown(dir))));
+            }
         }
-        Bundle::checked(files)
+        let dirs: Vec<String> = dirs.into_iter().map(|(_, d)| d).collect();
+        Bundle::checked(files, &dirs)
     }
 
     /// The same path rules and size limits, for files that come without an
@@ -181,20 +187,24 @@ impl Bundle {
         if total > limits.max_expanded {
             return Err(invalid(format!("the files hold more than {} bytes", limits.max_expanded)));
         }
-        Bundle::checked(files)
+        Bundle::checked(files, &[])
     }
 
     /// Rules over the whole set: no path is both a file and a directory
-    /// (`a` and `a/b`), so every bundle can be written out as a directory.
-    fn checked(files: BTreeMap<String, Vec<u8>>) -> Result<Bundle, BusError> {
-        for path in files.keys() {
-            let mut at = 0;
-            while let Some(i) = path[at..].find('/') {
-                let dir = &path[..at + i];
-                if files.contains_key(dir) {
-                    return Err(invalid(format!("bundle path {} is both a file and a directory", shown(dir))));
+    /// (`a` and `a/b`, or a file `a` and a directory entry `a/` or `a/b/`), so
+    /// every bundle can be written out as a directory.
+    fn checked(files: BTreeMap<String, Vec<u8>>, dirs: &[String]) -> Result<Bundle, BusError> {
+        let clash = |dir: &str| invalid(format!("bundle path {} is both a file and a directory", shown(dir)));
+        for d in dirs {
+            if files.contains_key(d) {
+                return Err(clash(d));
+            }
+        }
+        for path in files.keys().chain(dirs) {
+            for (i, _) in path.match_indices('/') {
+                if files.contains_key(&path[..i]) {
+                    return Err(clash(&path[..i]));
                 }
-                at += i + 1;
             }
         }
         Ok(Bundle { files })

@@ -81,4 +81,17 @@ fn skeleton_folds_confusables() {
     assert!(name_keys("Invoice").collides(&name_keys("invoice")));
     assert!(name_keys("lnvoice").collides(&name_keys("Invoice")), "I and l are confusable");
     assert!(!name_keys("Invoices").collides(&name_keys("invoice")));
+    // Keys come from the name as shown: controls and bidi formatting are removed first.
+    assert!(name_keys("Sys\ntem").collides(&name_keys("System")));
+    assert!(name_keys("Sys\u{202E}tem").collides(&name_keys("System")));
+}
+
+#[test]
+fn reserved_names() {
+    for r in ["System", "SYSTEM", "Sys\ntem", "macOS", "MacOS", "bearingkind-bus", "BearingKind Bus", "Bus", "owner"] {
+        assert!(is_reserved_name(r), "{r:?}");
+    }
+    for ok in ["TaskTray", "GmailTray", "Systems Monitor", "Taskflow"] {
+        assert!(!is_reserved_name(ok), "{ok:?}");
+    }
 }

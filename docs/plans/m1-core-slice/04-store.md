@@ -28,7 +28,7 @@ CREATE TABLE participants (
   approved_name TEXT NOT NULL,              -- the display name the owner approved; stays until a rename is confirmed (§5.3)
   pending_name TEXT,                        -- a manifest's different `name`, waiting for the owner (a rename row in dev_requests)
   local_name TEXT,                          -- the owner's local display name after a skeleton collision (§5.3)
-  name_folded TEXT NOT NULL, name_confusable TEXT NOT NULL,  -- bkbus_manifest::name_keys(approved_name); names collide when either key is equal (03)
+  name_folded TEXT NOT NULL, name_confusable TEXT NOT NULL,  -- bkbus_manifest::name_keys of the shown name (local_name if set, else approved_name); names collide when either key is equal (03)
   enabled_by_participant INTEGER NOT NULL DEFAULT 1, suspended_by_owner INTEGER NOT NULL DEFAULT 0,
   unavailable_since_ms INTEGER, active_label TEXT, active_content_hash TEXT,
   launch_json TEXT,                         -- the declared Launch (Appendix C); NULL when none. Inert in the slice
@@ -312,8 +312,8 @@ fn insert_participant(&mut self, p: &ParticipantRow, name_keys: &NameKeys, at_ms
 fn update_participant_flags(&mut self, id: &str, enabled: Option<bool>, suspended: Option<bool>, unavailable_since_ms: Option<Option<i64>>) -> Result<(), StoreError>;
 fn set_active_manifest(&mut self, id: &str, label: &str, content_hash: &Hash) -> Result<(), StoreError>;
 fn set_pending_name(&mut self, id: &str, name: Option<&str>) -> Result<(), StoreError>;     // a manifest's new `name`; None withdraws it
-fn confirm_rename(&mut self, id: &str, name_keys: &NameKeys) -> Result<String, StoreError>; // pending → approved, returns it; Conflict if none pending
-fn set_local_name(&mut self, id: &str, local_name: Option<&str>) -> Result<(), StoreError>;
+fn confirm_rename(&mut self, id: &str, name_keys: &NameKeys) -> Result<String, StoreError>; // pending → approved, returns it; Conflict if none pending; keys of the name now shown
+fn set_local_name(&mut self, id: &str, local_name: Option<&str>, name_keys: &NameKeys) -> Result<(), StoreError>; // keys of the name now shown
 fn set_launch_target(&mut self, id: &str, launch: Option<&Launch>) -> Result<(), StoreError>; // Some: stored with launch_approved = false; None: cleared.
                                                                                             // The one launch writer: 07a's register and 08b's pairing both call it
 fn mark_participant_removed(&mut self, id: &str, at_ms: i64) -> Result<(), StoreError>;    // also clears active_label/active_content_hash
@@ -331,7 +331,7 @@ fn removed_participants_before(&self, before_ms: i64) -> Result<Vec<String>, Sto
 fn component_by_key(&self, key_spki: &[u8]) -> Result<Option<ComponentRow>, StoreError>;  // active only
 fn components_of(&self, participant_id: &str) -> Result<Vec<ComponentRow>, StoreError>;   // active only
 fn component_keys_ever(&self, participant_id: &str) -> Result<Vec<ComponentRow>, StoreError>;  // retired ones included (08b: a removed participant's keys)
-fn name_key_owners(&self, keys: &NameKeys) -> Result<Vec<NameOwner>, StoreError>;     // participants and automations whose folded or confusable key equals one of `keys` (bkbus_manifest::NameKeys)
+fn name_key_owners(&self, keys: &NameKeys) -> Result<Vec<NameOwner>, StoreError>;     // participants (removed ones included until purged) and automations `WHERE name_folded = ?folded OR name_confusable = ?confusable`, exactly NameKeys::collides
 fn pairing_declined_since(&self, key_hash: &Hash, since_ms: i64) -> Result<bool, StoreError>;
 ```
 `Node::is_paired` (08b, 07a) calls `component_by_key` through `Store::reader()` (the read-only connection), never through the actor.
@@ -352,7 +352,7 @@ pub enum VersionWrite { Inserted, Unchanged }
 pub struct EntryRow { pub target: String, pub owner: String, pub active_version: Option<u32>, pub active_contract_hash: Option<Hash>, pub removed_at_ms: Option<i64>, pub examples: Option<Value> }
 pub struct EntryContractRow { pub target: String, pub version: u32, pub seq: u32, pub contract: EntryContract, pub contract_hash: Hash, pub decl: Value, pub recorded_at_ms: i64 }
 pub enum ContractWrite { Inserted, Unchanged, Narrowed }
-pub struct ListenerRow { pub grantee: String, pub listener_id: String, pub code_hash: Hash, pub module_path: String, pub timeout_ms: Option<u32>, pub handlers: HandlerSet,
+pub struct ListenerRow { pub grantee: String, pub listener_id: String, pub code_hash: Hash, pub module_path: String, pub timeout_ms: Option<u64> /* any positive JSON integer (03) */, pub handlers: HandlerSet,
     pub loaded_version: Option<Hash>, pub load_error: Option<String> /* Some: load-failed */ }
 pub struct SubscriptionRow { pub grantee: String, pub listener_id: String, pub topic: String, pub view: String, pub fields: Option<Vec<String>>, pub schema_versions: Vec<u32>, pub reason: Option<String> }
 // WriteTx

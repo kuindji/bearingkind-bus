@@ -234,6 +234,18 @@ fn zip_directory_markers_are_plain() {
     w.add_directory("a/", opts(CompressionMethod::Stored)).unwrap();
     let msg = rejected(from_zip(&w.finish().unwrap().into_inner()));
     assert!(msg.contains("both a file and a directory"), "{msg}");
+    // ... nor a deeper directory entry `a/b/`.
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    w.start_file("a", opts(CompressionMethod::Stored)).unwrap();
+    w.write_all(A).unwrap();
+    w.add_directory("a/b/", opts(CompressionMethod::Stored)).unwrap();
+    let msg = rejected(from_zip(&w.finish().unwrap().into_inner()));
+    assert!(msg.contains("both a file and a directory"), "{msg}");
+    // A directory entry holds no data.
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    w.start_file("d/", opts(CompressionMethod::Stored)).unwrap();
+    w.write_all(b"x").unwrap();
+    rejected(from_zip(&w.finish().unwrap().into_inner()));
 }
 
 #[test]

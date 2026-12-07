@@ -60,6 +60,20 @@ fn skeleton(s: &str) -> String {
     unicode_security::skeleton(s).collect()
 }
 
+/// The keys of a name as the owner sees it: computed from the sanitized
+/// name (§5.3, control and bidi formatting characters removed), so `Sys\ntem`
+/// and `System` are the same name.
 pub fn name_keys(s: &str) -> NameKeys {
-    NameKeys { folded: skeleton(&fold(s)), confusable: skeleton(&fold(&skeleton(s))) }
+    let shown = sanitize_display(s, usize::MAX);
+    NameKeys { folded: skeleton(&fold(&shown)), confusable: skeleton(&fold(&skeleton(&shown))) }
+}
+
+/// Names resembling the bus itself or the system, refused for participants
+/// and automations alike (§5.3). 07a (proposals, renames) and 08b (pairing)
+/// both call `is_reserved_name`.
+pub const RESERVED_NAMES: &[&str] = &["bearingkind-bus", "bearingkind bus", "bus", "owner", "system", "macos", "linux"];
+
+pub fn is_reserved_name(s: &str) -> bool {
+    let keys = name_keys(s);
+    RESERVED_NAMES.iter().any(|r| name_keys(r).collides(&keys))
 }

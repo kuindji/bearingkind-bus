@@ -5,11 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bkbus_json::{Hash, check_value, serialized_len};
 use bkbus_proto::{
-    Band, BusError, EntryContract, ErrorCode, Launch, LinuxLaunch, MacLaunch, Manifest, OnStepFailure, Request,
+    Band, BusError, EntryContract, Inbound, ErrorCode, Launch, LinuxLaunch, MacLaunch, Manifest, OnStepFailure, Request,
     Strategy, TopicDeclaration, TopicMode, TopicPolicy, WakeEntry, WakeableBy,
 };
 use bkbus_schema::{CompiledSchema, ResourceMap, RootKind, SchemaError, StepMeter};
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::bundle::Bundle;
@@ -129,54 +128,11 @@ fn reject_null_members(v: &Value, at: &str) -> Result<(), BusError> {
     Ok(())
 }
 
-/// Where Appendix C has an object. Serde would also read a struct from an
-/// array of its fields in order; these positions must hold objects.
-/// `*` is any array element or object member.
-pub(crate) const MANIFEST_OBJECTS: &[&str] = &[
-    "",
-    "/components/*",
-    "/launch",
-    "/launch/macos",
-    "/launch/linux",
-    "/topics/*",
-    "/topics/*/policy",
-    "/listeners/*",
-    "/listeners/*/subscribe/*",
-    "/listeners/*/retry",
-    "/wakeEntries/*",
-    "/requests/*",
-];
-pub(crate) const AUTOMATION_OBJECTS: &[&str] =
-    &["", "/subscribe/*", "/requests/*", "/topics/*", "/topics/*/policy", "/retry"];
-
-fn require_objects(v: &Value, pattern: &[&str], at: &str) -> Result<(), BusError> {
-    let Some((first, rest)) = pattern.split_first() else {
-        return if v.is_object() { Ok(()) } else { Err(bad(at, "must be an object")) };
-    };
-    let children: Vec<(String, &Value)> = match (v, *first) {
-        (Value::Array(a), "*") => a.iter().enumerate().map(|(i, x)| (i.to_string(), x)).collect(),
-        (Value::Object(m), "*") => m.iter().map(|(k, x)| (k.clone(), x)).collect(),
-        (Value::Object(m), key) => m.get(key).map(|x| vec![(key.to_owned(), x)]).unwrap_or_default(),
-        _ => Vec::new(), // a wrong container is reported by the deserializer
-    };
-    for (k, x) in children {
-        require_objects(x, rest, &format!("{at}/{k}"))?;
-    }
-    Ok(())
-}
-
-/// Deserializes a manifest-shaped value, with the JSON path of the failing
-/// member in the message. `objects` lists the positions that must be objects.
-pub(crate) fn deserialize<T: DeserializeOwned>(v: &Value, objects: &[&str]) -> Result<T, BusError> {
-    for pattern in objects {
-        let segments: Vec<&str> = pattern.split('/').skip(1).collect();
-        require_objects(v, &segments, "")?;
-    }
+/// Deserializes a manifest-shaped value through `bkbus_proto::decode` (object
+/// positions, then serde), with the JSON path of the failing member in the message.
+pub(crate) fn deserialize<T: Inbound>(v: &Value) -> Result<T, BusError> {
     reject_null_members(v, "")?;
-    serde_path_to_error::deserialize(v).map_err(|e| {
-        let path = e.path().to_string();
-        bad(if path == "." { "" } else { &path }, e.into_inner())
-    })
+    bkbus_proto::decode(v).map_err(|e| bad(&e.path, e.message))
 }
 
 /// The schema resources of one manifest version (§6.4): every bundle file
@@ -460,6 +416,60 @@ fn validate_launch(id: &str, launch: &Launch) -> Result<(), BusError> {
     Ok(())
 }
 
+/// `docsUrl` (Appendix C: https only). The string is kept as written (it is
+/// in the content hash), so it must read the way a browser opens it: no
+/// spaces, controls or backslashes (WHATWG parsing turns `\` into `/`), and
+/// an authority written as `host[:port]` whose host the parser takes as
+/// written: an ASCII domain name (letters, digits, `-`, `.`; compared without
+/// case), a dotted IPv4 address, or a bracketed IPv6 address (compared as an
+/// address). So userinfo, percent-encoding, IDNA and numeric-host repairs,
+/// which make the shown host differ from the opened one, are refused.
+fn docs_url_ok(url: &str) -> bool {
+    use std::net::Ipv6Addr;
+    use url::Host;
+    if url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((h, "")) => (h, None),
+            Some((h, p)) => match p.strip_prefix(':') {
+                Some(p) => (h, Some(p)),
+                None => return false,
+            },
+            None => return false,
+        },
+        None => match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        },
+    };
+    let port = match port {
+        Some(p) if !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) => match p.parse::<u16>() {
+            Ok(n) => Some(n),
+            Err(_) => return false,
+        },
+        Some(_) => return false,
+        None => None,
+    };
+    let Ok(parsed) = url::Url::parse(url) else { return false };
+    if parsed.scheme() != "https" || parsed.port_or_known_default() != Some(port.unwrap_or(443)) {
+        return false;
+    }
+    match parsed.host() {
+        Some(Host::Domain(d)) => {
+            !host.is_empty()
+                && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+                && d.eq_ignore_ascii_case(host)
+        }
+        Some(Host::Ipv4(a)) => a.to_string() == host,
+        Some(Host::Ipv6(a)) => authority.starts_with('[') && host.parse::<Ipv6Addr>() == Ok(a),
+        None => false,
+    }
+}
+
 /// Validates a participant manifest and its bundle (Task 5 of unit 03).
 pub fn validate_manifest(manifest_json: &Value, bundle: Bundle) -> Result<ValidatedManifest, BusError> {
     let size = serialized_len(manifest_json);
@@ -470,7 +480,7 @@ pub fn validate_manifest(manifest_json: &Value, bundle: Bundle) -> Result<Valida
         ));
     }
     check_value(manifest_json).map_err(|e| bad("", format!("not I-JSON: {e}")))?;
-    let manifest: Manifest = deserialize(manifest_json, MANIFEST_OBJECTS)?;
+    let manifest: Manifest = deserialize(manifest_json)?;
 
     if manifest.manifest_version != 1 {
         return Err(bad("/manifestVersion", "must be 1"));
@@ -483,28 +493,7 @@ pub fn validate_manifest(manifest_json: &Value, bundle: Bundle) -> Result<Valida
     }
     check_display("description", &manifest.description, MAX_DESCRIPTION).map_err(at_path("/description"))?;
     if let Some(url) = &manifest.docs_url {
-        // The submitted string is kept as written (it is part of the content
-        // hash). It must read the way a browser opens it: https, no backslash
-        // (WHATWG parsing turns `\` into `/`), no spaces or controls, and the
-        // authority as written must be exactly the host the parser finds (and
-        // port), so no userinfo, percent-decoding, IDNA or other repair can
-        // make the shown host differ from the opened one.
-        let authority = url.strip_prefix("https://").map(|r| r.split(['/', '?', '#']).next().unwrap_or_default());
-        let ok = url.chars().count() <= MAX_DOCS_URL
-            && !url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-            && authority.is_some_and(|a| {
-                url::Url::parse(url).is_ok_and(|u| {
-                    let host = u.host_str().unwrap_or_default();
-                    let expect = match u.port() {
-                        Some(p) => format!("{host}:{p}"),
-                        None => host.to_owned(),
-                    };
-                    let default_port = format!("{host}:443");
-                    u.scheme() == "https"
-                        && !host.is_empty()
-                        && (a.eq_ignore_ascii_case(&expect) || a.eq_ignore_ascii_case(&default_port))
-                })
-            });
+        let ok = url.chars().count() <= MAX_DOCS_URL && docs_url_ok(url);
         if !ok {
             return Err(bad("/docsUrl", format!("an https:// URL with a host, at most {MAX_DOCS_URL} characters")));
         }

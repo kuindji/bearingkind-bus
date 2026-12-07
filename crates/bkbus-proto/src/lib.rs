@@ -7,6 +7,7 @@
 //! and socket paths (`paths`, 08a) are added by later units.
 
 pub mod catalogue;
+pub mod decode;
 pub mod envelope;
 pub mod error;
 pub mod manifest;
@@ -16,6 +17,7 @@ pub mod wire;
 
 pub use bkbus_types::{BusErrorWire, DeliveredEnvelope, EventSource, NotificationAction, TraceInfo};
 pub use catalogue::*;
+pub use decode::{DecodeError, Inbound, decode, require_objects};
 pub use envelope::*;
 pub use error::*;
 pub use manifest::*;

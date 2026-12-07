@@ -295,7 +295,7 @@ fn grant_flattens_request() {
         "grantee": "owner/lupe-mail",
         "entryContract": {"version": 1, "schemaHash": "00".repeat(32), "docHash": "11".repeat(32),
                           "maxPerHour": 20, "activates": false, "wakeableBy": "automations"},
-        "revision": 1, "originalApprovalId": "a", "approvedForVersion": "1.0.0", "approvedAt": "t", "suspended": false
+        "revision": 1, "originalApprovalId": "a", "approvedForVersion": "22".repeat(32), "approvedAt": "t", "suspended": false
     });
     let grant: Grant = serde_json::from_value(g.clone()).unwrap();
     assert_eq!(grant.request.capability(), Capability::Wake);
@@ -361,4 +361,67 @@ fn dry_run_shapes() {
         recent: vec![],
     };
     assert_eq!(serde_json::to_value(&s).unwrap()["refusedDownstream"], json!({"last24h": 1, "sinceApproval": 2}));
+}
+
+#[test]
+fn decode_requires_objects() {
+    // Serde alone would read these structs from arrays of their fields.
+    let positional = json!({"wakeEntries": [["task.update", [1]]]});
+    assert!(serde_json::from_value::<ServeParams>(positional.clone()).is_ok(), "the hole decode closes");
+    let e = decode::<ServeParams>(&positional).unwrap_err();
+    assert_eq!(e.path, "/wakeEntries/0");
+    assert!(decode::<ServeParams>(&json!({"wakeEntries": [{"name": "task.update", "versions": [1]}]})).is_ok());
+    assert!(decode::<HelloParams>(&json!([[1]])).is_err());
+    let cas = json!({"key": "k", "expected": [true, 1], "value": 2});
+    assert_eq!(decode::<KvCompareAndSetParams>(&cas).unwrap_err().path, "/expected");
+    let req = json!({"capability": "wake", "target": "a.b/c", "reason": "r"});
+    let m = json!({"manifestVersion": 1, "id": "a.b", "name": "n", "version": "1", "description": "d",
+                   "requests": [["wake", "a.b/c", null, "r"]]});
+    assert_eq!(decode::<Manifest>(&m).unwrap_err().path, "/requests/0");
+    let mut m2 = m.clone();
+    m2["requests"] = json!([req]);
+    assert!(decode::<Manifest>(&m2).is_ok());
+}
+
+#[test]
+fn dry_run_input_source_is_closed() {
+    let ok = json!({"kind": "event", "topic": "a.b/c", "payload": {}, "source": {"participant": "a.b", "verified": true}});
+    let d: DryRunInput = decode(&ok).unwrap();
+    assert!(matches!(d, DryRunInput::Event { source: Some(DryRunSource { verified: true, .. }), .. }));
+    let mut extra = ok.clone();
+    extra["source"]["node"] = json!("n");
+    assert!(decode::<DryRunInput>(&extra).is_err());
+    let mut positional = ok.clone();
+    positional["source"] = json!(["a.b", true]);
+    assert_eq!(decode::<DryRunInput>(&positional).unwrap_err().path, "/source");
+    let mut null = ok;
+    null["source"] = Value::Null;
+    assert!(decode::<DryRunInput>(&null).is_err());
+}
+
+#[test]
+fn dry_run_result_shape() {
+    let base = json!({"dryRunVersion": 1, "outcome": "ok", "calls": [], "log": [], "kvAfter": {}, "durationMs": 3});
+    assert!(decode::<DryRunResult>(&base).is_ok());
+    let mut null = base.clone();
+    null["result"] = Value::Null;
+    assert!(decode::<DryRunResult>(&null).is_err(), "result is an object when present");
+    let mut positional = base.clone();
+    positional["result"] = json!(["collect", 1]);
+    assert_eq!(decode::<DryRunResult>(&positional).unwrap_err().path, "/result");
+    let mut calls = base.clone();
+    calls["calls"] = json!([
+        {"call": "wake", "target": "a.b/c", "payload": {}, "result": "would-accept"},
+        {"call": "notify", "notification": {"title": "t", "actions": [{"id": "x", "label": "X"}]}, "result": {"refused": "not-permitted"}}
+    ]);
+    decode::<DryRunResult>(&calls).unwrap();
+    calls["calls"][1]["notification"]["actions"][0] = json!(["x", "X"]);
+    assert_eq!(decode::<DryRunResult>(&calls).unwrap_err().path, "/calls/1/notification/actions/0");
+    // A missing member inside a tagged call: serde's path stops at the call (tagged content is buffered).
+    calls["calls"][1]["notification"]["actions"][0] = json!({"id": "x"});
+    assert!(decode::<DryRunResult>(&calls).unwrap_err().path.starts_with("/calls/1"));
+    let mut answer = base;
+    answer["result"] = json!({"mode": "collect", "answer": null});
+    let r: DryRunResult = decode(&answer).unwrap();
+    assert_eq!(r.result, Some(DryRunHandlerResult::CollectAnswer(Value::Null)));
 }
