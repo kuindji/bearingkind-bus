@@ -131,7 +131,7 @@ pub enum JsonErrorKind { Syntax { offset: usize, msg: &'static str }, DuplicateK
 
 ### bkbus-types (05a Task 1)
 
-Plain data with serde derives (`rename_all = "camelCase"`, and `postcard`-compatible: no `Value`, JSON as text). `bkbus-proto` re-exports `DeliveredEnvelope`, `NotificationAction`, `TraceInfo`, `EventSource` and `BusErrorWire`; where a JSON-text field must be a JSON value on the wire it adds a wire form (`WireNotificationAction`).
+Plain data with serde derives (`rename_all = "camelCase"`, and `postcard`-compatible: no `Value`, JSON as text). `bkbus-proto` re-exports `DeliveredEnvelope`, `NotificationAction`, `TraceInfo`, `EventSource`, `EnvelopeSource` and `BusErrorWire`; where a JSON-text field must be a JSON value on the wire it adds a wire form (`WireNotificationAction`).
 
 ```rust
 pub struct BusErrorWire { pub code: String, pub message: Option<String> }
@@ -141,8 +141,9 @@ pub struct HandlerSet { pub dispatch: bool, pub collect: bool, pub pipe: bool, p
 pub enum HandlerMode { Dispatch, Action, Collect, Pipe }
 impl HandlerMode { pub fn may_act(self) -> bool; }            // Dispatch | Action; Collect and Pipe are compute-only (§9.3)
 pub struct TraceInfo { pub trace_id: String, pub hops: u32 }
-pub struct EventSource { pub participant: String, pub verified: bool }
-pub struct DeliveredEnvelope { pub id: String, pub topic: String, pub schema_version: u32, pub mode: String, pub source: EventSource,
+pub struct EventSource { pub participant: String, pub verified: bool }          // B.3 wake source (no node)
+pub struct EnvelopeSource { pub node: String, pub participant: String, pub verified: bool }   // an event's source (§7.1, A, D.1 event-source)
+pub struct DeliveredEnvelope { pub id: String, pub topic: String, pub schema_version: u32, pub mode: String, pub source: EnvelopeSource,
     pub time: String, pub expires_at: String, pub trace: TraceInfo, pub payload: String /* JSON text, projected */ }
 pub struct NotificationAction { pub notification_id: String, pub action_id: String, pub data: Option<String /* JSON text */>, pub trace: TraceInfo }
 pub enum Handler { Dispatch(DeliveredEnvelope), Action(NotificationAction), Collect(DeliveredEnvelope), Pipe(DeliveredEnvelope) }
@@ -475,7 +476,7 @@ impl NodeSnapshot {                                            // 07a; read by 0
 ```rust
 pub(crate) enum TokenKind { Wake /* 24 h */, Action /* 1 h */ }                                    // §12.2
 impl TraceState {
-    pub fn issue_token(&self, origin_node_id: &str, ctx: &TraceContext, kind: TokenKind, now_ms: i64) -> String;   // 09 (wakes), 07c (actions); pure: the caller also runs 07b's touch_chain(tx, &ctx.chain, now_ms) in the same transaction; TTL from Limits::{token_ttl_ms, action_token_ttl_ms},
+    pub fn issue_token(&self, origin_node_id: &str, ctx: &TraceContext, kind: TokenKind, now_ms: i64) -> String;   // 09 (wakes), 07c (actions); pure: the caller also runs 07b's keep_chain_names(tx, names, token expiry) with the chain's names in the same transaction; TTL from Limits::{token_ttl_ms, action_token_ttl_ms},
                                                                        // which TraceState::load_or_create takes (so bkbusd-fixture's --token-ttl-ms reaches it)
     pub fn load_or_create(store: &Store, limits: &Limits) -> Result<TraceState, StoreError>;      // 07b: key; keeps the two token TTLs
     pub fn resolve_token(&self, token: Option<&str>, presenter: &str, now_ms: i64) -> Resolved;                       // pure: writes nothing

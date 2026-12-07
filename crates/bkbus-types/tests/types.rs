@@ -23,7 +23,8 @@ fn envelope() -> DeliveredEnvelope {
         topic: "com.example.task".into(),
         schema_version: 3,
         mode: "event".into(),
-        source: EventSource {
+        source: EnvelopeSource {
+            node: "n_abcdefghijklmnopqrstuvwxyz".into(),
             participant: "com.example.app".into(),
             verified: true,
         },

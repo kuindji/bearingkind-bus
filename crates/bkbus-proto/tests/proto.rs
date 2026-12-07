@@ -267,7 +267,7 @@ fn reexports_are_types_crate() {
         topic: "a.b/c".into(),
         schema_version: 1,
         mode: "dispatch".into(),
-        source: bkbus_proto::EventSource { participant: "a.b".into(), verified: false },
+        source: bkbus_proto::EnvelopeSource { node: "n_x".into(), participant: "a.b".into(), verified: false },
         time: "t".into(),
         expires_at: "t".into(),
         trace: bkbus_proto::TraceInfo { trace_id: "T".into(), hops: 0 },

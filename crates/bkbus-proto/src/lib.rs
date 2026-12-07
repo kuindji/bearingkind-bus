@@ -15,7 +15,7 @@ mod present;
 pub mod trace;
 pub mod wire;
 
-pub use bkbus_types::{BusErrorWire, DeliveredEnvelope, EventSource, NotificationAction, TraceInfo};
+pub use bkbus_types::{BusErrorWire, DeliveredEnvelope, EnvelopeSource, EventSource, NotificationAction, TraceInfo};
 pub use catalogue::*;
 pub use decode::{DecodeError, Inbound, decode, require_objects};
 pub use envelope::*;

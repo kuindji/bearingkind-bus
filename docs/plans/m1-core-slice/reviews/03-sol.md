@@ -109,3 +109,14 @@ Target: `f486e50..a893a62` (the two `docsUrl` security commits and the round-5 f
 6. **Low, accepted. Two manifest checks wrote unescaped keys.** View names and component keys go through `decode::escape`. Test: `null_member_pointer_is_escaped` covers the identifier-check path too.
 
 Fixes: commit "03: Sol round 6 fixes".
+
+## Round 7 dispositions
+
+Target: `a893a62..eef2c56`. Sol confirmed the null refusal in typed optional params and its -32602 mapping, the escaped view and component keys, the round-6 `docsUrl` cases and the export commit point; no fixture or 0008 mismatch. Its report is `reviews/03-sol-round7.md`. Claude checked each finding. All four are accepted.
+
+1. **High, accepted. Listener envelopes had no `source.node`.** Appendix A's `Envelope.source` and D.1's `event-source` both carry `node`; `DeliveredEnvelope` reused the two-field `EventSource` of B.3 wakes. `EnvelopeSource { node, participant, verified }` moved to `bkbus-types`, `DeliveredEnvelope.source` uses it (re-exported by `bkbus-proto`; `EventSource` stays for wakes), 07b's projection keeps `source` whole, and 10a's dry-run envelope gets the local node ID. 00 is updated. Tests: `postcard_roundtrip_every_type` and `reexports_are_types_crate` with the new field.
+2. **High, accepted. A held wake could still lose its chain names.** Refreshing existing rows did not help once a wall-clock jump let the purge delete them. `chain_names` now records `keep_until_ms`, written by `chain_names_keep` with `max(existing, new)`; a pending wake keeps its chain names in its record (`WakeRec.chain_names`), and the delivery transaction keeps them until the new token's expiry (`keep_chain_names`, 07b). The purge deletes only rows past their `keep_until_ms`. 09's test now jumps the wall clock past the old horizon.
+3. **High, accepted. Lowercasing could leave a composable pair.** `J` + caron lowercases to `j` + caron, which IDNA composes to `ǰ`. The written label is NFC-normalized again after lowercasing. Test: `docs_url_http_rejected` accepts `J\u{30c}urnal.example`.
+4. **Medium, accepted. The export warning overstated what remains.** It now says that removing the previous export failed and that files may remain at the backup path.
+
+Fixes: commit "03: Sol round 7 fixes".

@@ -83,9 +83,20 @@ pub struct TraceInfo {
     pub hops: u32,
 }
 
+/// Who woke an entry (B.3 `wake`): no node, the waker is local.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventSource {
+    pub participant: String,
+    pub verified: bool,
+}
+
+/// An event's `source` (§7.1, Appendix A, D.1 `event-source`): the node it
+/// was published on, and who published it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvelopeSource {
+    pub node: String,
     pub participant: String,
     pub verified: bool,
 }
@@ -98,7 +109,7 @@ pub struct DeliveredEnvelope {
     pub topic: String,
     pub schema_version: u32,
     pub mode: String,
-    pub source: EventSource,
+    pub source: EnvelopeSource,
     pub time: String,
     pub expires_at: String,
     pub trace: TraceInfo,

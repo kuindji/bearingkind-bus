@@ -483,6 +483,7 @@ fn docs_url_ok(url: &str) -> bool {
 /// One host label of `docsUrl`: `written` as in the URL (NFC), `ascii` as the
 /// parser produced it.
 fn docs_label_ok(written: &str, ascii: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
     use unicode_security::MixedScript;
     if written.is_ascii() {
         return written.eq_ignore_ascii_case(ascii);
@@ -490,7 +491,9 @@ fn docs_label_ok(written: &str, ascii: &str) -> bool {
     let not_ascii_lookalike =
         |l: &str| l.is_single_script() && !unicode_security::skeleton(l).all(|c| c.is_ascii());
     let (unicode, errors) = idna::domain_to_unicode(ascii);
-    let lower: String = written.chars().flat_map(char::to_lowercase).collect();
+    // Lowercase per character (IDNA maps `Σ` to `σ`), then NFC again: lowercasing
+    // can make a composable pair (`J` + caron → `j` + caron → `ǰ`).
+    let lower: String = written.chars().flat_map(char::to_lowercase).nfc().collect();
     errors.is_ok() && lower == unicode && not_ascii_lookalike(written) && not_ascii_lookalike(&unicode)
 }
 

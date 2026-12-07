@@ -1,7 +1,7 @@
 //! Events, notifications and notification actions (Appendix A, §7.1, §10.4).
 
 use bkbus_json::JsonError;
-use bkbus_types::{NotificationAction, TraceInfo};
+use bkbus_types::{EnvelopeSource, NotificationAction, TraceInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -61,13 +61,6 @@ pub struct EnvelopeTrace {
     pub chain: Vec<ChainEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EnvelopeSource {
-    pub node: String,
-    pub participant: String,
-    pub verified: bool,
-}
 
 /// A notification (§10.4, Appendix A).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

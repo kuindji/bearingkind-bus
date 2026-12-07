@@ -248,7 +248,7 @@ CREATE TABLE trace_log (
   linked_trace_id TEXT,                                                   -- stale: the old trace ("stale parent" link)
   record_json TEXT NOT NULL);                                             -- other metadata; never payload-like content
 CREATE INDEX trace_by_trace ON trace_log(trace_id, seq); CREATE INDEX trace_by_node ON trace_log(node_id);
-CREATE TABLE chain_names (key BLOB PRIMARY KEY, grantee TEXT NOT NULL, listener_id TEXT NOT NULL, last_seen_ms INTEGER NOT NULL);  -- §12.2 ChainKey → names, kept for the token lifetime (07b), independent of trace-log eviction
+CREATE TABLE chain_names (key BLOB PRIMARY KEY, grantee TEXT NOT NULL, listener_id TEXT NOT NULL, keep_until_ms INTEGER NOT NULL);  -- §12.2 ChainKey → names, kept until the last token naming the key expires (07b), independent of trace-log eviction
 CREATE INDEX trace_by_topic ON trace_log(topic, seq); CREATE INDEX trace_by_publisher ON trace_log(publisher, seq);
 CREATE INDEX trace_by_age ON trace_log(at_ms);
 CREATE TABLE audit_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, at_ms INTEGER NOT NULL, kind TEXT NOT NULL, record_json TEXT NOT NULL);
@@ -772,10 +772,9 @@ pub struct TraceRow { pub at_ms: i64, pub trace_id: String, pub node_id: String,
     pub linked_trace_id: Option<String>, pub record: Value }
 // WriteTx
 fn trace_append(&mut self, row: &TraceRow, caps: &TraceCaps) -> Result<(), StoreError>;
-fn chain_names_put(&mut self, key: &ChainKey, entry: &ChainEntry, now_ms: i64) -> Result<(), StoreError>;   // upsert, last_seen_ms = now
+fn chain_names_keep(&mut self, entries: &[(ChainKey, ChainEntry)], until_ms: i64) -> Result<(), StoreError>;   // upsert names; keep_until_ms = max(existing, until_ms), never lowered
 fn chain_names_get(&self, keys: &[ChainKey]) -> Result<Vec<Option<ChainEntry>>, StoreError>;
-fn chain_names_touch(&mut self, keys: &[ChainKey], now_ms: i64) -> Result<(), StoreError>;   // last_seen_ms = now for existing rows (a token issued from them)
-fn purge_chain_names(&mut self, before_ms: i64) -> Result<u64, StoreError>;
+fn purge_chain_names(&mut self, now_ms: i64) -> Result<u64, StoreError>;   // deletes rows with keep_until_ms < now_ms
 fn trace_set_token(&mut self, node_id: &str, presenter: &str, status: TokenStatus, stale_parent: Option<(&str /* trace ID */, &str /* node ID */)>)
     -> Result<bool, StoreError>;   // 07b's log_token_use with Node(id): sets presenter and token_status on that node's row and, for a stale
                                    // parent, linked_trace_id and record.staleParent {traceId, nodeId}; false if no row has node_id (evicted)
