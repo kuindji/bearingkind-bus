@@ -39,14 +39,26 @@
   - Two clarifications to 0004's regex bullet match RE2: a zero bound counts as 1 in the nested-repetition product, and a surrogate `\x{…}` escape is left out. They are recorded in the 0004 review file.
 - **Frozen vectors:** `conformance/vectors/schema/bundle-uri/expected.json` was written by `compute.py`, an independent stdlib Python implementation, and the Rust tests agree with it. `c1/task.json` must stay byte-identical with 03's copy.
 
-## Next session: finish 02's review (round 5)
+## Next session: finish 02's review (round 6)
 
-Unit 02 is **not closed**. Round 4 landed in `1869c9b` (every alternative weighs at least 1), `6883d2d` (`serialized_len` without sorting, `uniqueItems` keyed by `bkbus_json::equality_key`, the match buffer grows as paid) and `e1bdac4` (0007 round-4 text: category list, `C` = `Cc Cf Co Cs`, capture-name categories, simple case folding, `\b` ASCII under `(?i)`, portable cost and the §13.7 debit, with vectors). Sol's round 4 (`reviews/02-sol.md`, "Round 4") closed round-3 #2, #4 and #5 and found `equality_key` exact, but requires changes. All 6 findings are accepted. Finding 1 changes charges and registration outcomes, so the stopping rule (close only when no high finding and nothing that changes cost or validation outcomes) did not allow closing. One commit each:
+Unit 02 is **not closed**. Round 5 landed in:
+- `efc69b3`: a class weighs `max(1, ⌈u/16⌉)` over its UTF-8 byte-range sequences, `(?i)` is tracked per group, and folded sets are written under `(?-i:…)`;
+- `4691ec8`: named class items are computed once;
+- `b52d7a8`: the POSIX scan, hashed name lookups, the `propertyNames` name table and cached lengths;
+- `74d94dc` and `97b176f`: wording.
 
-1. **Class weight follows compiled size (finding 1).** `(?i)[\x{0080}-\x{1e00}]{1000}` weighs 1 000 like `[A-Z]{1000}`, yet RE2 compiles 42 004 instructions against 1 004, and Rust rejects it at a 256 KiB `size_limit` (ours is 16 MiB in `check.rs`). Choose a portable measure under the pinned Unicode 16.0.0 tables, for example the number of UTF-8 byte-range sequences of the class's code point set after folding (`regex-syntax`'s `Utf8Sequences` gives it), use the same measure for `\p…` (a flat 64 today), and state in 0007 and §6.4 what backend capacity every admitted pattern needs. Measure honest patterns (`^[a-z0-9_]+$`, `\p{L}`, `(?i)` ASCII words) so their weights barely move; test and vector for Sol's pair.
-2. **Small fixes (findings 2–4, 6).** `posix_class` scans only to its `:]` (test: 6 000 `[:digit:]` with `{0}`). `additionalProperties` coverage and `properties` lookups use hashed indexes, not `binary_search`/`BTreeMap::get` (add Sol's 48-`$ref` shape to `per_step_work_is_bounded`). `uniqueItems`, `enum` and `const` charge what is known before sizing the instance, or reuse a length cached per instance location. §6.4: U+212A where it prints an ASCII `K`.
-3. **Plan text (finding 5).** 02-schema.md's handoff: the per-caller §13.7 budget, not a node-wide one, and "steps spent" is the meter's debit `100_000 - remaining`, which saturates on a failed charge.
-4. Sol round 5 on the delta (phrase cost questions as cost-model accuracy; ask Sol to say for each finding whether it changes a cost or an outcome), dispositions in `reviews/02-sol.md`, 0007's review line, push. Same stopping rule: if round 5 has no high finding and nothing that changes cost or outcomes, close 02 (0007 accepted, minor findings deferred in `reviews/02-sol.md`) and point this section at 05a Task 1; otherwise write a round-6 section and stop.
+Measurement tools: `google-re2` through `uv run --no-project --with google-re2 python -I` in the scratchpad (`re2.compile(p, opts).programsize`).
+
+Sol's round 5 (`reviews/02-sol.md`, "Round 5") closed round-4 #2, #3, #5 and #6, and checked the `(?i)` handling against RE2. All 5 new findings are accepted. Finding 1 can change weights between implementations, so the stopping rule did not allow closing. One commit each:
+
+1. **The split rule's ASCII base case (finding 1).** In §6.4 and 0007, a range within U+0000–U+007F is one sequence, and the continuation-byte rule applies to multibyte ranges. Say the count is canonical over Unicode scalars (RE2 has compiler shortcuts). Present the RE2 instruction figures as measurements, noting RE2's temporary alternation and trie instructions. Add a vector: `[ -~ĀĂĄĆĈĊČĎĐĒĔĖĘĚĜ]{1000}` is accepted (16 sequences); build it from code points.
+2. **Write normalized classes, never under an exact `{0}` (findings 2 and 3).** The translator writes a class's normalized set in both flag states, keeping a compact named spelling (`\p{L}`, `[0-9]`) when the class is one named item and that spelling is shorter. It writes nothing for an operand under an exact `{0}` once its syntax and product are checked. That needs the class written after `quantifier` sees what follows, or the output truncated on `{0}`. Tests: 9 000 `\pL{0}` under `(?i)`, a class with 6 000 `\p{L}`, and 16 000 descending singletons, each with a time bound and a bound on the output length.
+3. **One-time work (findings 4 and 5).**
+   - Build the `propertyNames` name table at the first reached application: a `OnceCell` owned by `validate` and borrowed for `'v`.
+   - Look names up directly until an object has had several lookups, then index it.
+   - Size an array or object only after a cheap lower bound (its item or member count) has been charged.
+   - `json_eq` compares the two sorted member streams, with the sort-check fallback `equality_key` uses.
+4. Sol round 6 on the delta (phrase cost questions as cost-model accuracy; ask for each finding whether it changes a cost or an outcome), dispositions in `reviews/02-sol.md`, 0007's review line, push. Same stopping rule: if round 6 has no high finding and nothing that changes cost or outcomes, close 02 (0007 accepted, minor findings deferred in `reviews/02-sol.md`) and point this section at 05a Task 1; otherwise write a round-7 section and stop.
 
 After that: 05a Task 1 (`bkbus-types`, with `MAX_GRANTEE_CODE_BYTES` and `check_grantee_code_size`), then 03. 03's amendment is now 0008.
 
