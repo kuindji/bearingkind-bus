@@ -28,4 +28,4 @@
   The validator also no longer builds an instance path or clones a member name unless a failure is reported. That is an implementation change, so it needs no spec text. One cost stays unpriced: cloning a schema location under a very long `$defs` or `properties` name. It measures about 1 µs per application for a 30 KB name, so at most about 0.2 s at the full budget.
 
   `{0,}` counts once because the engine compiles one copy, as for `*`. An exact `{0}` compiles none. 100 levels of groups leave room for any realistic pattern; translations add at most one level per group, so they stay below every engine default. The flag-directive rule keeps "stacked repetitions are rejected" true however the operators are spelled.
-- **Review:** pending — Sol (gpt-6.2-sol) reviews this amendment with the unit 02 review fixes.
+- **Review:** Sol (gpt-6.2-sol), round 2 on 2026-12-07: changes required (`docs/plans/m1-core-slice/reviews/02-sol.md`, "Round 2"). Not accepted yet.
