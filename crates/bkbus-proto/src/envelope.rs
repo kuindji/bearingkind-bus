@@ -6,10 +6,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::present;
+use crate::trace::ChainEntry;
 
-/// An event as published (§7.1, Appendix A).
+/// An event as the bus holds it (§7.1, Appendix A). Listeners receive the
+/// projection, `DeliveredEnvelope` (§7.2: trace reduced to `{traceId, hops}`,
+/// no `signature`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Envelope {
     pub id: String,
     pub topic: String,
@@ -18,12 +21,28 @@ pub struct Envelope {
     pub source: EnvelopeSource,
     pub time: String,
     pub expires_at: String,
-    pub trace: TraceInfo,
+    pub trace: EnvelopeTrace,
     pub payload: Value,
+    /// Present only on events that crossed a bridge (§14.2); `null` otherwise, and always written.
+    #[serde(deserialize_with = "present::value")]
+    pub signature: Option<Value>,
+}
+
+/// The full trace context of §7.1 and §12.1. `chain` names the listeners
+/// (grantee, listener ID); trace tokens carry `ChainKey`s instead (§12.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvelopeTrace {
+    pub trace_id: String,
+    pub generation: String,
+    /// `null` for a node with no cause; always written.
+    pub caused_by: Option<String>,
+    pub hops: u32,
+    pub chain: Vec<ChainEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EnvelopeSource {
     pub node: String,
     pub participant: String,
@@ -32,7 +51,7 @@ pub struct EnvelopeSource {
 
 /// A notification (§10.4, Appendix A).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Notification {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,7 +63,7 @@ pub struct Notification {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NotificationButton {
     pub id: String,
     pub label: String,

@@ -310,12 +310,6 @@ struct RefusedRepr {
     refused: String,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum JudgementRepr {
-    Accept(String),
-    Refused(RefusedRepr),
-}
 
 impl Serialize for CallJudgement {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -328,10 +322,14 @@ impl Serialize for CallJudgement {
 
 impl<'de> Deserialize<'de> for CallJudgement {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        match JudgementRepr::deserialize(d)? {
-            JudgementRepr::Accept(s) if s == WOULD_ACCEPT => Ok(CallJudgement::WouldAccept),
-            JudgementRepr::Accept(s) => Err(D::Error::custom(format!("unknown judgement `{s}`"))),
-            JudgementRepr::Refused(r) => Ok(CallJudgement::Refused(r.refused)),
+        // The string "would-accept" or the object `{refused}`; never an array.
+        match Value::deserialize(d)? {
+            Value::String(s) if s == WOULD_ACCEPT => Ok(CallJudgement::WouldAccept),
+            v @ Value::Object(_) => {
+                let r: RefusedRepr = serde_json::from_value(v).map_err(D::Error::custom)?;
+                Ok(CallJudgement::Refused(r.refused))
+            }
+            v => Err(D::Error::custom(format!("not a judgement: {v}"))),
         }
     }
 }

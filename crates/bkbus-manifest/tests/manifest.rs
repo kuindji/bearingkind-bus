@@ -413,13 +413,14 @@ fn docs_url_http_rejected() {
         json!("https://bearingkind.com@evil.example/"),
         json!("https://\\docs.example/"),
         json!("https://docs.example\\@evil.example/"),
-        json!("https://%64ocs.example/"),
         json!("https://docs.example:8443x/"),
         json!("https://docs.example:99999/"),
-        json!("https://0x7f.1/"),
-        json!("https://b\u{fc}cher.example/"),
         json!("https://[::1]x/"),
         json!("https://docs.example:/"),
+        json!("https://user@docs.example/"),
+        json!("https://docs.example:443:443/"),
+        json!("https://[::1/"),
+        json!("https:///docs.example/"),
         json!("https://a b"),
         json!(format!("https://{}", "a".repeat(2041))),
     ] {
@@ -427,7 +428,8 @@ fn docs_url_http_rejected() {
         manifest_err(&m, &b);
     }
     for good in [format!("https://{}", "a".repeat(2040)), "https://Docs.Example/x?y#z".into(), "https://docs.example:443/".into(), "https://docs.example:8443/".into(),
-        "https://[2001:0db8:0:0:0:0:0:1]/guide".into(), "https://docs.example:0443/guide".into(), "https://127.0.0.1/".into()] {
+        "https://[2001:0db8:0:0:0:0:0:1]/guide".into(), "https://docs.example:0443/guide".into(), "https://127.0.0.1/".into(),
+        "https://docs.example:000443/guide".into(), "https://b\u{fc}cher.example/".into(), "https://[::1]:8443/".into()] {
         m["docsUrl"] = json!(good);
         validate_manifest(&m, b.clone()).unwrap_or_else(|e| panic!("{good}: {e}"));
     }

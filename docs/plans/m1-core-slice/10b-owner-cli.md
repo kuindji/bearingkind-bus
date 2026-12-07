@@ -57,7 +57,7 @@ pub const OWNER: SocketNames = SocketNames { spec_dir: "bearingkind-bus-owner", 
 pub fn owner_socket_path(home: &Path, uid: u32) -> SocketPath;        // socket_path(&OWNER, home, &short_root(uid)); tests call socket_path
                                                                       // with an injected short root
 // bkbus_proto::owner, #[cfg(feature = "dev-approval")], camelCase, deny_unknown_fields (fixture contract, never Appendix E)
-pub struct DevConfirmPairingParams { pub pairing_id: String, pub code: String, pub approve: bool }
+pub struct DevConfirmPairingParams { pub pairing_id: String, pub code: String, pub approve: bool, pub local_name: Option<String> }  // `--local-name` (08b's shown-name collision)
 pub struct DevActivateActionParams { pub notification_id: String, pub action_id: String }
 // bkbus_owner
 pub const DEV_APPROVAL: bool = cfg!(feature = "dev-approval");
@@ -201,7 +201,7 @@ Every daemon test starts `bkbusd` with `--worker-exe` set to the signed worker f
   ```rust
   const _: () = assert!(!bkbus_core::DEV_APPROVAL && !bkbus_owner::DEV_APPROVAL, "dev-approval in a production daemon");
   ```
-  In `owner/dev.rs`, `dev_confirm_pairing` calls `Node::confirm_pairing`. Nothing else in `OwnerOps` changes: pairing and conflict requests already reach `dev_requests` through 07a's `Node::dev_requests` (08b's `ext(08b)` merge).
+  In `owner/dev.rs`, `dev_confirm_pairing` calls `Node::confirm_pairing`, forwarding `local_name`. Test `confirm_pairing_local_name` (fixture daemon, real CLI): pair `TestClient` A as "Notes", then B (another ID) also named "Notes": `bkbus dev requests` shows B's row with `nameCollides: true`; `dev confirm-pairing <B> <code>` → exit 1, `not-permitted`, B still pending; `dev confirm-pairing <B> <code> --local-name "Notes (B)"` → B paired, and the catalogue shows B's name as "Notes (B)". Nothing else in `OwnerOps` changes: pairing and conflict requests already reach `dev_requests` through 07a's `Node::dev_requests` (08b's `ext(08b)` merge).
 - [ ] **Step 4: run.** Expected: PASS.
 - [ ] **Step 5: commit.** `10b: bkbusd owner socket, production guard, pairing confirmation in dev operations`
 
@@ -245,7 +245,7 @@ global: [--pretty] [--socket PATH]   (PATH also from BKBUS_OWNER_SOCKET, in both
   - **Group bound** (finding #14, chosen option: refuse before sending): the client serializes the request text, and if it exceeds 8 388 608 bytes it fails with `too-large` before connecting. A single automation always fits (4 MiB expanded is at most about 5.4 MiB of base64 and JSON), so only groups can hit this (gap #59, 10a Task 0's amendment).
   - Before connecting, the client calls `check_socket_dirs(&sp, DirMode::Verify)` (08a) on the `SocketPath` and maps a refusal to exit 1 with the failing path in the message.
   - The client opens a plain WebSocket over `tokio::net::UnixStream` with `client_async`, no `Origin` header, `max_message_size` 8 MiB.
-  - Output with `serde_json::to_writer` or `to_writer_pretty`. Export checks the recomputed hash before writing anything.
+  - Output with `serde_json::to_writer` or `to_writer_pretty`. Export checks the recomputed hash before writing anything. It then writes into a fresh staging directory beside `--out`, creating every file with `create_new` (so two bundle paths that one volume treats as the same file, `A.json` and `a.json` on a case-insensitive volume or two Unicode normalizations, fail rather than overwrite), reads the staging directory back with `read_automation_dir` and compares the bundle hash, and only then renames it to `--out` (`--force` replaces an existing one). Any failure removes the staging directory and exits 1: "the bundle has paths this volume cannot keep apart (…); export to a case-sensitive volume". Test `export_refuses_case_collision` (a bundle with `A.json` and `a.json` exported to a case-insensitive temp volume, skipped when the temp volume is case-sensitive: exit 1 and `--out` absent).
 - [ ] **Step 4: run.** Expected: PASS.
 - [ ] **Step 5: commit.** `10b: bkbus CLI`
 

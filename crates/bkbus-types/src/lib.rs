@@ -243,7 +243,8 @@ pub enum ActCall {
         topic: String,
         schema_version: u32,
         payload: String,
-        expires_in_ms: Option<u32>,
+        /// Any positive JSON integer; the bus clamps it to 24 hours (§7.1).
+        expires_in_ms: Option<u64>,
     },
     /// JSON text of a `Notification`.
     Notify {

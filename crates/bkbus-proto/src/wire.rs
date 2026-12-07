@@ -170,7 +170,8 @@ pub struct PublishParams {
     pub schema_version: u32,
     pub payload: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_in_ms: Option<u32>,
+    /// Any positive JSON integer; the bus clamps it to 24 hours (§7.1).
+    pub expires_in_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_token: Option<String>,
 }
@@ -191,7 +192,8 @@ pub struct CollectParams {
     pub payload: Value,
     pub strategy: Strategy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u32>,
+    /// The caller's overall timeout, any positive JSON integer; the bus takes the minimum with the policy (§8.5).
+    pub timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_token: Option<String>,
 }
@@ -230,7 +232,8 @@ pub struct PipeParams {
     pub schema_version: u32,
     pub payload: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u32>,
+    /// The caller's overall timeout, any positive JSON integer; the bus takes the minimum with the policy (§8.5).
+    pub timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_token: Option<String>,
 }

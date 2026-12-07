@@ -161,7 +161,7 @@ pub fn check_grantee_code_size(total: u64) -> Result<(), LoadError>;   // CodeTo
 pub const FRAME_OVERHEAD: u64 = 1 << 20;                       // worker-channel framing allowance (06)
 pub enum ActCall { KvSet { key: String, value: String }, KvDelete { key: String }, KvCompareAndSet { key: String, expected: Option<String>, next: String },
     Wake { participant: String, entry: String, payload: String, idempotency_key: Option<String> },
-    Publish { topic: String, schema_version: u32, payload: String, expires_in_ms: Option<u32> },
+    Publish { topic: String, schema_version: u32, payload: String, expires_in_ms: Option<u64> },
     Notify { notification: String /* JSON text of Notification */ } }
 pub enum ActReply { Unit, Bool(bool), Id(String) }
 pub enum HostCall { KvGet { key: String }, KvList { prefix: Option<String>, cursor: Option<String>, limit: Option<u32> }, Act(ActCall) }   // logs are FromWorker::Log
@@ -199,9 +199,9 @@ pub struct StepMeter { pub remaining: u64 }                    // StepMeter::new
 
 ### bkbus-proto (03)
 
-serde types, `#[serde(rename_all = "camelCase", deny_unknown_fields)]` where the spec rejects unknown fields: `Envelope`, `DeliveredEnvelope` (re-exported from `bkbus-types`), `TraceContext` (below), `Notification`, `NotificationAction`, `Manifest`, `AutomationManifest`, `TopicDeclaration`, `TopicPolicy` (with symbolic defaults), `ListenerDeclaration`, `Subscription`, `WakeEntry`, `Launch`, `Request`, `Pending`, `ListenerStatus`, `Grant`, every B.2 params and result struct (named `<Method>Params` / `<Method>Result`, for example `PublishParams`, `WakeParams` = the **request** a waker sends), the B.3 notification params (`WakeDeliveryParams` = the delivered `wake(...)` notification with `wakeDeliveryId`; `ActionDeliveryParams` = the delivered `action(...)` notification with its attempt ID; `PairedParams`, `GrantsChangedParams`), and the Appendix E types (`Catalogue`, `DryRunInput`, `DryRunResult`, `AutomationStatus`, `CheckResult`, `ProposeResult`).
+serde types, `#[serde(rename_all = "camelCase", deny_unknown_fields)]` where the spec rejects unknown fields: `Envelope` (with `EnvelopeTrace`, the full §7.1 trace, and `signature`), `DeliveredEnvelope` (re-exported from `bkbus-types`; trace `{traceId, hops}`), `TraceContext` (below), `Notification`, `NotificationAction`, `Manifest`, `AutomationManifest`, `TopicDeclaration`, `TopicPolicy` (with symbolic defaults), `ListenerDeclaration`, `Subscription`, `WakeEntry`, `Launch`, `Request`, `Pending`, `ListenerStatus`, `Grant`, every B.2 params and result struct (named `<Method>Params` / `<Method>Result`, for example `PublishParams`, `WakeParams` = the **request** a waker sends), the B.3 notification params (`WakeDeliveryParams` = the delivered `wake(...)` notification with `wakeDeliveryId`; `ActionDeliveryParams` = the delivered `action(...)` notification with its attempt ID; `PairedParams`, `GrantsChangedParams`), and the Appendix E types (`Catalogue`, `DryRunInput`, `DryRunResult`, `AutomationStatus`, `CheckResult`, `ProposeResult`).
 
-**Decoding from outside goes through `bkbus_proto::decode::<T: Inbound>(&Value) -> Result<T, DecodeError { path, message }>`** (Sol 03 round 3 #6). Serde reads a struct, or an internally tagged enum, from an array of its fields in order, so `serde_json::from_value` would accept `[["task.update",[1]]]` as wake entries. `Inbound::OBJECTS` lists the JSON pointers (`*` for any element) where the spec has an object; `decode` checks them, then deserializes with the failing path. 03 implements `Inbound` for the manifests, every B.2 params type and the dry-run types; types added later (07a's `Dev*` params, 10a's owner params) implement it too and are decoded the same way. Payloads, schemas, examples and `data` are not searched.
+**Decoding from outside goes through `bkbus_proto::decode::<T: Inbound>(&Value) -> Result<T, DecodeError { path, message }>`** (Sol 03 round 3 #6). Serde reads a struct, or an internally tagged enum, from an array of its fields in order, so `serde_json::from_value` would accept `[["task.update",[1]]]` as wake entries. `Inbound::OBJECTS` lists the JSON pointers (`*` for any element) where the spec has an object; `decode` checks them, then deserializes with the failing path. 03 implements `Inbound` for the manifests, every B.2 params type, `Notification` (07b decodes hosted `notify` with it), `Envelope` (bridges, M2) and the dry-run types; types added later (07a's `Dev*` params, 10a's owner params) implement it too and are decoded the same way. Payloads, schemas, examples and `data` are not searched.
 
 ```rust
 pub enum ErrorCode { UnsupportedVersion, NotPaired, IdentityMismatch, NotPermitted, NotGranted, PolicyForbids,
@@ -571,7 +571,7 @@ pub struct ShownHashes(pub Value);                              // canonical obj
 pub struct DevDecision { pub request_id: String, pub approve: bool, pub rows: Vec<DevRowDecision> }
 pub struct DevRowDecision { pub index: usize, pub shown: ShownHashes }
 pub struct DevDecideResult { pub applied: Vec<usize>, pub stale: Vec<usize> /* nothing written for them */, pub activated: Vec<String> /* automation IDs */ }
-pub struct DevConfirmPairingParams { pub pairing_id: String, pub code: String, pub approve: bool }   // owner-socket params (10b Task 2 adds them here)
+pub struct DevConfirmPairingParams { pub pairing_id: String, pub code: String, pub approve: bool, pub local_name: Option<String> }   // owner-socket params (10b Task 2 adds them here); localName optional
 pub struct DevActivateActionParams { pub notification_id: String, pub action_id: String }
 pub enum Resume { Bus, Automation { id: String }, Participant { id: String }, Listener { grantee: String, listener_id: String } }  // #[serde(tag = "what")]
 pub struct InboxEntry { pub notification_id: String, pub notifier: String, pub title: String, pub body: Option<String>, pub actions: Vec<Value>,

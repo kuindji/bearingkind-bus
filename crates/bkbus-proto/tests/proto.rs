@@ -425,3 +425,65 @@ fn dry_run_result_shape() {
     let r: DryRunResult = decode(&answer).unwrap();
     assert_eq!(r.result, Some(DryRunHandlerResult::CollectAnswer(Value::Null)));
 }
+
+#[test]
+fn envelope_has_full_trace_and_signature() {
+    // §7.1's example, as the bus holds it.
+    let v = json!({
+        "id": "01JEXAMPLE7Q4Z9V5W6X7Y8Z9A0", "topic": "com.bearingkind.gmailtray/mail.received", "schemaVersion": 1,
+        "mode": "dispatch", "source": {"node": "n_7f3a", "participant": "com.bearingkind.gmailtray", "verified": true},
+        "time": "2026-12-05T11:40:02.113Z", "expiresAt": "2026-12-05T11:55:02.113Z",
+        "trace": {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "generation": "g_01JEXAMPLE", "causedBy": null, "hops": 0, "chain": []},
+        "payload": {}, "signature": null
+    });
+    let e: Envelope = decode(&v).unwrap();
+    assert_eq!(serde_json::to_value(&e).unwrap(), v, "causedBy and signature are written as null");
+    let mut chained = v.clone();
+    chained["trace"]["chain"] = json!([{"grantee": "owner/agent-tasks", "listenerId": "main"}]);
+    decode::<Envelope>(&chained).unwrap();
+    let mut no_sig = v;
+    no_sig.as_object_mut().unwrap().remove("signature");
+    assert!(decode::<Envelope>(&no_sig).is_err());
+}
+
+#[test]
+fn notification_is_closed() {
+    let ok = json!({"title": "t", "actions": [{"id": "a", "label": "A"}], "data": {"any": [1]}});
+    decode::<Notification>(&ok).unwrap();
+    let mut extra = ok.clone();
+    extra["sound"] = json!(true);
+    assert!(decode::<Notification>(&extra).is_err());
+    let mut extra = ok.clone();
+    extra["actions"][0]["url"] = json!("x");
+    assert!(decode::<Notification>(&extra).is_err());
+    let mut positional = ok;
+    positional["actions"][0] = json!(["a", "A"]);
+    assert_eq!(decode::<Notification>(&positional).unwrap_err().path, "/actions/0");
+    assert!(decode::<Notification>(&json!(["t"])).is_err());
+}
+
+#[test]
+fn judgement_forms() {
+    let j = |v: Value| serde_json::from_value::<CallJudgement>(v);
+    assert_eq!(j(json!("would-accept")).unwrap(), CallJudgement::WouldAccept);
+    assert!(matches!(j(json!({"refused": "not-granted"})).unwrap(), CallJudgement::Refused(c) if c == "not-granted"));
+    assert!(j(json!(["not-granted"])).is_err(), "positional refusal");
+    assert!(j(json!("accepted")).is_err());
+    assert!(j(json!({"refused": "x", "extra": 1})).is_err());
+}
+
+#[test]
+fn pointer_keys_are_escaped() {
+    // RFC 6901: `~` is `~0`, `/` is `~1`.
+    let m = json!({"manifestVersion": 1, "id": "a.b", "name": "n", "version": "1", "description": "d",
+                   "topics": [{"name": "t", "mode": "dispatch", "schemaVersion": 1, "schema": {}, "doc": "d",
+                               "views": {"a/b~c": 5}}]});
+    let e = decode::<Manifest>(&m).unwrap_err();
+    assert_eq!(e.path, "/topics/0/views/a~1b~0c", "{e}");
+}
+
+#[test]
+fn durations_cover_json_integers() {
+    let p: PublishParams = decode(&json!({"topic": "a.b/c", "schemaVersion": 1, "payload": {}, "expiresInMs": 4294967296u64})).unwrap();
+    assert_eq!(p.expires_in_ms, Some(4294967296));
+}

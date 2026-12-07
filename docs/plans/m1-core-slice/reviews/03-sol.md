@@ -55,3 +55,22 @@ Target: the round-2 fixes, `924314d..d4152ee`, with the whole unit in the workin
 7. **Medium, accepted. `result: null` and a positional result.** `DryRunResult.result` is typed when present (`result: null` is an error), and `/result` is an object position. Test: `dry_run_result_shape` (also a would-accept and a refused call; `/calls/*/result` is not an object position, since `"would-accept"` is a string).
 
 Fixes: commit "03: Sol round 3 fixes".
+
+## Round 4 dispositions
+
+Target: the round-3 fixes, `d4152ee..40dcf6f`, with the whole unit in the working tree. Sol confirmed the ZIP ancestor check and the bounded marker read, the sanitized keys and the shared reserved list, `DryRunSource`, and the object checks on the documented component and owner routes; the fixture hashes and 0008 found no new mismatch. Its report is `reviews/03-sol-round4.md`. Claude checked each finding. All ten are accepted.
+
+1. **High, accepted. `--local-name` stopped at the owner socket.** `DevConfirmPairingParams` (00, 10b) gains `local_name: Option<String>`, and `dev_confirm_pairing` forwards it. New 10b test `confirm_pairing_local_name`, through the CLI and the owner socket.
+2. **High, accepted. The stored keys could describe a name not shown.** A re-pair after removal now sets the names approved at that pairing: `restore_participant(id, approved_name, local_name, &keys)` (04, 08b), so the stored keys are always those of the shown name. 07a's `ParticipantView` carries `local_name` and `shown_name()`, and 10a's catalogue forms both show it. 04's `rebind_within_30_days_clears_tombstone` pins the old name freed and the new name held.
+3. **High, accepted. Activation did not re-check names.** 07a's deciding turn now re-checks every activating member's name like the proposal check (reserved, collision with current shown names and with the other activating members); a collision refuses the decision with nothing written.
+4. **High, accepted. `docsUrl` still rejected valid authorities.** The written host is now parsed alone by the WHATWG host parser (`url::Host::parse`: IDNA, IPv4 and IPv6 forms) and must equal the URL's host; the port is any decimal digit string naming the URL's port. The test list accepts `bücher.example`, `:000443` and `[::1]:8443` and still refuses userinfo, a second port, an unterminated IPv6 literal, an empty authority and the backslash cases. Hosts that differ only in notation (`%64ocs`, `0x7f.1`) now pass: they open the host they denote.
+5. **High, accepted. Wire durations stopped at `u32`.** `PublishParams.expiresInMs`, `CollectParams.timeoutMs`, `PipeParams.timeoutMs` and `HostCall::Publish.expires_in_ms` (`bkbus-types`, 00) are `u64`. 07b clamps before any arithmetic. Test: `durations_cover_json_integers`.
+6. **High, accepted. `Envelope` carried the projected trace.** `Envelope.trace` is now `EnvelopeTrace { traceId, generation, causedBy, hops, chain: [ChainEntry] }`, and `signature` is always written (`null` unless bridged); `EnvelopeSource`, `Envelope` and the trace are closed. 07b builds it so, and the projection to `DeliveredEnvelope` is unchanged. Test: `envelope_has_full_trace_and_signature` (§7.1's example round-trips exactly).
+7. **High, accepted. `Notification` was open, with no hosted decoder.** `Notification` and `NotificationButton` have `deny_unknown_fields`, as 00 already listed. `Notification` implements `Inbound`, and 07b decodes hosted `notify` with `decode::<Notification>`. Test: `notification_is_closed`.
+8. **High, accepted. Export could merge case-distinct paths.** Bundle paths stay case-sensitive (§9.5). 10b's export writes into a fresh staging directory with `create_new`, reads it back and compares the bundle hash, then renames it into place; any collision fails with nothing at `--out`. New 10b test `export_refuses_case_collision`.
+9. **Medium, accepted. A positional refusal decoded.** `CallJudgement` takes the string `"would-accept"` or an object; anything else is refused. Test: `judgement_forms`.
+10. **Low, accepted. Unescaped pointer keys.** Both the object check and serde's path use RFC 6901 escaping. Test: `pointer_keys_are_escaped` (`/topics/0/views/a~1b~0c`).
+
+Sol also noted that the marker test declared a non-zero size and never reached the read. It now uses a deflated `d/` whose sizes say 0 and whose mode says directory; the bounded read rejects it.
+
+Fixes: commit "03: Sol round 4 fixes".

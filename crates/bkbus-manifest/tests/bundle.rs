@@ -241,11 +241,15 @@ fn zip_directory_markers_are_plain() {
     w.add_directory("a/b/", opts(CompressionMethod::Stored)).unwrap();
     let msg = rejected(from_zip(&w.finish().unwrap().into_inner()));
     assert!(msg.contains("both a file and a directory"), "{msg}");
-    // A directory entry holds no data.
-    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
-    w.start_file("d/", opts(CompressionMethod::Stored)).unwrap();
-    w.write_all(b"x").unwrap();
-    rejected(from_zip(&w.finish().unwrap().into_inner()));
+    // A directory entry holds no data, even when its header says size 0:
+    // a deflated "d/" with data, its uncompressed size rewritten to 0, gets
+    // past the header checks and is caught by the read.
+    let mut lied = lie_about_sizes(zip_of(&[("d/", b"xxxxxxxx")], CompressionMethod::Deflated), 0);
+    // Directory mode in the central header's external attributes (PK\x01\x02, +38, high 16 bits).
+    let c = lied.windows(4).position(|w| w == [0x50, 0x4b, 0x01, 0x02]).unwrap();
+    lied[c + 38..c + 42].copy_from_slice(&(0o040755u32 << 16).to_le_bytes());
+    let msg = rejected(from_zip(&lied));
+    assert!(msg.contains("holds data") || msg.contains("larger than its declared"), "the read must catch it: {msg}");
 }
 
 #[test]

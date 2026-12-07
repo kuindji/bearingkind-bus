@@ -36,8 +36,8 @@ fn require(v: &Value, pattern: &[&str], at: &str) -> Result<(), DecodeError> {
     };
     let children: Vec<(String, &Value)> = match (v, *first) {
         (Value::Array(a), "*") => a.iter().enumerate().map(|(i, x)| (i.to_string(), x)).collect(),
-        (Value::Object(m), "*") => m.iter().map(|(k, x)| (k.clone(), x)).collect(),
-        (Value::Object(m), key) => m.get(key).map(|x| vec![(key.to_owned(), x)]).unwrap_or_default(),
+        (Value::Object(m), "*") => m.iter().map(|(k, x)| (escape(k), x)).collect(),
+        (Value::Object(m), key) => m.get(key).map(|x| vec![(escape(key), x)]).unwrap_or_default(),
         _ => Vec::new(), // a wrong container is reported by the deserializer
     };
     for (k, x) in children {
@@ -62,6 +62,11 @@ pub fn decode<T: Inbound>(v: &Value) -> Result<T, DecodeError> {
     serde_path_to_error::deserialize(v).map_err(|e| DecodeError { path: pointer(e.path()), message: e.into_inner().to_string() })
 }
 
+/// One JSON pointer reference token (RFC 6901).
+fn escape(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
 /// The serde path as a JSON pointer (RFC 6901), the form `require` reports.
 fn pointer(path: &serde_path_to_error::Path) -> String {
     use serde_path_to_error::Segment;
@@ -71,7 +76,7 @@ fn pointer(path: &serde_path_to_error::Path) -> String {
             Segment::Seq { index } => out.push_str(&format!("/{index}")),
             Segment::Map { key } => {
                 out.push('/');
-                out.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                out.push_str(&escape(key));
             }
             Segment::Enum { .. } | Segment::Unknown => {}
         }
@@ -84,6 +89,7 @@ macro_rules! inbound {
 }
 
 use crate::catalogue::{DryRunInput, DryRunResult};
+use crate::envelope::{Envelope, Notification};
 use crate::manifest::{AutomationManifest, Manifest};
 use crate::wire::*;
 
@@ -106,6 +112,10 @@ inbound! {
     PipeParams => [""];
     WakeParams => [""];
     NotifyParams => ["", "/notification", "/notification/actions/*"];
+    // Hosted code's `notify` (07b decodes the host call's JSON text with `decode`).
+    Notification => ["", "/actions/*"];
+    // From a bridge (§14.2, M2).
+    Envelope => ["", "/source", "/trace", "/trace/chain/*"];
     AckParams => [""];
     KvKeyParams => [""];
     KvSetParams => [""];

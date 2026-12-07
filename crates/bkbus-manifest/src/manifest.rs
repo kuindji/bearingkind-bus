@@ -417,57 +417,42 @@ fn validate_launch(id: &str, launch: &Launch) -> Result<(), BusError> {
 }
 
 /// `docsUrl` (Appendix C: https only). The string is kept as written (it is
-/// in the content hash), so it must read the way a browser opens it: no
-/// spaces, controls or backslashes (WHATWG parsing turns `\` into `/`), and
-/// an authority written as `host[:port]` whose host the parser takes as
-/// written: an ASCII domain name (letters, digits, `-`, `.`; compared without
-/// case), a dotted IPv4 address, or a bracketed IPv6 address (compared as an
-/// address). So userinfo, percent-encoding, IDNA and numeric-host repairs,
-/// which make the shown host differ from the opened one, are refused.
+/// in the content hash), so it must open the host it shows: no spaces,
+/// controls or backslashes (WHATWG parsing turns `\\` into `/`), and the
+/// authority as written must be `host[:port]`, where the host, parsed on its
+/// own by the WHATWG host parser (IDNA, IPv4 and IPv6 forms), is the host of
+/// the whole URL, and the port is a decimal number naming the URL's port.
+/// So userinfo, and every other repair that makes the written authority
+/// differ from the opened one, is refused; `bücher.example`,
+/// `[2001:0db8::1]` and `:000443` are fine.
 fn docs_url_ok(url: &str) -> bool {
-    use std::net::Ipv6Addr;
-    use url::Host;
     if url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
         return false;
     }
     let Some(rest) = url.strip_prefix("https://") else { return false };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let (host, port) = match authority.strip_prefix('[') {
-        Some(v6) => match v6.split_once(']') {
-            Some((h, "")) => (h, None),
-            Some((h, p)) => match p.strip_prefix(':') {
-                Some(p) => (h, Some(p)),
-                None => return false,
-            },
-            None => return false,
-        },
-        None => match authority.rsplit_once(':') {
-            Some((h, p)) => (h, Some(p)),
-            None => (authority, None),
-        },
+    // The port follows the last `:` outside an IPv6 literal.
+    let host_end = authority.rfind(']').map_or(0, |i| i + 1);
+    let (host, port) = match authority[host_end..].find(':') {
+        Some(i) => (&authority[..host_end + i], Some(&authority[host_end + i + 1..])),
+        None => (authority, None),
     };
     let port = match port {
-        Some(p) if !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) => match p.parse::<u16>() {
-            Ok(n) => Some(n),
-            Err(_) => return false,
-        },
+        None => 443,
+        Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            match p.trim_start_matches('0').parse::<u32>() {
+                Ok(n) if n <= u16::MAX as u32 => n as u16,
+                Err(_) if p.bytes().all(|b| b == b'0') => 0,
+                _ => return false,
+            }
+        }
         Some(_) => return false,
-        None => None,
     };
     let Ok(parsed) = url::Url::parse(url) else { return false };
-    if parsed.scheme() != "https" || parsed.port_or_known_default() != Some(port.unwrap_or(443)) {
-        return false;
-    }
-    match parsed.host() {
-        Some(Host::Domain(d)) => {
-            !host.is_empty()
-                && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
-                && d.eq_ignore_ascii_case(host)
-        }
-        Some(Host::Ipv4(a)) => a.to_string() == host,
-        Some(Host::Ipv6(a)) => authority.starts_with('[') && host.parse::<Ipv6Addr>() == Ok(a),
-        None => false,
-    }
+    let Ok(written) = url::Host::parse(host) else { return false };
+    parsed.scheme() == "https"
+        && parsed.port_or_known_default() == Some(port)
+        && parsed.host().map(|h| h.to_owned()) == Some(written)
 }
 
 /// Validates a participant manifest and its bundle (Task 5 of unit 03).
