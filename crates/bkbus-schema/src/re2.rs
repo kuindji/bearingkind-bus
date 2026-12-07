@@ -35,6 +35,8 @@ const POSIX: &[&str] = &[
     "space", "upper", "word", "xdigit",
 ];
 
+use std::collections::{HashMap, HashSet};
+
 use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, HirKind};
 use regex_syntax::utf8::Utf8Sequences;
 
@@ -57,6 +59,7 @@ pub(crate) fn translate(pattern: &str) -> Result<Translated, String> {
         depth: 0,
         directive: false,
         fold: false,
+        items: HashMap::new(),
     };
     let (weight, product) = p.alternation()?;
     if p.pos < p.chars.len() {
@@ -89,6 +92,9 @@ struct Parser {
     directive: bool,
     /// Whether `(?i)` is in effect at the cursor.
     fold: bool,
+    /// The sets of named class items (Perl, POSIX and Unicode classes) by
+    /// spelling, negation and folding, so a repeated item is computed once.
+    items: HashMap<(String, bool, bool), ClassUnicode>,
 }
 
 /// A parsed construct: its weight, and the largest product of counted
@@ -423,7 +429,7 @@ impl Parser {
                 let at = self.out.len();
                 self.out
                     .push_str(&format!("[{}{chars}]", if neg { "^" } else { "" }));
-                let set = self.item(rust_set(&format!("[{chars}]")), neg);
+                let set = self.named_item(&format!("[{chars}]"), neg);
                 return Ok(self.finish_class(at, &set));
             }
             // A group, so a repetition after it (`\b{2}`, as in RE2) never
@@ -433,8 +439,8 @@ impl Parser {
             'A' | 'z' => self.out.push_str(&format!("\\{c}")),
             'p' | 'P' => {
                 let at = self.out.len();
-                let (set, neg) = self.unicode_class(c == 'P')?;
-                let set = self.item(set, neg);
+                let (name, neg) = self.unicode_class(c == 'P')?;
+                let set = self.named_item(&name, neg);
                 return Ok(self.finish_class(at, &set));
             }
             _ => {
@@ -506,9 +512,9 @@ impl Parser {
     }
 
     /// `\pX`, `\p{Name}`, `\p{^Name}` (and `\P…`); the cursor is after `p`/`P`.
-    /// Writes the class and returns its positive set and whether it is
-    /// negated.
-    fn unicode_class(&mut self, negated: bool) -> Result<(ClassUnicode, bool), String> {
+    /// Writes the class and returns its positive spelling (`\p{Name}`) and
+    /// whether it is negated.
+    fn unicode_class(&mut self, negated: bool) -> Result<(String, bool), String> {
         let (mut neg, name) = if self.eat('{') {
             let mut n = String::new();
             while let Some(c) = self.peek() {
@@ -551,28 +557,30 @@ impl Parser {
                 .out
                 .push_str(&format!("\\{}{{{name}}}", if neg { 'P' } else { 'p' })),
         }
-        let set = match name.as_str() {
-            "Cs" => ClassUnicode::empty(),
-            "C" => {
-                let mut c = rust_set(r"\p{Cc}");
-                c.union(&rust_set(r"\p{Cf}"));
-                c.union(&rust_set(r"\p{Co}"));
-                c
-            }
-            _ => rust_set(&format!("\\p{{{name}}}")),
-        };
-        Ok((set, neg))
+        Ok((format!("\\p{{{name}}}"), neg))
     }
 
-    /// One item of a class: its set, case-folded under `(?i)` and then
-    /// negated if it is, as RE2 and Rust build items.
-    fn item(&self, mut set: ClassUnicode, negated: bool) -> ClassUnicode {
+    /// A named class item, given by its positive spelling (`\p{L}`, `[0-9]`,
+    /// `[[:alpha:]]`): its set, case-folded under `(?i)` and then negated if
+    /// it is, as RE2 and Rust build items.
+    fn named_item(&mut self, positive: &str, negated: bool) -> ClassUnicode {
+        let key = (positive.to_owned(), negated, self.fold);
+        if let Some(set) = self.items.get(&key) {
+            return set.clone();
+        }
+        let mut set = match positive {
+            // RE2's `C` is Cc, Cf, Co and Cs; nothing in UTF-8 is a `Cs`.
+            r"\p{Cs}" => ClassUnicode::empty(),
+            r"\p{C}" => rust_set(r"[\p{Cc}\p{Cf}\p{Co}]"),
+            _ => rust_set(positive),
+        };
         if self.fold {
             fold(&mut set);
         }
         if negated {
             set.negate();
         }
+        self.items.insert(key, set.clone());
         set
     }
 
@@ -598,7 +606,11 @@ impl Parser {
         if negated {
             self.out.push('^');
         }
-        let mut set = ClassUnicode::empty();
+        // Characters and ranges, folded together at the end; named items once
+        // each, folded and negated on their own.
+        let mut plain: Vec<ClassUnicodeRange> = Vec::new();
+        let mut named: Vec<ClassUnicode> = Vec::new();
+        let mut seen: HashSet<(String, bool)> = HashSet::new();
         let mut first = true;
         loop {
             let Some(c) = self.peek() else {
@@ -625,7 +637,9 @@ impl Parser {
                         "[[:{}]",
                         text.trim_start_matches("[:^").trim_start_matches("[:")
                     );
-                    set.union(&self.item(rust_set(&positive), neg));
+                    if seen.insert((positive.clone(), neg)) {
+                        named.push(self.named_item(&positive, neg));
+                    }
                     continue;
                 }
                 return self.err("unescaped `[` in a bracket class");
@@ -647,13 +661,18 @@ impl Parser {
                         } else {
                             self.out.push_str(chars);
                         }
-                        set.union(&self.item(rust_set(&format!("[{chars}]")), neg));
+                        let positive = format!("[{chars}]");
+                        if seen.insert((positive.clone(), neg)) {
+                            named.push(self.named_item(&positive, neg));
+                        }
                         continue;
                     }
                     Some(k @ ('p' | 'P')) => {
                         self.pos += 2;
                         let (positive, neg) = self.unicode_class(k == 'P')?;
-                        set.union(&self.item(positive, neg));
+                        if seen.insert((positive.clone(), neg)) {
+                            named.push(self.named_item(&positive, neg));
+                        }
                         continue;
                     }
                     _ => {}
@@ -680,13 +699,20 @@ impl Parser {
                 push_class_char(&mut self.out, lo);
                 self.out.push('-');
                 push_class_char(&mut self.out, hi);
-                set.union(&self.item(range(lo, hi), false));
+                plain.push(ClassUnicodeRange::new(lo, hi));
             } else {
                 push_class_char(&mut self.out, lo);
-                set.union(&self.item(range(lo, lo), false));
+                plain.push(ClassUnicodeRange::new(lo, lo));
             }
         }
         self.out.push(']');
+        let mut set = ClassUnicode::new(plain);
+        if self.fold {
+            fold(&mut set);
+        }
+        for item in &named {
+            set.union(item);
+        }
         if negated {
             set.negate();
         }
@@ -969,6 +995,22 @@ mod tests {
         assert_eq!(weight(r"\W"), 1);
         assert_eq!(weight(r"(?i)\W"), 2);
         assert_eq!(weight(r"(?i)\w"), 1);
+    }
+
+    #[test]
+    fn repeated_class_items_are_computed_once() {
+        // Automated security review: a class repeating a named item weighs
+        // what one item weighs, so the work must not grow per repetition.
+        let started = std::time::Instant::now();
+        for p in [r"\p{L}", r"\P{L}", r"\W", "[:^alpha:]"] {
+            let class = format!("(?i)[{}a-z]", p.repeat(60_000 / p.len()));
+            assert!(translate(&class).is_ok(), "{p}");
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
