@@ -546,3 +546,14 @@ Target: `a4f8cff..b25f261`. Sol confirmed the slot-adding rule, promotion after 
 5. **Medium · later unit, pre-existing, accepted. The install audit had no changed files.** `manifest.installed` carries `changedFiles {added, changed, removed}` from the old and new path-hash maps, computed before the old bundle is released. Test `install_audit_lists_changed_files`.
 
 Fixes: commit "03: Sol round 38 fixes".
+
+## Round 39 dispositions
+
+Target: `b25f261..9e88b66`. Sol confirmed the masked `not-granted` test, the wake socket cases in 09, the independent example comparison and `changedFiles`; frozen hashes and 0008 unchanged. Its report is `reviews/03-sol-round39.md`. Claude checked each finding. All four are accepted.
+
+1. **High · unit 03, accepted. Registration did not count `Review` rows.** One predicate, `RequestState::is_open()` (04: `Pending`, `WaitingObject`, `Forbidden`, `Review`), serves registration, proposal admission, `reopen_request`, promotion and listing; registration counts the requests open after the install plus deferred ones. Gap #74 names the predicate. Test `reregister_at_cap_counts_review`.
+2. **High · unit 03, accepted. A second suspension reopened a declined request.** A suspension leaves a request with an unexpired decline `Declined`; at the decline's expiry Tick resolves it against the current target and the surviving suspended grant. Test `second_suspension_keeps_decline`.
+3. **Medium · later unit, pre-existing, accepted. A malformed `manifest.id` was an identity mismatch.** Step 4 checks presence, type and `ParticipantId` grammar first (`InvalidManifest`), then compares. Test `malformed_manifest_id_is_invalid_manifest`.
+4. **Medium · later unit, pre-existing, accepted. 00 said contract changes fail in-flight wakes.** It now matches 09 and gap #56: held and re-offer-pending wakes fail; a sent delivery finishes.
+
+Fixes: commit "03: Sol round 39 fixes".

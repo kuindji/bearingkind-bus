@@ -454,6 +454,7 @@ fn open_proposals(&self) -> Result<Vec<ProposalRow>, StoreError>;               
 ```rust
 pub struct GrantRow { pub grant_id: String, pub grant: bkbus_proto::Grant, pub approved_contract_hash: Option<Hash>,
     pub suspended_reason: Option<String>, pub suspended_until_ms: Option<i64>, pub expires_at_ms: Option<i64> }
+impl RequestState { pub fn is_open(self) -> bool /* Pending | WaitingObject | Forbidden | Review: the one predicate for an occupied pending slot (spec-gaps #74) */; }
 pub enum RequestState { Pending, WaitingObject, Forbidden, Approved, Declined, Deferred /* over the pending cap, not listed, promoted as slots open (spec-gaps #74) */, Review /* its grant is suspended and awaits the owner: an open slot, listed as SuspendedForReview or Incompatible */ }   // Declined: the owner's disposition, kept with the 30-day decline memory
 pub struct GrantRevisionRow { pub grant_id: String, pub revision: u32, pub grant: bkbus_proto::Grant, pub approved_contract_hash: Option<Hash>,
     pub expires_at_ms: Option<i64>, pub written_at_ms: i64 }
