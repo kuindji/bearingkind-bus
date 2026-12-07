@@ -467,3 +467,17 @@ Target: `fb3879f..c9e430b`. Sol confirmed the view-and-field resolution before t
 5. **Medium · later unit, pre-existing, accepted. The status test compared enums to strings.** It uses `AutomationState::Proposed` and `catalogue::RowState::Pending`.
 
 Fixes: commit "03: Sol round 32 fixes".
+
+## Round 33 dispositions
+
+Target: `c9e430b..de9588a`. Sol confirmed the resolved-row cap, the atomic request replacement, `fx` staging for §17.1 and the status test's enums; no finding in the crates, fixtures or 0008. Its report is `reviews/03-sol-round33.md`. Claude checked each finding. All seven are accepted; #2 is resolved by an explicit rule (gap #74) rather than a new queue state.
+
+1. **High · unit 03, accepted. Dropping a request erased its decline.** Obsolete request rows are deleted but their `request_declines` stay until they expire (§11.3). Test `dropped_and_readded_decline_still_suppressed`.
+2. **High · unit 03, accepted (as gap #74). Revocation could push the queue past 64.** Claude's reading: §13.7's cap bounds what a grantee submits; a request the owner's revocation or an expiry returns is listed even past the cap, bounded by the grants the owner approved, and the grantee's next submission counts all of them. A hidden overflow state would add a fourth place requests can sit for no protective gain. Test `revoked_request_returns_past_full_queue`.
+3. **High · unit 03, accepted. 11 Task 6 still copied whole fixture directories.** Sol verified the hash change. `writeAutomation` goes through `fx()` and asserts `expected.json`, for both `starred-to-task` and the probe.
+4. **Medium · unit 03, accepted. 00 and 07b still enumerated suspension reasons.** All three places state the reason-independent rule; 07b's test expects step 8 for an incompatible request under any suspension reason and step 7 for a compatible one.
+5. **High · later unit, pre-existing, accepted. A revoked incompatible grant made its request approvable.** `Incompatible` covers a `wake` request with no grant whose explicit `entryVersions` share no schema hash with the active entry. Test `revoked_incompatible_grant_request_stays_incompatible`.
+6. **High · later unit, pre-existing, accepted. Removal suspensions never ended.** Tick deletes a `removed` suspension past `suspended_until_ms` while the target is absent; until then restoration and `wake_allocation` ignore it. Tests `removal_suspension_expires_after_30_days`, `late_restore_ignores_expired_removal_suspension`.
+7. **Medium · later unit, pre-existing, accepted. A decline marked every row declined.** The version's decline is recorded in `automation_versions.state`; only the named rows become `Declined`. Test `decline_identifies_row_in_status`.
+
+Fixes: commit "03: Sol round 33 fixes".

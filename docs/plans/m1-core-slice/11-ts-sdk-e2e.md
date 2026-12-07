@@ -444,7 +444,7 @@ test("§17.4 an agent connects two apps", async () => {
   const sum = await agent.run("catalogue","--summary");
   assert.ok(sum.participants.some(p => p.topics.some(t => t.name === "com.bearingkind.gmailtray/mail.starred")));
   const topic = (await agent.run("catalogue","--topic","com.bearingkind.gmailtray/mail.starred")).participants[0].topics[0];
-  const dir = await agent.writeAutomation("starred-to-task");      // copies the fixture into a temp dir, as an agent would write it
+  const dir = await agent.writeAutomation("starred-to-task");      // fx(): the bundle-rule files only, into a temp dir, as an agent would write it; the proposal's contentHash is asserted against expected.json
   assert.equal((await agent.run("automation","check", dir)).ok, true);
   const ex = await agent.writeFile("example-1.json", { kind: "event", topic: topic.name, payload: topic.examples[0] });
   const dry = await agent.run("automation","test", dir, "--event", ex);
@@ -465,7 +465,7 @@ test("§17.4 an agent connects two apps", async () => {
   assert.deepEqual(w.payload, { title: "Re: invoice", notes: "Gmail thread t_1" });
 });
 test("§17.4 the handler never receives fromAddress", async () => {   // §7.2 field subset, on the real path
-  // propose starred-to-task-probe the same way, approve with the driver, publish one starred mail
+  // propose starred-to-task-probe the same way (writeAutomation, so through fx() and its expected.json), approve with the driver, publish one starred mail
   assert.equal((await tt.nextWake(5000)).payload.notes, "subject,threadId");
 });
 ```
