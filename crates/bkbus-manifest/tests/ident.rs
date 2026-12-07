@@ -108,8 +108,13 @@ fn skeleton_folds_confusables() {
     // comma below.
     assert!(name_keys("\u{00C7}\u{031B}").collides(&name_keys("c\u{031B}\u{0326}")));
     assert!(name_keys("c\u{031B}\u{0326}").collides(&name_keys("\u{00C7}\u{031B}")));
-    // A unit with too many case-form combinations fails closed: U+0345 (a
-    // combining mark with upper- and lowercase forms) stacked on one letter.
+    // A starter the skeleton deletes (U+034F) is no boundary (Sol 03 round 27 #1).
+    assert!(name_keys("\u{00C7}\u{034F}\u{031B}").collides(&name_keys("c\u{031B}\u{0326}")));
+    assert!(name_keys("c\u{031B}\u{0326}").collides(&name_keys("\u{00C7}\u{034F}\u{031B}")));
+    assert!(!name_keys("Tasile").collides(&name_keys("Tafile")));
+    // A unit with too many case-form combinations is refused like a reserved
+    // name (fails closed; spec-gaps #73): U+0345 (a combining mark with upper-
+    // and lowercase forms) stacked on one letter.
     let stacked = format!("Notes{}", "\u{0345}".repeat(12));
     assert!(name_keys(&stacked).collides(&name_keys("Anything")));
     assert!(is_reserved_name(&stacked));

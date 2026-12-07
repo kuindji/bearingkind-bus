@@ -173,11 +173,21 @@ pub fn name_keys(s: &str) -> NameKeys {
     // Units: a starter with the combining marks after it. A skeleton can
     // change a mark's combining class, and canonical ordering then moves it,
     // but never past a starter, so a unit is the smallest piece whose
-    // skeleton does not depend on its neighbours (Sol 03 round 26 #1).
+    // skeleton does not depend on its neighbours (Sol 03 round 26 #1). A
+    // character is a boundary only if it stays a starter after mapping: every
+    // case form's piece is non-empty and begins with a starter. One the
+    // skeleton deletes (a default-ignorable such as U+034F) or turns into a
+    // mark joins the unit before it (Sol 03 round 27 #1).
+    let boundary = |c: char| {
+        canonical_combining_class(c) == 0
+            && case_forms(c).iter().all(|v| {
+                skeleton(&fold(&skeleton(v))).chars().next().is_some_and(|f| canonical_combining_class(f) == 0)
+            })
+    };
     let mut units: Vec<Vec<char>> = Vec::new();
     for c in shown.nfd() {
         match units.last_mut() {
-            Some(u) if canonical_combining_class(c) != 0 => u.push(c),
+            Some(u) if !boundary(c) => u.push(c),
             _ => units.push(vec![c]),
         }
     }

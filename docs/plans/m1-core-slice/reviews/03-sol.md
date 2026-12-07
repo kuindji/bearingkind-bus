@@ -384,4 +384,20 @@ Fixes: commit "03: Sol round 26 fixes".
 
 ## Automated security review after round 26
 
-The commit security review flagged `unit_forms`' fallback (medium): past 256 case-form combinations a unit fell back to four whole-unit forms, comparing fewer forms than the rule promises, so a name could stack case-variant marks to slip past the uniqueness and reserved-name checks. Accepted. The fallback is gone: such a unit marks the name `overlong`, and an overlong name collides with every name (an automation is refused, a participant is asked for a local name). Gap #73 says so. Test: `Notes` with twelve U+0345 marks collides with an unrelated name and is reserved. Commit "03: name check fails closed on over-long units".
+The commit security review flagged `unit_forms`' fallback (medium): past 256 case-form combinations a unit fell back to four whole-unit forms, comparing fewer forms than the rule promises, so a name could stack case-variant marks to slip past the uniqueness and reserved-name checks. Accepted. The fallback is gone: such a unit marks the name `overlong`, and an overlong name collides with every name (as amended in round 27 #2: it also counts as reserved, so it is refused at pairing and for automations). Gap #73 says so. Test: `Notes` with twelve U+0345 marks collides with an unrelated name and is reserved. Commit "03: name check fails closed on over-long units".
+
+## Round 27 dispositions
+
+Target: `5499179..ab73460`, and the follow-up `05a1891`. Sol confirmed the cedilla-and-horn pair, admission against installed or projected contracts, the stored proposal bundles, 10a's shared subscription check and unregister's effects. Its report is `reviews/03-sol-round27.md`. Claude checked each finding. All nine are accepted.
+
+1. **High · unit 03, accepted (code). A starter the skeleton deletes split a unit.** `Ç\u034F\u031B` / `c\u031B\u0326`: U+034F has combining class 0 but its skeleton is empty, so the marks around it still reorder. A character now starts a unit only if it stays a starter after mapping (every case form's piece non-empty and beginning with a starter); otherwise it joins the unit before it. Gap #73 says so. Test: the pair, both directions; it fails under the old boundary.
+2. **High · unit 03, accepted. The over-long rule cut off pairing's local-name path.** Rather than a third result, the plan makes the choice explicit: an unanalysable name is refused like a reserved name at pairing and for automations (08b step 3, gap #73), because its collisions cannot be computed; the local-name path is for computed collisions. The security-review entry above is amended to match.
+3. **High · unit 03, accepted. The proposal cap counted implicit subscriptions.** It counts only requests that need consent (not `Implicit`, not the `version` row). Test `own_topic_subscriptions_not_counted`.
+4. **High · unit 03, accepted. Turn C gave no hook for a topic version change.** Step (1) calls `on_topic_version(topic, Some(new))` for each changed own topic; the sibling-revision test asserts B's queued v1 event is dropped.
+5. **Medium · unit 03, accepted. Supersession promised approvable siblings.** Remaining members stay pending and their rows' eligibility is recomputed. Test `supersession_recomputes_sibling_rows`.
+6. **Medium · unit 03, accepted. `derive_requests` had no `band` source.** It derives from the submitted `bkbus_proto::Subscription` (with `band`) before storage, for proposal, `check` and the rechecks.
+7. **Medium · unit 03, accepted. Stored proposal bundles were never released.** Decline, supersession and activation (for the previous active version) call `release_bundle`, which keeps shared bundles. Test `declined_proposal_bundle_released`.
+8. **Medium · later unit, pre-existing, accepted. `unregister` left the active bundle.** It releases it in the same transaction. Tests for the last-reference and shared cases.
+9. **Medium · later unit, pre-existing, accepted. A lowered share in a group approval sent no `grantsChanged`.** Turn C queues it for every grantee whose grants changed in the turn, lowered shares included. Test `group_lowering_share_notifies`.
+
+Fixes: commit "03: Sol round 27 fixes".
