@@ -1,0 +1,200 @@
+//! Bundles (§9.5): a set of files by path, from a zip archive or from files,
+//! with the §9.5 limits and path rules, and the bundle hash.
+
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read};
+
+use bkbus_json::{Hash, canonical, sha256};
+use bkbus_proto::{BusError, ErrorCode};
+use serde_json::Value;
+
+use crate::ident::shown;
+
+/// The §9.5 limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleLimits {
+    /// The archive's own length.
+    pub max_compressed: u64,
+    /// The files' total length, declared and actual.
+    pub max_expanded: u64,
+    /// File entries; directory entries are not counted.
+    pub max_entries: usize,
+}
+
+impl Default for BundleLimits {
+    fn default() -> Self {
+        BundleLimits { max_compressed: 2 << 20, max_expanded: 4 << 20, max_entries: 256 }
+    }
+}
+
+/// The files of a bundle, by path. Paths sort in UTF-8 byte order (`String`'s order).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Bundle {
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+fn invalid(msg: impl Into<String>) -> BusError {
+    BusError::new(ErrorCode::InvalidBundle, msg)
+}
+
+const S_IFMT: u32 = 0o170000;
+const S_IFREG: u32 = 0o100000;
+
+/// The path rules of §9.5 and 00: UTF-8 (the caller has a `&str`), no
+/// leading `/`, no `\`, no empty, `.` or `..` segment, not under
+/// `.manifest/`, and no control character.
+fn check_path(path: &str) -> Result<(), BusError> {
+    let bad = |why: &str| Err(invalid(format!("bundle path {}: {why}", shown(path))));
+    if path.is_empty() {
+        return bad("empty");
+    }
+    if path.starts_with('/') {
+        return bad("absolute");
+    }
+    if path.contains('\\') {
+        return bad("contains a backslash");
+    }
+    if path.chars().any(char::is_control) {
+        return bad("contains a control character");
+    }
+    for seg in path.split('/') {
+        match seg {
+            "" => return bad("has an empty segment"),
+            "." | ".." => return bad("has a `.` or `..` segment"),
+            _ => {}
+        }
+    }
+    if path.starts_with(".manifest/") {
+        return bad("`.manifest/` is reserved for inline schemas (§6.4)");
+    }
+    Ok(())
+}
+
+impl Bundle {
+    /// Reads a zip archive under the §9.5 limits: the archive length, then the
+    /// central directory (entry count, declared expanded total, paths, entry
+    /// types, duplicates), then each file while counting the bytes actually
+    /// produced, stopping past `max_expanded`.
+    pub fn from_zip(bytes: &[u8], limits: &BundleLimits) -> Result<Bundle, BusError> {
+        if bytes.len() as u64 > limits.max_compressed {
+            return Err(invalid(format!(
+                "the archive is {} bytes; the limit is {}",
+                bytes.len(),
+                limits.max_compressed
+            )));
+        }
+        let mut archive =
+            zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| invalid(format!("not a zip archive: {e}")))?;
+        if archive.has_duplicate_names() {
+            return Err(invalid("the archive has duplicate entries"));
+        }
+
+        // Pass 1: the central directory only, nothing decompressed.
+        let mut entries: Vec<(usize, String)> = Vec::new();
+        let mut declared: u64 = 0;
+        for i in 0..archive.len() {
+            let f = archive.by_index_raw(i).map_err(|e| invalid(format!("entry {i}: {e}")))?;
+            let path = std::str::from_utf8(f.name_raw())
+                .map_err(|_| invalid(format!("entry {i}: the path is not UTF-8")))?
+                .to_owned();
+            if f.is_dir() {
+                continue;
+            }
+            check_path(&path)?;
+            if let Some(mode) = f.unix_mode() {
+                let kind = mode & S_IFMT;
+                if kind != 0 && kind != S_IFREG {
+                    return Err(invalid(format!("bundle path {}: not a regular file (a symlink?)", shown(&path))));
+                }
+            }
+            if f.encrypted() {
+                return Err(invalid(format!("bundle path {}: encrypted", shown(&path))));
+            }
+            entries.push((i, path));
+            if entries.len() > limits.max_entries {
+                return Err(invalid(format!("more than {} files", limits.max_entries)));
+            }
+            declared = declared.saturating_add(f.size());
+            if declared > limits.max_expanded {
+                return Err(invalid(format!("the files declare more than {} bytes", limits.max_expanded)));
+            }
+        }
+
+        // Pass 2: extract, counting the bytes actually written.
+        let mut files = BTreeMap::new();
+        let mut total: u64 = 0;
+        for (i, path) in entries {
+            let f = archive.by_index(i).map_err(|e| invalid(format!("bundle path {}: {e}", shown(&path))))?;
+            let remaining = limits.max_expanded - total;
+            let mut data = Vec::with_capacity(f.size().min(remaining) as usize);
+            f.take(remaining + 1)
+                .read_to_end(&mut data)
+                .map_err(|e| invalid(format!("bundle path {}: {e}", shown(&path))))?;
+            total += data.len() as u64;
+            if total > limits.max_expanded {
+                return Err(invalid(format!("the files expand to more than {} bytes", limits.max_expanded)));
+            }
+            if files.insert(path.clone(), data).is_some() {
+                return Err(invalid(format!("bundle path {}: duplicate entry", shown(&path))));
+            }
+        }
+        Bundle::checked(files)
+    }
+
+    /// The same path rules and size limits, for files that come without an
+    /// archive (an automation directory, the Owner UI, tests).
+    pub fn from_files(files: BTreeMap<String, Vec<u8>>, limits: &BundleLimits) -> Result<Bundle, BusError> {
+        if files.len() > limits.max_entries {
+            return Err(invalid(format!("more than {} files", limits.max_entries)));
+        }
+        let mut total: u64 = 0;
+        for (path, data) in &files {
+            check_path(path)?;
+            total = total.saturating_add(data.len() as u64);
+        }
+        if total > limits.max_expanded {
+            return Err(invalid(format!("the files hold more than {} bytes", limits.max_expanded)));
+        }
+        Bundle::checked(files)
+    }
+
+    /// Rules over the whole set: no path is both a file and a directory
+    /// (`a` and `a/b`), so every bundle can be written out as a directory.
+    fn checked(files: BTreeMap<String, Vec<u8>>) -> Result<Bundle, BusError> {
+        for path in files.keys() {
+            let mut at = 0;
+            while let Some(i) = path[at..].find('/') {
+                let dir = &path[..at + i];
+                if files.contains_key(dir) {
+                    return Err(invalid(format!("bundle path {} is both a file and a directory", shown(dir))));
+                }
+                at += i + 1;
+            }
+        }
+        Ok(Bundle { files })
+    }
+
+    /// The §9.5 bundle hash: SHA-256 over JCS of `[[path, lowercase hex
+    /// SHA-256(file)], …]`, sorted by path in UTF-8 byte order.
+    pub fn hash(&self) -> Hash {
+        let pairs: Vec<Value> = self
+            .files
+            .iter()
+            .map(|(p, b)| Value::Array(vec![Value::String(p.clone()), Value::String(sha256(b).to_string())]))
+            .collect();
+        sha256(canonical(&Value::Array(pairs)).as_bytes())
+    }
+
+    pub fn get(&self, path: &str) -> Option<&[u8]> {
+        self.files.get(path).map(Vec::as_slice)
+    }
+
+    pub fn files(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.files
+    }
+}
+
+/// The hash of a bundle with no files, `sha256("[]")`.
+pub fn empty_bundle_hash() -> Hash {
+    Bundle::default().hash()
+}
