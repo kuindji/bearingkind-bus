@@ -4,12 +4,15 @@
 
 mod check;
 mod compile;
+mod decimal;
 mod error;
 mod keywords;
 mod re2;
 mod resource;
 mod uri;
+mod validate;
 
 pub use compile::{CompiledSchema, RootKind, compile};
 pub use error::SchemaError;
 pub use resource::ResourceMap;
+pub use validate::{StepMeter, ValidationError};

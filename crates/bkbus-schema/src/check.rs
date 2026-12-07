@@ -26,6 +26,8 @@ pub(crate) struct Checked {
     pub(crate) positions: HashSet<Loc>,
     /// Compiled patterns, by (schema position, pattern text).
     pub(crate) regexes: HashMap<(Loc, String), Regex>,
+    /// Each `$ref`'s target, by the schema position that holds it.
+    pub(crate) refs: HashMap<Loc, Loc>,
 }
 
 struct Ref {
@@ -94,10 +96,12 @@ pub(crate) fn check(map: &ResourceMap, root_path: &str) -> Result<Checked, Schem
         }
     }
     check_cycles(&checked, &st)?;
+    let refs = st.refs.into_iter().map(|r| (r.from, r.target)).collect();
     Ok(Checked {
         map: checked,
         positions: st.positions,
         regexes: st.regexes,
+        refs,
     })
 }
 

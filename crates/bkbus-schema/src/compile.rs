@@ -35,8 +35,9 @@ pub(crate) struct Inner {
     pub(crate) root: Loc,
     #[allow(dead_code)] // read by validate and hash (Tasks 3 and 4)
     pub(crate) positions: HashSet<Loc>,
-    #[allow(dead_code)] // read by validate (Task 3)
     pub(crate) regexes: HashMap<(Loc, String), Regex>,
+    /// Each `$ref`'s target, by the schema position that holds it.
+    pub(crate) refs: HashMap<Loc, Loc>,
 }
 
 const ROOT_KEYWORDS: &[&str] = &[
@@ -76,6 +77,7 @@ pub fn compile(
             root,
             positions: checked.positions,
             regexes: checked.regexes,
+            refs: checked.refs,
         }),
     })
 }

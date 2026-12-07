@@ -19,17 +19,6 @@ impl Loc {
             pointer: Vec::new(),
         }
     }
-
-    /// The location one token further down.
-    #[allow(dead_code)] // used by validate (Task 3)
-    pub(crate) fn child(&self, token: &str) -> Loc {
-        let mut pointer = self.pointer.clone();
-        pointer.push(token.to_owned());
-        Loc {
-            path: self.path.clone(),
-            pointer,
-        }
-    }
 }
 
 fn is_unreserved(b: u8) -> bool {

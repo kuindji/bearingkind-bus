@@ -1,0 +1,408 @@
+//! The metered validator (§11.5 step 9; §6.4 as amended by 0004).
+
+use bkbus_schema::{CompiledSchema, ResourceMap, RootKind, StepMeter, ValidationError, compile};
+use serde_json::{Value, json};
+
+fn schema(s: Value) -> CompiledSchema {
+    let mut map = ResourceMap::new();
+    map.insert("bundle:/s.json", s).unwrap();
+    compile(&map, "bundle:/s.json", RootKind::Result).unwrap()
+}
+
+/// Validates with the full budget; returns the result and the steps spent.
+fn run(s: &CompiledSchema, inst: &Value) -> (Result<(), ValidationError>, u64) {
+    let mut m = StepMeter::new(100_000);
+    let r = s.validate(inst, &mut m);
+    (r, 100_000 - m.remaining)
+}
+
+fn ok(s: Value, inst: Value) -> bool {
+    run(&schema(s), &inst).0.is_ok()
+}
+
+fn cost(s: Value, inst: Value) -> u64 {
+    run(&schema(s), &inst).1
+}
+
+fn parsed(text: &str) -> Value {
+    bkbus_json::parse(text).unwrap()
+}
+
+#[test]
+fn type_integer_accepts_1_0() {
+    assert!(ok(json!({"type": "integer"}), parsed("1.0")));
+    assert!(!ok(json!({"type": "integer"}), json!(1.5)));
+    assert!(ok(json!({"type": ["string", "null"]}), json!(null)));
+    assert!(!ok(json!({"type": "number"}), json!("1")));
+}
+
+#[test]
+fn required_missing() {
+    let r = run(&schema(json!({"required": ["a", "b"]})), &json!({"a": 1})).0;
+    assert_eq!(
+        r,
+        Err(ValidationError::Invalid {
+            instance_path: String::new(),
+            keyword: "required"
+        })
+    );
+    assert!(ok(json!({"required": ["a"]}), json!([1])));
+}
+
+#[test]
+fn additional_properties_false() {
+    let s = json!({"properties": {"a": true}, "patternProperties": {"^x": true}, "additionalProperties": false});
+    assert!(ok(s.clone(), json!({"a": 1, "xy": 2})));
+    let r = run(&schema(s), &json!({"a": 1, "b": 2})).0;
+    assert_eq!(
+        r,
+        Err(ValidationError::Invalid {
+            instance_path: "/b".into(),
+            keyword: "false"
+        })
+    );
+}
+
+#[test]
+fn pattern_properties() {
+    let s = json!({"patternProperties": {"^n_": {"type": "number"}}});
+    assert!(ok(s.clone(), json!({"n_a": 1, "other": "x"})));
+    assert!(!ok(s, json!({"n_a": "x"})));
+}
+
+#[test]
+fn prefix_items() {
+    let s = json!({"prefixItems": [{"type": "string"}, {"type": "number"}], "items": {"type": "boolean"}});
+    assert!(ok(s.clone(), json!(["a", 1, true, false])));
+    assert!(!ok(s.clone(), json!(["a", "b"])));
+    assert!(!ok(s, json!(["a", 1, 2])));
+}
+
+#[test]
+fn contains_min_max() {
+    let s = json!({"contains": {"type": "string"}, "minContains": 2, "maxContains": 3});
+    assert!(!ok(s.clone(), json!(["a", 1])));
+    assert!(ok(s.clone(), json!(["a", "b", 1])));
+    assert!(!ok(s, json!(["a", "b", "c", "d"])));
+    assert!(!ok(json!({"contains": true}), json!([])));
+    assert!(ok(json!({"contains": false, "minContains": 0}), json!([1])));
+    assert!(ok(json!({"minContains": 5}), json!([])));
+}
+
+#[test]
+fn dependent_required() {
+    let s = json!({"dependentRequired": {"a": ["b"]}});
+    assert!(ok(s.clone(), json!({"c": 1})));
+    assert!(ok(s.clone(), json!({"a": 1, "b": 2})));
+    assert!(!ok(s, json!({"a": 1})));
+}
+
+#[test]
+fn dependent_schemas() {
+    let s = json!({"dependentSchemas": {"a": {"required": ["b"]}}});
+    assert!(ok(s.clone(), json!({"c": 1})));
+    assert!(!ok(s, json!({"a": 1})));
+}
+
+#[test]
+fn if_then_else() {
+    let s = json!({"if": {"type": "string"}, "then": {"minLength": 2}, "else": {"type": "number"}});
+    assert!(ok(s.clone(), json!("ab")));
+    assert!(!ok(s.clone(), json!("a")));
+    assert!(ok(s.clone(), json!(1)));
+    assert!(!ok(s, json!(true)));
+    assert!(ok(json!({"then": false}), json!(1)));
+}
+
+#[test]
+fn const_by_value() {
+    assert!(ok(json!({"const": 1}), parsed("1.0")));
+    assert!(ok(
+        json!({"const": {"a": [1, 2]}}),
+        parsed(r#"{"a":[1.0,2]}"#)
+    ));
+    assert!(!ok(json!({"const": [1, 2]}), json!([2, 1])));
+}
+
+#[test]
+fn enum_by_value() {
+    assert!(ok(json!({"enum": ["a", 2]}), parsed("2.0")));
+    assert!(!ok(json!({"enum": ["a", 2]}), json!("b")));
+}
+
+#[test]
+fn boolean_schema_false_rejects() {
+    assert!(!ok(json!(false), json!(1)));
+    assert!(ok(json!(true), json!(1)));
+    assert!(!ok(json!({"not": true}), json!(1)));
+}
+
+#[test]
+fn combinators() {
+    assert!(ok(
+        json!({"allOf": [{"type": "number"}, {"minimum": 1}]}),
+        json!(2)
+    ));
+    assert!(!ok(
+        json!({"allOf": [{"type": "number"}, {"minimum": 1}]}),
+        json!(0)
+    ));
+    assert!(ok(
+        json!({"anyOf": [{"type": "string"}, {"type": "number"}]}),
+        json!(1)
+    ));
+    assert!(!ok(
+        json!({"anyOf": [{"type": "string"}, {"type": "number"}]}),
+        json!(null)
+    ));
+    assert!(ok(
+        json!({"oneOf": [{"type": "number"}, {"type": "string"}]}),
+        json!(1)
+    ));
+    assert!(!ok(
+        json!({"oneOf": [{"type": "number"}, {"minimum": 0}]}),
+        json!(1)
+    ));
+}
+
+#[test]
+fn numeric_bounds() {
+    assert!(ok(json!({"maximum": 3, "minimum": 1}), json!(3)));
+    assert!(!ok(json!({"exclusiveMaximum": 3}), json!(3)));
+    assert!(!ok(json!({"exclusiveMinimum": 1}), json!(1)));
+    assert!(ok(json!({"minimum": 1}), json!("not a number")));
+}
+
+#[test]
+fn counts() {
+    assert!(!ok(json!({"maxItems": 1}), json!([1, 2])));
+    assert!(!ok(json!({"minItems": 1}), json!([])));
+    assert!(!ok(json!({"maxProperties": 1}), json!({"a": 1, "b": 2})));
+    assert!(!ok(json!({"minProperties": 1}), json!({})));
+    assert!(!ok(json!({"uniqueItems": true}), parsed("[1, 1.0]")));
+    assert!(ok(json!({"uniqueItems": false}), json!([1, 1])));
+}
+
+#[test]
+fn property_names() {
+    assert!(ok(
+        json!({"propertyNames": {"maxLength": 2}}),
+        json!({"ab": 1})
+    ));
+    assert!(!ok(
+        json!({"propertyNames": {"maxLength": 2}}),
+        json!({"abc": 1})
+    ));
+}
+
+#[test]
+fn format_is_annotation() {
+    assert!(ok(
+        json!({"format": "email", "title": "t", "deprecated": true, "examples": [1]}),
+        json!("x")
+    ));
+}
+
+#[test]
+fn ref_follows_target() {
+    let s = json!({"$defs": {"s": {"type": "string"}}, "properties": {"a": {"$ref": "#/$defs/s"}}});
+    assert!(ok(s.clone(), json!({"a": "x"})));
+    assert_eq!(
+        run(&schema(s), &json!({"a": 1})).0,
+        Err(ValidationError::Invalid {
+            instance_path: "/a".into(),
+            keyword: "type"
+        })
+    );
+}
+
+#[test]
+fn multiple_of_decimal() {
+    let m = |x: &str, m: &str| ok(parsed(&format!(r#"{{"multipleOf":{m}}}"#)), parsed(x));
+    for x in ["0.3", "0.7", "1", "-0.3", "0"] {
+        assert!(m(x, "0.1"), "{x}");
+    }
+    assert!(!m("0.35", "0.1"));
+    assert!(!m("0.30000000000000004", "0.1"));
+    assert!(m("4.5", "1.5"));
+    assert!(!m("7.5", "2"));
+    assert!(!m("10", "3"));
+    assert!(m("9007199254740990", "3"));
+    assert!(m("0.1", "1e-308"));
+    assert!(m("1e-7", "1e-8"));
+    assert!(m("1", "1e-30"));
+    assert!(!m("1e-30", "1"));
+}
+
+#[test]
+fn length_counts_scalars() {
+    assert!(ok(json!({"maxLength": 4}), json!("😀😀😀😀")));
+    assert!(!ok(json!({"maxLength": 3}), json!("😀😀😀😀")));
+}
+
+fn nested_arrays(n: usize) -> String {
+    format!("{}{}", "[".repeat(n), "]".repeat(n))
+}
+
+#[test]
+fn depth_32_ok_33_rejected() {
+    assert!(ok(json!({}), parsed(&nested_arrays(32))));
+    assert_eq!(
+        run(&schema(json!({})), &parsed(&nested_arrays(33))).0,
+        Err(ValidationError::TooDeep)
+    );
+}
+
+#[test]
+fn depth_33_is_step_9() {
+    // bkbus_json allows 128 levels, so this text decodes; step 9 then rejects it.
+    let v = bkbus_json::parse(&nested_arrays(33)).expect("a decoding success");
+    assert_eq!(
+        schema(json!({})).validate(&v, &mut StepMeter::new(100_000)),
+        Err(ValidationError::TooDeep)
+    );
+}
+
+#[test]
+fn profile_not_rechecked() {
+    // Precondition: callers run the profile check. The validator does not.
+    let v = json!(9_007_199_254_740_993_i64);
+    assert!(bkbus_json::check_value(&v).is_err());
+    assert!(ok(json!({"type": "integer"}), v));
+}
+
+#[test]
+fn step_limit_exact() {
+    let s = schema(json!({"items": {"type": "string"}}));
+    let arr = |n: usize| Value::Array(vec![json!("x"); n]);
+    let mut m = StepMeter::new(100_000);
+    assert_eq!(s.validate(&arr(99_999), &mut m), Ok(()));
+    assert_eq!(m.remaining, 0);
+    assert_eq!(
+        s.validate(&arr(100_000), &mut StepMeter::new(100_000)),
+        Err(ValidationError::StepLimit)
+    );
+}
+
+#[test]
+fn ref_costs_a_step() {
+    assert_eq!(
+        cost(
+            json!({"$ref": "#/$defs/s", "$defs": {"s": {"type": "string"}}}),
+            json!("x")
+        ),
+        2
+    );
+}
+
+#[test]
+fn enum_weighted() {
+    let s = "x".repeat(638); // 640 JCS bytes with its quotes
+    assert_eq!(cost(json!({ "enum": [s.clone()] }), json!(s)), 11);
+    let s = "x".repeat(639);
+    assert_eq!(cost(json!({ "enum": [s.clone()] }), json!(s)), 12);
+}
+
+#[test]
+fn unique_items_metered() {
+    let a: Vec<Value> = (0..1000).map(|i| json!(i)).collect();
+    assert_eq!(
+        run(&schema(json!({"uniqueItems": true})), &Value::Array(a)).0,
+        Err(ValidationError::StepLimit)
+    );
+}
+
+#[test]
+fn pattern_weighted() {
+    assert_eq!(cost(json!({"pattern": "a"}), json!("a".repeat(6_400))), 101);
+}
+
+fn distinct(n: i64) -> Value {
+    Value::Array((0..n).map(|i| json!(i)).collect())
+}
+
+#[test]
+fn any_of_cost_is_order_free() {
+    let a = schema(json!({"anyOf": [{"uniqueItems": true}, {"maxItems": 500}]}));
+    let b = schema(json!({"anyOf": [{"maxItems": 500}, {"uniqueItems": true}]}));
+    assert_eq!(run(&a, &distinct(448)).0, Err(ValidationError::StepLimit));
+    assert_eq!(run(&b, &distinct(448)).0, Err(ValidationError::StepLimit));
+    let (ra, ca) = run(&a, &distinct(447));
+    let (rb, cb) = run(&b, &distinct(447));
+    assert!(ra.is_ok() && rb.is_ok());
+    assert_eq!(ca, 1 + 1 + 99_681 + 1);
+    assert_eq!(ca, cb);
+}
+
+#[test]
+fn pattern_classes_ascii() {
+    let p = |pat: &str, s: &str| ok(json!({ "pattern": pat }), json!(s));
+    assert!(p(r"(?i)^\w$", "\u{212a}"));
+    assert!(!p(r"^\d$", "١"));
+    assert!(p(r"^\d$", "1"));
+    assert!(!p(r"^\w+$", "é"));
+    assert!(!p(r"^\s$", "\u{b}"));
+    assert!(!p(r"^[\d]$", "١"));
+    let pp = json!({"patternProperties": {r"^\d$": false}});
+    assert!(ok(pp.clone(), json!({"١": 1})));
+    assert!(!ok(pp, json!({"1": 1})));
+}
+
+#[test]
+fn applications_fixed() {
+    let ints: Value = distinct(448);
+    let s =
+        json!({"not": {"properties": {"x": false}, "additionalProperties": {"uniqueItems": true}}});
+    let (r, c) = run(&schema(s), &json!({ "x": ints.clone() }));
+    assert_eq!((r, c), (Ok(()), 3));
+    assert_eq!(
+        run(&schema(json!({"if": {"uniqueItems": true}})), &ints).0,
+        Err(ValidationError::StepLimit)
+    );
+    let s = json!({"prefixItems": [true], "items": {"type": "string"}});
+    assert_eq!(run(&schema(s), &json!([1, "a", "b"])), (Ok(()), 4));
+}
+
+#[test]
+fn const_charged_once() {
+    let s = schema(json!({"items": {"const": 0, "minimum": 0, "maximum": 0}}));
+    let zeros = |n: usize| Value::Array(vec![json!(0); n]);
+    assert_eq!(run(&s, &zeros(24_999)), (Ok(()), 99_997));
+    assert_eq!(run(&s, &zeros(25_000)).0, Err(ValidationError::StepLimit));
+}
+
+#[test]
+fn extras_by_formula() {
+    let names: serde_json::Map<String, Value> =
+        (0..400).map(|i| (format!("n{i:03}"), json!(1))).collect();
+    let pp = |n: usize| -> Value {
+        let m: serde_json::Map<String, Value> = (0..n)
+            .map(|i| (format!("^p{i:03}$"), json!(true)))
+            .collect();
+        json!({ "patternProperties": m })
+    };
+    let inst = Value::Object(names);
+    assert_eq!(
+        run(&schema(pp(250)), &inst).0,
+        Err(ValidationError::StepLimit)
+    );
+    assert_eq!(run(&schema(pp(249)), &inst), (Ok(()), 1 + 99_600));
+    assert_eq!(cost(json!({"uniqueItems": false}), distinct(448)), 1);
+    assert_eq!(
+        cost(
+            json!({"maxLength": 1, "pattern": "a", "uniqueItems": true}),
+            json!(5)
+        ),
+        3
+    );
+    // A two-hop root alias costs nothing: the same as the target.
+    let mut map = ResourceMap::new();
+    map.insert("bundle:/a.json", json!({"$ref": "b.json"}))
+        .unwrap();
+    map.insert("bundle:/b.json", json!({"$ref": "c.json"}))
+        .unwrap();
+    map.insert("bundle:/c.json", json!({"type": "string"}))
+        .unwrap();
+    let alias = compile(&map, "bundle:/a.json", RootKind::WakeEntry).unwrap();
+    assert_eq!(run(&alias, &json!("x")), (Ok(()), 1));
+}

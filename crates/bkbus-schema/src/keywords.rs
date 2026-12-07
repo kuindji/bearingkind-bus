@@ -139,7 +139,6 @@ pub(crate) fn lookup(name: &str) -> Option<(Class, Shape)> {
 }
 
 /// Whether a keyword costs a step when its schema object is applied.
-#[allow(dead_code)] // used by validate (Task 3)
 pub(crate) fn costs_step(name: &str) -> bool {
     !matches!(name, "$defs" | "$schema" | "$comment")
         && lookup(name).is_some_and(|(class, _)| class != Class::Annotation)
