@@ -299,6 +299,9 @@ impl Parser {
             return self.err("groups nest more than 100 deep");
         }
         let inner = self.alternation()?;
+        // A directive inside the group stays inside it: the group itself is
+        // an operand.
+        self.directive = false;
         self.depth -= 1;
         if !self.eat(')') {
             return self.err("missing `)`");
@@ -801,6 +804,11 @@ mod tests {
         for p in ["(?i)*", "a|(?i)*", "a*(?i)*", "a{2}(?i){3}"] {
             assert!(translate(p).is_err(), "{p}");
         }
+        // A directive nested in a group does not make the group a directive.
+        let t = translate(r"x(\p{L}(?i)){10}").unwrap();
+        assert_eq!((t.rust.as_str(), t.weight), (r"x(\p{L}(?i)){10}", 1 + 640));
+        assert!(translate(r"x(\p{L}(?i)){20}").is_err(), "the group's weight counts");
+        assert_eq!(rust("((?i))a"), "((?i))a");
         // #7: `{0,}` weighs like `*`; an exact `{0}` weighs nothing.
         assert!(translate(r"(?:\p{L}{1000}){0,}").is_err());
         assert_eq!(weight(r"(?:\p{L}{15}){0,}"), 960);
