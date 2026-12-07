@@ -557,3 +557,14 @@ Target: `b25f261..9e88b66`. Sol confirmed the masked `not-granted` test, the wak
 4. **Medium · later unit, pre-existing, accepted. 00 said contract changes fail in-flight wakes.** It now matches 09 and gap #56: held and re-offer-pending wakes fail; a sent delivery finishes.
 
 Fixes: commit "03: Sol round 39 fixes".
+
+## Round 40 dispositions
+
+Target: `9e88b66..a709860`. Sol confirmed registration's count of `Review` and `Deferred` rows, the manifest-ID check and 00's wake rule; frozen hashes and 0008 unchanged. Its report is `reviews/03-sol-round40.md`. Claude checked each finding. All four are accepted.
+
+1. **High · unit 03, accepted. Revocation or expiry of a suspended grant bypassed a live decline.** `reopen_request` checks the stored decline first, for every caller, before resolving the target or allocating a slot. Tests for revocation and expiry after a review decline, each offered once the decline expires.
+2. **High · later unit, pre-existing, accepted. An expired grant lowered a new waker's share.** `wake_allocation` counts only unexpired grants by the authorization cutoff, displayed and committed alike. Test `approval_at_expiry_before_tick_gets_full_share`.
+3. **Medium · later unit, pre-existing, accepted. A close could exceed the 32-wake backlog.** The close path caps re-offers at the backlog; an attempt beyond it is finalled `ConnectionLost` at once (key kept), using the existing final rather than a new one. Test `close_with_33_unacked_caps_reoffers`.
+4. **Medium · later unit, pre-existing, accepted. A close after a contract change kept a stale key.** After the ack-deadline check the close path compares the bound contract; a change finals `ContractChanged` and releases the key. Test `close_after_contract_change_finals_contract_changed`.
+
+Fixes: commit "03: Sol round 40 fixes".
