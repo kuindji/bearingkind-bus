@@ -133,3 +133,13 @@ Target: `eef2c56..7eed6a9`. Sol confirmed `source.node` through projection and d
 Also fixed: a stray backtick in 08b's state-machine line from round 5.
 
 Fixes: commit "03: Sol round 8 fixes".
+
+## Round 9 dispositions
+
+Target: `7eed6a9..1872251`. Sol confirmed `validate_launch` on both paths and the repaired 08b line, and found no defect in the crates, fixtures or 0008. Its report is `reviews/03-sol-round9.md`. Claude checked each finding. All three are accepted; all are plan text in later units.
+
+1. **High, accepted. Nothing could read chain names or downgrade a token.** `derive_child` and 07c's `resolve_token` have no store access. 07b now owns the one store-backed step, `TraceState::attach_names(tx, &mut Resolved)`: right after `resolve_token`, in the same turn and before any child is derived, it fills `TraceParent::Token.names` from `chain_names` (00 and 07a's `TraceParent` gain `names`), or turns the parent `Stale` with state `Stale` when a key has no row. 07b's publish, 07c's notify and 09's wake arm call it; 00 notes it beside `resolve_token`. 07b's seeded test now drives `attach_names`, both ways.
+2. **High, accepted. 07c's flow expected wake nodes its stub never writes.** `mail_to_review_path` now asserts the persisted nodes (`E1`–`E3`, `N1`, `A1`) and token records through `dev_trace`, and `W1`/`W2` from the captured requests and their derived contexts; the persisted wake nodes stay with 09 and 11.
+3. **Medium, accepted. The held-wake test sat in Task 4, before holds exist.** It moved to Task 5 (`wake_hold.rs`): a non-empty chain, a connected primary that has not served, rows asserted present, the wall clock jumped, the purge run, rows asserted gone, then delivery within the hold and a child with the trace, hops and names.
+
+Fixes: commit "03: Sol round 9 fixes".

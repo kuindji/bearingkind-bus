@@ -214,7 +214,7 @@ pub struct WakeRequest { pub waker: Grantee, pub participant: String, pub entry:
     pub payload: Value, pub key: KeySpec, pub origin: TraceParent, pub listener: Option<ChainEntry> }
 // Trace parents are data here so WakeRequest compiles; 07b gives them meaning (derive_child) and 07c produces Token/Stale.
 // The presenter is the caller's, attached on resolution, never part of the decoded origin.
-pub enum TraceParent { Root, Stale { origin: TokenOrigin, presenter: String }, Token { origin: TokenOrigin, presenter: String },
+pub enum TraceParent { Root, Stale { origin: TokenOrigin, presenter: String }, Token { origin: TokenOrigin, presenter: String, names: Vec<ChainEntry> /* empty from resolve_token; filled by 07b's attach_names */ },
     Node { node_id: String, ctx: TraceContext, names: Vec<ChainEntry> } }
 pub struct TokenOrigin { pub origin_node_id: String, pub trace_id: String, pub generation: String, pub hops: u32, pub chain: Vec<ChainKey> }
 pub enum KeySpec { Explicit(String), Default { cause_id: String, listener_id: String, ordinal: u32 }, None }

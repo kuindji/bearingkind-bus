@@ -480,7 +480,8 @@ impl TraceState {
     pub fn issue_token(&self, origin_node_id: &str, ctx: &TraceContext, kind: TokenKind, now_ms: i64) -> String;   // 09 (wakes), 07c (actions); pure: the caller also runs 07b's keep_chain_names(tx, names, token expiry) with the chain's names in the same transaction; TTL from Limits::{token_ttl_ms, action_token_ttl_ms},
                                                                        // which TraceState::load_or_create takes (so bkbusd-fixture's --token-ttl-ms reaches it)
     pub fn load_or_create(store: &Store, limits: &Limits) -> Result<TraceState, StoreError>;      // 07b: key; keeps the two token TTLs
-    pub fn resolve_token(&self, token: Option<&str>, presenter: &str, now_ms: i64) -> Resolved;                       // pure: writes nothing
+    pub fn resolve_token(&self, token: Option<&str>, presenter: &str, now_ms: i64) -> Resolved;   // pure; every caller then runs 07b's attach_names(tx, &mut r) before deriving a child
+    pub fn attach_names(&self, tx: &WriteTx, r: &mut Resolved) -> Result<(), StoreError>;          // 07b: Token → names from chain_names; any key without a row → Stale (state Stale)                       // pure: writes nothing
     pub fn log_token_use(&mut self, tx: &mut WriteTx, r: &Resolved, op: &'static str /* publish | wake | notify */, result: TokenUseResult, now_ms: i64) -> Result<(), StoreError>;
 }
 pub(crate) struct Resolved { pub parent: TraceParent, pub warning: Option<TraceWarning>, pub state: Option<TokenState> /* None: no token */, pub presenter: String }
@@ -509,7 +510,7 @@ Hook rules that cross units (07a's trait lists them all):
 ```rust
 pub struct WakeRequest { pub waker: Grantee, pub participant: String, pub entry: String, pub entry_version: Option<u32> /* Some from the API, None hosted */,
     pub payload: Value, pub key: KeySpec, pub origin: TraceParent, pub listener: Option<ChainEntry> }
-pub enum TraceParent { Root, Stale { origin: TokenOrigin, presenter: String }, Token { origin: TokenOrigin, presenter: String },
+pub enum TraceParent { Root, Stale { origin: TokenOrigin, presenter: String }, Token { origin: TokenOrigin, presenter: String, names: Vec<ChainEntry> /* empty from resolve_token; filled by 07b's attach_names */ },
     Node { node_id: String, ctx: TraceContext, names: Vec<ChainEntry> } }
 pub struct TokenOrigin { pub origin_node_id: String, pub trace_id: String, pub generation: String, pub hops: u32, pub chain: Vec<ChainKey> }  // what the token encrypts
 pub enum KeySpec { Explicit(String), Default { cause_id: String, listener_id: String, ordinal: u32 }, None }

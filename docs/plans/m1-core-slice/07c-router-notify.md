@@ -152,7 +152,7 @@ Owner interruptions (§12.3): one budget for every bus notice (hop limit, repeti
 
 Order (00 "Authorization"); every refusal below is `Keep`, since nothing the turn must undo has been written before the inbox row:
 1. Decode: API params are profile-checked (08); the hosted notification text is parsed strictly (`InvalidPayload`).
-2. Trace parent: API → `r = resolve_token(traceToken, participant)`, parent `r.parent`; hosted → the invocation's `TraceParent::Node` and no token. Resolving first lets every exit below log the use.
+2. Trace parent: API → `r = resolve_token(traceToken, participant)` then `attach_names(tx, &mut r)?` (07b), parent `r.parent`; hosted → the invocation's `TraceParent::Node` and no token. Resolving first lets every exit below log the use.
 3. Step 0 (notifier): the serialized notification at most 64 KiB (`TooLarge`); the burst bucket (5, refilling at 30/h) and the rolling 30/h window `notify:<grantee>` are **checked** here (`RateLimited` with `retryAfterMs`) and charged at step 10 with the accepted notification, so a refused notify uses no budget. The bucket take is staged.
 4. Steps 1, 2, 7, 9: `ctx.authorize(notifier, Op::Notify { notification })`; a `Denial` replies with its `public` error and its `real` code goes to the token record (step 11). Every notifier needs a `notify` grant, automations included; the structural refusals (actions, labels, IDs, `data`) are step 9 in 07b.
 5. Actions posted while `has_action_handler` is false → `NotPermitted` (§10.4). Hosted: the active version's `HandlerSet.action` (as 07b's `slot_ceiling` reads it). API: always true; serving is checked at delivery.
@@ -354,7 +354,7 @@ The dry-run path: 10a validates the draft, builds a `DryRunRequest` whose `recor
   - TaskTray publishes `task.created` with `stub_wake_token(W1)` → event `E2` with `caused_by == W1`, hops 2, same generation, `presentedBy` TaskTray; `agent-tasks` wakes again (`W2`, hops 3).
   - TaskTray publishes `task.status-changed` to `review` with the token of `W2` → `E3`, hops 4 → `review-ready` notifies: notification `N1`, `caused_by == E3`, hops 5.
   - `dev_activate_action(N1, "approve")` → action node `A1` (`caused_by == N1`, hops 0, a new generation) → a wake request for `task.update` with `origin == Node { node_id: A1 }`; its derived context has hops 1 in `A1`'s generation; the execution row records the intent.
-  - `dev_trace(E1)` lists every node above under one `traceId`, with the exact parent IDs and hops asserted, and the two `valid` token records naming TaskTray as presenter.
+  - `dev_trace(E1)` lists the persisted nodes under one `traceId` (the events `E1`–`E3`, the notification `N1` and the action `A1`, with their exact parent IDs and hops), and the two `valid` token records naming TaskTray as presenter. `StubWakes` writes no wake node, so `W1` and `W2` are asserted from the captured `WakeRequest`s and their derived contexts (`origin`, `caused_by`, hops); the persisted wake nodes are 09's, asserted in its real-wake flow and in 11.
 - [ ] **Step 2: test** `foreign_trigger_carries_true_source` (a grantee holding `trigger` on a `triggerableBy: granted` topic publishes: the listener's `DeliveredEnvelope.source.participant` is that grantee, never GmailTray; whether `lupe-mail` then declines to wake is the fixture's own logic and is asserted in 11 with the real JS).
 - [ ] **Steps 3–5:** run, fix what fails (in 07a–07c code only), run, commit `07c: §17.1 flow inside the router`.
 
