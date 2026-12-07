@@ -533,6 +533,24 @@ fn pointer_keys_are_escaped() {
 }
 
 #[test]
+fn requested_versions_cover_json_integers() {
+    // A request's version is compared at authorization, not refused at decode
+    // (§8.2 schema-version-conflict; Sol 03 round 37 #3).
+    let big = 9_007_199_254_740_991i64; // 2^53 - 1
+    for v in [json!(4294967296u64), json!(big), json!(-1), json!(0)] {
+        let n = v.as_i64().unwrap();
+        let p: PublishParams = decode(&json!({"topic": "a.b/c", "schemaVersion": v, "payload": {}})).unwrap();
+        assert_eq!(p.schema_version, n);
+        let c: CollectParams = decode(&json!({"topic": "a.b/c", "schemaVersion": v, "payload": {}, "strategy": "all"})).unwrap();
+        assert_eq!(c.schema_version, n);
+        let p: PipeParams = decode(&json!({"topic": "a.b/c", "schemaVersion": v, "payload": {}})).unwrap();
+        assert_eq!(p.schema_version, n);
+        let w: WakeParams = decode(&json!({"participant": "a.b", "entry": "c", "entryVersion": v, "payload": {}})).unwrap();
+        assert_eq!(w.entry_version, n);
+    }
+}
+
+#[test]
 fn durations_cover_json_integers() {
     let p: PublishParams = decode(&json!({"topic": "a.b/c", "schemaVersion": 1, "payload": {}, "expiresInMs": 4294967296u64})).unwrap();
     assert_eq!(p.expires_in_ms, Some(4294967296));

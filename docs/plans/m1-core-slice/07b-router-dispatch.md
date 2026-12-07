@@ -103,9 +103,9 @@ pub(crate) struct TraceRecord { pub trace_id: String, pub node_id: String,
 
 // authz.rs
 pub(crate) enum Op<'a> {
-    Trigger { topic: &'a str, schema_version: ContractVersion, payload: &'a Value },
+    Trigger { topic: &'a str, schema_version: RequestedVersion /* the caller's integer, compared at step 8 without truncation; hosted calls widen their u32 */, payload: &'a Value },
     Deliver { sub: &'a SubscriptionView, event_version: ContractVersion },              // payload already validated at publish
-    Wake { participant: &'a str, entry: &'a str, entry_version: Option<ContractVersion> /* Some from the API, None hosted */, payload: &'a Value },
+    Wake { participant: &'a str, entry: &'a str, entry_version: Option<RequestedVersion> /* Some from the API (any JSON-profile integer), None hosted */, payload: &'a Value },
     Notify { notification: &'a Value },
     ActionDelivery,                                                        // the notifier, at each action delivery and hosted action admission
 }
@@ -120,7 +120,7 @@ impl RouterCtx<'_> { pub fn authorize(&mut self, caller: &Grantee, op: Op<'_>) -
     // 07b owns the slot (set by every refusing ctx.authorize, cleared per turn); 09's API Wake arm reads it after WakePort::accept refuses
     // passes self.now_ms; on denial: trace-log `denial` node {caller, op, object, step, real code}; returns the whole Denial.
     // Callers reply with denial.public and refuse with `.keep()?` so the denial node is committed; they log denial.real where a record needs it.
-pub(crate) fn entry_version_accepted(entry: &EntryView, requested: Option<ContractVersion>, grant: Option<&GrantView>) -> bool;  // §10.1, step 8
+pub(crate) fn entry_version_accepted(entry: &EntryView, requested: Option<RequestedVersion>, grant: Option<&GrantView>) -> bool;  // §10.1, step 8
 pub(crate) mod steps { /* step_1 … step_9 as separate functions over &NodeSnapshot; 07c's judge calls the static ones */ }
 
 // publish.rs

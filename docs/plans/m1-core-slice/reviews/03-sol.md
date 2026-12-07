@@ -521,3 +521,16 @@ Target: `2c2e4d6..445cfc2`. Sol confirmed the Rust widening was complete and the
 7. **Medium · unit 03, accepted. Hash assertions had gaps.** §17.1 asserts the exact ID set and each expected hash by ID (only the Rust build exempt); the probe test has its own setup and executable approval and publish steps.
 
 Fixes: commit "03: Sol round 36 fixes".
+
+## Round 37 dispositions
+
+Target: `445cfc2..a4f8cff`. Sol confirmed the shared restoration rule, the decision state writes, the installed `ContractVersion` matching the WIT, and 11's §17.1 checks and fresh probe; frozen hashes and 0008 unchanged. Its report is `reviews/03-sol-round37.md`. Claude checked each finding. All six are accepted.
+
+1. **High · unit 03, accepted. `reopen_request` could defer a row that already held a slot.** Capacity is checked only when a transition adds an open slot (from `Approved`, `Declined` or `Deferred`); a `WaitingObject` row whose target appears keeps its slot. Test `waiting_row_at_cap_becomes_pending`.
+2. **High · unit 03, accepted. A suspension's review row bypassed the budget.** The suspension stays immediate; its `SuspendedForReview` row counts as an open slot and is listed only once one frees. Test `suspension_review_row_waits_when_budget_full`.
+3. **High · unit 03, accepted (code). The cap turned a version mismatch into `-32602`.** Installed versions stay `ContractVersion` (`u32`, the WIT's type). Versions a caller names in a request are `bkbus_types::RequestedVersion` (`i64`, any JSON-profile integer) in `PublishParams`, `CollectParams`, `PipeParams` and `WakeParams`, so they decode and reach step 8 after the grant check; 07b's `Op`, `entry_version_accepted`, 00/07a's `WakeRequest` and 09's `WakeRec` use it. Tests `requested_versions_cover_json_integers` (2^32, 2^53 − 1, 0, −1 decode in all four) and 08b's socket tests for the granted mismatch and the grant-check ordering.
+4. **Medium · unit 03, accepted. Freed draft reservations did not promote deferred rows.** Every proposal state change (decline, supersession, activation) recomputes the open count, with reservations only for pending members, and promotes in the same transaction; activation stores the approved rows as `Approved`. Test `declined_draft_frees_slots_for_deferred`.
+5. **Medium · unit 03, accepted. The §17.4 selectors used an unspecified `grantee`.** Both select the one `automation-group` request whose rows name the member, asserting exactly one.
+6. **Medium · later unit, pre-existing, accepted. Example edits were not audited by topic.** `install_topics` updates changed examples under an unchanged contract and audits `topic.examples-changed`, for participants and automations. Test `example_only_edit_audited`.
+
+Fixes: commit "03: Sol round 37 fixes".

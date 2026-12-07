@@ -460,7 +460,8 @@ test("§17.4 an agent connects two apps", async () => {
   const prop1 = await agent.run("automation","propose", dir);
   assert.equal(prop1.proposals[0].contentHash, expectedHash("starred-to-task"));   // expected.json of the source fixture
   // the test, as the owner, approves; the rows show fields subject and threadId only, and the whole wake limit
-  const [req] = (await bus.cli("dev","requests")).filter(r => r.grantee === "owner/starred-to-task");
+  const reqs = (await bus.cli("dev","requests")).filter(r => r.kind === "automation-group" && r.rows.some(row => row.member === "starred-to-task"));
+  assert.equal(reqs.length, 1); const [req] = reqs;                // the group request naming this member (00: DevRow.member)
   const row = (cap) => req.rows.find(r => r.shown.kind === "grant" && r.shown.capability === cap);
   assert.deepEqual(Object.keys(row("observe").shown.view.fields).sort(), ["subject","threadId"]);
   assert.deepEqual(row("wake").shown.wakeShares, { "owner/starred-to-task": 30 });   // the whole allocation for task.create
@@ -477,7 +478,8 @@ test("§17.4 the handler never receives fromAddress", async () => {   // §7.2 f
   const dir = await agent.writeAutomation("starred-to-task-probe");
   const prop = await agent.run("automation","propose", dir);
   assert.equal(prop.proposals[0].contentHash, expectedHash("starred-to-task-probe"));
-  const [req] = (await bus.cli("dev","requests")).filter(r => r.grantee === "owner/starred-to-task-probe");
+  const reqs = (await bus.cli("dev","requests")).filter(r => r.kind === "automation-group" && r.rows.some(row => row.member === "starred-to-task-probe"));
+  assert.equal(reqs.length, 1); const [req] = reqs;                // the group request naming this member (00: DevRow.member)
   await approve(bus, req);
   await gm.publishStarred({ threadId: "t_2", subject: "Probe", fromAddress: "a@example.com" });
   assert.equal((await tt.nextWake(5000)).payload.notes, "subject,threadId");

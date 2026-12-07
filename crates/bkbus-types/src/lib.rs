@@ -13,6 +13,12 @@ use serde::{Deserialize, Serialize};
 /// rounds 35 #4 and 36 #5).
 pub type ContractVersion = u32;
 
+/// A version a caller names in a request (`publish`, `collect`, `pipe`,
+/// `wake`): any integer of the JSON profile, so an out-of-range one decodes
+/// and reaches authorization, where it is `schema-version-conflict` after the
+/// grant check (§8.2), never an invalid-params refusal (Sol 03 round 37 #3).
+pub type RequestedVersion = i64;
+
 /// A component's compiled code (§9.2); `compile_component` refuses more.
 pub const MAX_CODE_BYTES: u64 = 16 << 20;
 /// A grantee's compiled code in total (§9.2).

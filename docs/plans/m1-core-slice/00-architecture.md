@@ -146,6 +146,7 @@ pub struct TraceInfo { pub trace_id: String, pub hops: u32 }
 pub enum TopicMode { Dispatch, Collect, Pipe }   // "dispatch" | "collect" | "pipe" (§6.2, A); bkbus-proto::manifest re-exports it
 pub struct EventSource { pub participant: String, pub verified: bool }          // B.3 wake source (no node)
 pub struct EnvelopeSource { pub node: String, pub participant: String, pub verified: bool }   // an event's source (§7.1, A, D.1 event-source)
+pub type RequestedVersion = i64;  // a version a caller names in publish/collect/pipe/wake: any JSON-profile integer, so a version no topic or entry can have decodes and fails at step 8 with schema-version-conflict after the grant check (§8.2), never -32602
 pub type ContractVersion = u32;   // a topic schema version or wake-entry contract version, 1..=u32::MAX: Appendix D.1's WIT types `schema-version` u32, so manifests refuse larger (spec-gaps #72); every crate, store row, router hook and wire type uses this name
 pub struct DeliveredEnvelope { pub id: String, pub topic: String, pub schema_version: ContractVersion, pub mode: TopicMode, pub source: EnvelopeSource,
     pub time: String, pub expires_at: String, pub trace: TraceInfo, pub payload: String /* JSON text, projected */ }
@@ -515,7 +516,7 @@ Hook rules that cross units (07a's trait lists them all):
 **Wakes (types in 07a's `router/wake_port.rs`; behaviour in 09).** 09's `Wakes` implements `WakePort` (`accept`) and `RouterPart`, and replaces 07a's `StubWakes` in `Node::start`. The types are 07a's so that 07b and 07c compile before 09.
 
 ```rust
-pub struct WakeRequest { pub waker: Grantee, pub participant: String, pub entry: String, pub entry_version: Option<ContractVersion> /* Some from the API, None hosted */,
+pub struct WakeRequest { pub waker: Grantee, pub participant: String, pub entry: String, pub entry_version: Option<RequestedVersion> /* Some from the API, None hosted */,
     pub payload: Value, pub key: KeySpec, pub origin: TraceParent, pub listener: Option<ChainEntry> }
 pub enum TraceParent { Root, Stale { origin: TokenOrigin, presenter: String }, Token { origin: TokenOrigin, presenter: String, names: Vec<ChainEntry> /* empty from resolve_token; filled by 07b's attach_names */ },
     Node { node_id: String, ctx: TraceContext, names: Vec<ChainEntry> } }
