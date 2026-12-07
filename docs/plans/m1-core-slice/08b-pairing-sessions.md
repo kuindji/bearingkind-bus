@@ -203,7 +203,7 @@ pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewher
     let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await;
     node.confirm_pairing(h.id(), &code, true, None).await.unwrap(); h.confirm(confirm_params(&h)).await.unwrap();
     let PairingEvent::Approved(s) = h.event().await else { panic!() };
-    assert_eq!(s.participant(), "com.example.app"); assert!(node.is_paired(&spki(&ka))); }
+    assert_eq!(s.participant(), "com.example.app"); assert!(node.is_paired(&spki(&ka)).unwrap()); }
 #[tokio::test] async fn competing_pairings_first_commit_wins() { // §5.3 uniqueness, re-checked at commit
     let (mut a, ca) = reveal_ok(&node, "com.example.app", &ka).await;
     let (mut b, cb) = reveal_ok(&node, "COM.example.App", &kb).await;             // case-insensitive duplicate
@@ -212,7 +212,7 @@ pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewher
     a.confirm(confirm_params(&a)).await.unwrap(); b.confirm(confirm_params(&b)).await.unwrap();
     assert!(matches!(a.event().await, PairingEvent::Approved(_)));
     advance(&tn, 60.s()).await; assert!(matches!(b.event().await, PairingEvent::Declined));
-    assert!(!node.is_paired(&spki(&kb)));
+    assert!(!node.is_paired(&spki(&kb)).unwrap());
     assert_eq!(node.pairing_conflicts().await[0].reason, ConflictReason::BoundToOtherKeys); }
 #[tokio::test] async fn key_bound_elsewhere_with_fresh_participant_id() { // §5.3; the ID has no row
     // at reveal: KA already bound to com.example.a; a pairing of KA as com.example.fresh is auto-declined
@@ -238,35 +238,35 @@ pub enum ConflictReason { BoundToOtherKeys, TombstoneOtherKeys, KeyBoundElsewher
     h.close().await;
     assert!(node.pending_pairings().await.is_empty());
     assert_eq!(node.confirm_pairing(&id, &code, true, None).await.unwrap_err().code, ErrorCode::NotPaired);
-    assert!(!node.is_paired(&spki(&ka))); }
+    assert!(!node.is_paired(&spki(&ka)).unwrap()); }
 #[tokio::test] async fn disconnect_after_commit_binding_stands() {
     let (h, code) = reveal_ok(&node, "com.example.app", &ka).await;
     node.confirm_pairing(h.id(), &code, true, None).await.unwrap(); h.confirm(confirm_params(&h)).await.unwrap();
     h.close().await;                                                               // Approved never read
-    assert!(node.is_paired(&spki(&ka))); assert_eq!(open_sessions_of(&tn, "com.example.app"), 0); }
+    assert!(node.is_paired(&spki(&ka)).unwrap()); assert_eq!(open_sessions_of(&tn, "com.example.app"), 0); }
 #[tokio::test] async fn close_racing_confirm_is_all_or_nothing() {
     for i in 0..50 { let (h, code) = reveal_ok(&node, &format!("com.example.a{i}"), &key(i)).await;
         node.confirm_pairing(h.id(), &code, true, None).await.unwrap();
         let p = confirm_params(&h); let (r, ()) = tokio::join!(h.confirm(p), send_conn_closed(&tn, h.conn_id()));  // the command close() sends
-        let bound = node.is_paired(&spki(&key(i)));
+        let bound = node.is_paired(&spki(&key(i))).unwrap();
         assert_eq!(bound, component_row_exists(&tn, &key(i)));
         if r.is_err() { assert!(!bound); } } }                                     // a Close never leaves a half-applied binding
 #[tokio::test] async fn expiry_after_5_minutes() { // §5.1
     let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await;
     node.confirm_pairing(h.id(), &code, true, None).await.unwrap();                      // component never confirms
     advance(&tn, 5.min()).await; assert!(matches!(h.event().await, PairingEvent::Expired));
-    assert!(node.confirm_pairing(h.id(), &code, true, None).await.is_err()); assert!(!node.is_paired(&spki(&ka))); }
+    assert!(node.confirm_pairing(h.id(), &code, true, None).await.is_err()); assert!(!node.is_paired(&spki(&ka)).unwrap()); }
 #[tokio::test] async fn component_confirm_at_limit_plus_1ms_without_tick() { // 00 "Pairing": expiry in the handler
     tn.hold_ticks().await; let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await;
     node.confirm_pairing(h.id(), &code, true, None).await.unwrap();
     advance_no_tick(&tn, 5.min() + 1.ms()).await;
     assert!(matches!(h.confirm(confirm_params(&h)).await, Err(PairingFault::Close)));
-    assert!(matches!(h.try_event(), Some(PairingEvent::Expired))); assert!(!node.is_paired(&spki(&ka))); }
+    assert!(matches!(h.try_event(), Some(PairingEvent::Expired))); assert!(!node.is_paired(&spki(&ka)).unwrap()); }
 #[tokio::test] async fn owner_confirm_at_limit_plus_1ms_without_tick() {
     tn.hold_ticks().await; let (mut h, code) = reveal_ok(&node, "com.example.app", &ka).await; h.confirm(confirm_params(&h)).await.unwrap();
     advance_no_tick(&tn, 5.min() + 1.ms()).await;
     assert_eq!(node.confirm_pairing(h.id(), &code, true, None).await.unwrap_err().code, ErrorCode::NotPaired);
-    assert!(matches!(h.try_event(), Some(PairingEvent::Expired))); assert!(!node.is_paired(&spki(&ka))); }
+    assert!(matches!(h.try_event(), Some(PairingEvent::Expired))); assert!(!node.is_paired(&spki(&ka)).unwrap()); }
 #[tokio::test] async fn limit_runs_from_tls_completion() {
     /* conn with since_tls = 4 min: the pairing expires 1 min after pair (advance 59 s: pending; advance 1 s more: Expired) */ }
 #[tokio::test] async fn declines_are_uniform() { // §5.3: decline, conflict, refused name, discarded join, recent decline

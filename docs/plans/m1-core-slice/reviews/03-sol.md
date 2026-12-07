@@ -592,3 +592,16 @@ Target: `a085108..d09dabe`. Sol confirmed the `i64` hello offers and both 08a ou
 4. **Medium · unit 03, accepted. Removal-expiry recipes ignored a live decline.** Both defer to `reopen_request` for the state. Test `late_restore_with_live_decline` in both orders.
 
 Fixes: commit "03: Sol round 42 fixes".
+
+## Round 43 dispositions
+
+Target: `d09dabe..1929f6a`. Sol confirmed the narrowing clock, the window check on close and the two-order decline test; no defect in the crates, fixtures or 0008. Its report is `reviews/03-sol-round43.md`. Claude checked each finding. All six are accepted.
+
+1. **High · unit 03, accepted. The 16 KiB limit followed the state, catching paired keys.** `AwaitHello { paired }` carries step 4's result; the limit applies to an unpaired key's complete message before dispatch, `hello` included, and 08b's slot relies on it. Tests at 16 384 and 16 385 bytes unpaired, and a paired control at 16 385.
+2. **High · later unit, pre-existing, accepted. `is_paired` called `is_some()` on a `Result`.** `Node::is_paired` returns `Result<bool, StoreError>` (00), true only for `Ok(Some(_))`; a store error closes the connection (1011) before admission; 08b's tests unwrap it. Test `is_paired_store_error_refuses`.
+3. **High · later unit, pre-existing, accepted. Silence before `hello` escaped the reveal deadline.** The timer is armed at TLS completion for every unpaired key, in `AwaitHello` and `Unpaired`. Test `silent_unpaired_closes_at_reveal_deadline`.
+4. **Medium · unit 03, accepted. The Tick-first sentence still said `WaitingObject`.** It defers to `reopen_request` in both orders, including the return.
+5. **Medium · unit 03, accepted. Expired grants still got narrowing revisions.** The installer computes the allocation once per entry and writes no revision for an expired grant; `contract_check` remains the coverage decision. The boundary test asserts it.
+6. **Medium · unit 03, accepted. The close-retry rule re-offered past the window.** A retry judges the ack deadline by the first `closed_at` and the re-offer window by `ctx.now`. Test `close_retry_past_reoffer_window_connection_lost`.
+
+Fixes: commit "03: Sol round 43 fixes".

@@ -440,7 +440,7 @@ impl Node {
     // pairing (08b; types in bkbus_core::pairing: PairingRequest, PairingConn { conn: ConnInfo, exporter, since_tls: Duration /* time since TLS completion */ }, PairingHandle,
     //  PairingFault { Close, Error }, PairingEvent { Approved(Session), Declined, Expired }, PendingPairing, PairingConflict, ConflictReason)
     pub async fn pairing_begin(&self, req: PairingRequest, conn: PairingConn) -> Result<PairingHandle, BusError>;  // bound to one TLS connection
-    pub fn is_paired(&self, spki: &[u8]) -> bool;              // 08a; store reader, no actor turn
+    pub fn is_paired(&self, spki: &[u8]) -> Result<bool, StoreError>;   // 08a; store reader, no actor turn; Ok(true) only for an active key, Err refuses admission
     #[cfg(any(feature = "testing", feature = "dev-approval"))] pub async fn pending_pairings(&self) -> Vec<PendingPairing>;
     #[cfg(any(feature = "testing", feature = "dev-approval"))] pub async fn confirm_pairing(&self, pairing_id: &str, code: &str, approve: bool, local_name: Option<&str>) -> Result<(), BusError>;
     #[cfg(any(feature = "testing", feature = "dev-approval"))] pub async fn pairing_conflicts(&self) -> Vec<PairingConflict>;
