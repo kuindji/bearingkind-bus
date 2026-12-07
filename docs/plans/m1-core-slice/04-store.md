@@ -28,7 +28,7 @@ CREATE TABLE participants (
   approved_name TEXT NOT NULL,              -- the display name the owner approved; stays until a rename is confirmed (§5.3)
   pending_name TEXT,                        -- a manifest's different `name`, waiting for the owner (a rename row in dev_requests)
   local_name TEXT,                          -- the owner's local display name after a skeleton collision (§5.3)
-  name_folded TEXT NOT NULL, name_confusable TEXT NOT NULL, name_upper TEXT NOT NULL,  -- bkbus_manifest::name_keys of the shown name (local_name if set, else approved_name); names collide when any key is equal (03, spec-gaps #73)
+                                            -- the shown name's keys (local_name if set, else approved_name) are rows of name_keys below
   enabled_by_participant INTEGER NOT NULL DEFAULT 1, suspended_by_owner INTEGER NOT NULL DEFAULT 0,
   unavailable_since_ms INTEGER, active_label TEXT, active_content_hash TEXT,
   launch_json TEXT,                         -- the declared Launch (Appendix C); NULL when none. Inert in the slice
@@ -36,9 +36,10 @@ CREATE TABLE participants (
   removed_at_ms INTEGER,                    -- unregister: binding kept 30 days (§5.4); cleared when the same key re-binds
   created_at_ms INTEGER NOT NULL);
 CREATE UNIQUE INDEX participants_id_ci ON participants(lower(id));
-CREATE INDEX participants_name_folded ON participants(name_folded);
-CREATE INDEX participants_name_confusable ON participants(name_confusable);
-CREATE INDEX participants_name_upper ON participants(name_upper);
+-- bkbus_manifest::name_keys of each shown name, one row per key; two names collide when their key sets share a key (03, spec-gaps #73)
+CREATE TABLE name_keys (owner_kind TEXT NOT NULL CHECK (owner_kind IN ('participant','automation')), owner_id TEXT NOT NULL, key TEXT NOT NULL,
+  PRIMARY KEY (owner_kind, owner_id, key));
+CREATE INDEX name_keys_key ON name_keys(key);
 CREATE TABLE components (
   participant_id TEXT NOT NULL, component TEXT NOT NULL, name TEXT NOT NULL,
   key_spki BLOB NOT NULL, paired_at_ms INTEGER NOT NULL, retired_at_ms INTEGER);
@@ -78,11 +79,8 @@ CREATE TABLE entry_versions (                                             -- per
 
 -- §9.6: automations and proposals
 CREATE TABLE automations (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, name_folded TEXT NOT NULL, name_confusable TEXT NOT NULL, name_upper TEXT NOT NULL, enabled INTEGER NOT NULL,
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL,   -- the name's keys are name_keys rows (owner_kind 'automation')
   active_content_hash TEXT, hide_proposals INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL);
-CREATE INDEX automations_name_folded ON automations(name_folded);
-CREATE INDEX automations_name_confusable ON automations(name_confusable);
-CREATE INDEX automations_name_upper ON automations(name_upper);
 CREATE TABLE automation_versions (
   id TEXT NOT NULL, content_hash TEXT NOT NULL, manifest_json TEXT NOT NULL, bundle_hash TEXT NOT NULL,
   state TEXT NOT NULL,                                                    -- proposed | approved | declined | superseded
@@ -334,7 +332,7 @@ fn removed_participants_before(&self, before_ms: i64) -> Result<Vec<String>, Sto
 fn component_by_key(&self, key_spki: &[u8]) -> Result<Option<ComponentRow>, StoreError>;  // active only
 fn components_of(&self, participant_id: &str) -> Result<Vec<ComponentRow>, StoreError>;   // active only
 fn component_keys_ever(&self, participant_id: &str) -> Result<Vec<ComponentRow>, StoreError>;  // retired ones included (08b: a removed participant's keys)
-fn name_key_owners(&self, keys: &NameKeys) -> Result<Vec<NameOwner>, StoreError>;     // participants (removed ones included until purged) and automations `WHERE name_folded = ?folded OR name_confusable = ?confusable OR name_upper = ?upper`, exactly NameKeys::collides
+fn name_key_owners(&self, keys: &NameKeys) -> Result<Vec<NameOwner>, StoreError>;     // participants (removed ones included until purged) and automations owning any key of `keys` (`SELECT DISTINCT owner_kind, owner_id FROM name_keys WHERE key IN (…)`), exactly `NameKeys::collides`; every method that takes `name_keys` replaces that owner's rows in the same transaction, and purging or deleting an owner deletes them
 fn pairing_declined_since(&self, key_hash: &Hash, since_ms: i64) -> Result<bool, StoreError>;
 ```
 `Node::is_paired` (08b, 07a) calls `component_by_key` through `Store::reader()` (the read-only connection), never through the actor.

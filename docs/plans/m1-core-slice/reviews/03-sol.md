@@ -338,3 +338,17 @@ Target: `dde7eb8..bab946e`. Sol confirmed the zero-cap test in Task 3, `seed_pen
 8. **Medium · unit 03, accepted. The local-name CLI test ran before its binaries existed.** Task 3 tests it over the owner socket; Task 5's `dev_cli.rs` adds the end-to-end CLI case.
 
 Fixes: commit "03: Sol round 23 fixes".
+
+## Round 24 dispositions
+
+Target: `bab946e..dd8227f`. Sol confirmed the empty-bundle registration, `check_rate`'s zero branch, the Unicode Path refusal and `narrow_task_create`. Its report is `reviews/03-sol-round24.md`. Claude checked each finding. All seven are accepted.
+
+1. **High · unit 03, accepted (code). Comparing key *k* only with key *k* still leaked.** `ſILE` and `file` shared no corresponding key. `NameKeys` is now a set: `skeleton(casefold(s))` and `skeleton(casefold(skeleton(t)))` for each case form `t` (as written, lowercase, uppercase, folded); names collide when the sets share any key. It contains every key each earlier version used, so no earlier match is lost, and every case variant shares three of its keys. 04 stores the keys as rows of a `name_keys` table (indexed on `key`) instead of per-key columns; `name_key_owners` is one `key IN (…)` query. Gap #73 and 00 are updated. Tests: `ſILE`, `ſiLE`, `ſIle` collide with `file` and `FILE`; `SILE` / `file` and `Sile` / `FILE` do not.
+2. **High · unit 03, accepted. A group row could be approved against a topic a sibling's revision removes.** Within a group, names under another pending member's prefix resolve from that member's pending declarations (the activation's projection) for listing and both rechecks, and from the snapshot once it is declined or superseded. Test `group_row_on_topic_dropped_by_sibling`.
+3. **High · later unit, pre-existing, accepted. A removed topic re-declared at its old version.** §6.5: the version increases "also across removal". The shared topic-install check refuses a re-declaration after removal unless its version is above the highest recorded, even with an identical contract (rollback is M2). Test `redeclared_topic_needs_higher_version`.
+4. **Medium · unit 03, accepted. The automation drop path skipped request re-evaluation and `grantsChanged`.** Activation applies steps 11 and 12's effects for the dropped topics; the removal test checks a connected grantee's `grantsChanged` and a pending request's re-evaluation.
+5. **Medium · unit 03, accepted. The zero-cap rule text conflicted.** 07c's amendment text and 10a's summary both place the check after authorization and payload validation, and "within limits" names it; the guide and help sentence mentions it.
+6. **Medium · unit 03, accepted. The local-name socket test still needed Task 5.** It runs in Task 3's `dev_socket.rs` on `bkbus_owner::serve`.
+7. **Low · unit 03, accepted. A stale `TooLarge` in a 07a test.** It expects `InvalidBundle`.
+
+Fixes: commit "03: Sol round 24 fixes".

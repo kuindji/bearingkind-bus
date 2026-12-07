@@ -90,6 +90,13 @@ fn skeleton_folds_confusables() {
     // Long s: folds to s, but its UTS #39 prototype is f (Sol 03 round 23 #1).
     assert!(name_keys("\u{017F}ile").collides(&name_keys("file")));
     assert!(!name_keys("sile").collides(&name_keys("file")));
+    // Capitalizing part of a name changes nothing (Sol 03 round 24 #1).
+    for v in ["\u{017F}ILE", "\u{017F}iLE", "\u{017F}Ile"] {
+        assert!(name_keys(v).collides(&name_keys("file")), "{v}");
+        assert!(name_keys(v).collides(&name_keys("FILE")), "{v}");
+    }
+    assert!(!name_keys("SILE").collides(&name_keys("file")));
+    assert!(!name_keys("Sile").collides(&name_keys("FILE")));
     let names = ["Invoice", "INVOICE", "invoice", "lnvoice", "LNVOICE", "1nvoice"];
     for a in names {
         for b in names {

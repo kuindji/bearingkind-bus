@@ -34,29 +34,25 @@ pub fn check_display(field: &'static str, s: &str, max_chars: usize) -> Result<(
 
 /// The keys under which two names are "the same" for the uniqueness and
 /// reserved-name checks of §5.3 (case folding and UTS #39 confusable
-/// folding; 07a). Two names collide when any key is equal (spec-gaps #73).
-/// No single key can do both: the skeleton maps capital `I` to `l` while case
-/// folding maps it to `i`; folding Cyrillic `Т` first gives `т`, whose
-/// prototype is `ᴛ`, not `t`; and `ſ` folds to `s` but its prototype is `f`.
-/// Each key catches matches the others miss; together they keep every match
-/// of each (the relation is not transitive, as no confusable relation is).
+/// folding; 07a, 08b; spec-gaps #73). Two names collide when their key sets
+/// share a key, whichever key it is.
+///
+/// No single key can do both foldings: the skeleton maps capital `I` to `l`
+/// while case folding maps it to `i`; folding Cyrillic `Т` first gives `т`,
+/// whose prototype is `ᴛ`, not `t`; and `ſ` folds to `s` but its prototype is
+/// `f`. So the set holds `skeleton(casefold(s))` and, for each case form `t`
+/// of the name (as written, lowercase, uppercase, case-folded),
+/// `skeleton(casefold(skeleton(t)))`. Every case variant of a name has the
+/// same lowercase, uppercase and folded forms, so whether two names collide
+/// does not depend on how either is capitalized beyond what one written form
+/// adds. The relation is not transitive (`sile` and `file` must stay distinct
+/// although `ſile` matches each), so it is a set test, not an equality.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NameKeys {
-    /// skeleton(casefold(s)): lowercase confusables (`rn` and `m`, Cyrillic
-    /// `а` and Latin `a`) and case variants (`Invoice`, `invoice`).
-    pub folded: String,
-    /// skeleton(casefold(skeleton(s))): confusables as written, before case
-    /// folding can change them: `ТaskTray` (Cyrillic `Т`) and `TaskTray`,
-    /// `ſile` and `file`, `lnvoice` and `Invoice`.
-    pub confusable: String,
-    /// skeleton(casefold(skeleton(uppercase(s)))): uppercase confusables in
-    /// any capitalization: `INVOICE` and `lnvoice`, `L1NUX` and `linux`.
-    pub upper: String,
-}
+pub struct NameKeys(pub std::collections::BTreeSet<String>);
 
 impl NameKeys {
     pub fn collides(&self, other: &NameKeys) -> bool {
-        self.folded == other.folded || self.confusable == other.confusable || self.upper == other.upper
+        self.0.iter().any(|k| other.0.contains(k))
     }
 }
 
@@ -74,11 +70,10 @@ fn skeleton(s: &str) -> String {
 /// and `System` are the same name.
 pub fn name_keys(s: &str) -> NameKeys {
     let shown = sanitize_display(s, usize::MAX);
-    NameKeys {
-        folded: skeleton(&fold(&shown)),
-        confusable: skeleton(&fold(&skeleton(&shown))),
-        upper: skeleton(&fold(&skeleton(&shown.to_uppercase()))),
-    }
+    let forms = [shown.clone(), shown.to_lowercase(), shown.to_uppercase(), fold(&shown)];
+    let mut keys: std::collections::BTreeSet<String> = forms.iter().map(|t| skeleton(&fold(&skeleton(t)))).collect();
+    keys.insert(skeleton(&fold(&shown)));
+    NameKeys(keys)
 }
 
 /// Names resembling the bus itself or the system, refused for participants
