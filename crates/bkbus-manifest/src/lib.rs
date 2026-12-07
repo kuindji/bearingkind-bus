@@ -2,6 +2,7 @@
 //! submitted manifest, or an automation directory, into a validated, hashed
 //! object the router can install.
 
+mod automation;
 mod bundle;
 mod contract;
 mod display;
@@ -12,6 +13,7 @@ mod policy;
 pub mod testing;
 
 pub use bkbus_proto::{ContractChange, EntryContract};
+pub use automation::{AUTOMATION_JSON, ValidatedAutomation, validate_automation};
 pub use bundle::{Bundle, BundleLimits, empty_bundle_hash};
 pub use contract::{content_hash, doc_hash};
 pub use display::{MAX_DESCRIPTION, MAX_DOC, MAX_NAME, MAX_REASON, check_display, name_skeleton, sanitize_display};
