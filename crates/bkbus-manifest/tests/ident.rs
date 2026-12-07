@@ -87,6 +87,9 @@ fn skeleton_folds_confusables() {
     assert!(name_keys("rnail").collides(&name_keys("MAIL")), "rn and m, in either case");
     assert!(name_keys("\u{0442}asktray").collides(&latin), "Cyrillic small te");
     assert!(!name_keys("Taskflow").collides(&latin));
+    // Long s: folds to s, but its UTS #39 prototype is f (Sol 03 round 23 #1).
+    assert!(name_keys("\u{017F}ile").collides(&name_keys("file")));
+    assert!(!name_keys("sile").collides(&name_keys("file")));
     let names = ["Invoice", "INVOICE", "invoice", "lnvoice", "LNVOICE", "1nvoice"];
     for a in names {
         for b in names {

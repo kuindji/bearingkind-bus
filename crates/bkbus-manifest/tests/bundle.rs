@@ -6,7 +6,7 @@ use bkbus_manifest::*;
 use bkbus_proto::ErrorCode;
 use serde_json::json;
 use zip::CompressionMethod;
-use zip::write::{SimpleFileOptions, ZipWriter};
+use zip::write::{FullFileOptions, SimpleFileOptions, ZipWriter};
 
 fn opts(m: CompressionMethod) -> SimpleFileOptions {
     SimpleFileOptions::default().compression_method(m)
@@ -250,6 +250,46 @@ fn zip_directory_markers_are_plain() {
     lied[c + 38..c + 42].copy_from_slice(&(0o040755u32 << 16).to_le_bytes());
     let msg = rejected(from_zip(&lied));
     assert!(msg.contains("holds data") || msg.contains("larger than its declared"), "the read must catch it: {msg}");
+}
+
+/// CRC-32 (IEEE), as the Info-ZIP Unicode Path field records it.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for b in bytes {
+        c ^= u32::from(*b);
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+#[test]
+fn zip_unicode_path_field_refused() {
+    // A CP437 header name ("caf\x82.txt") with a matching Unicode Path field
+    // ("café.txt") in both headers: the reader would report the UTF-8 name.
+    let header = b"caf\x82.txt";
+    let mut field = vec![1u8];
+    field.extend_from_slice(&crc32(header).to_le_bytes());
+    field.extend_from_slice("café.txt".as_bytes());
+    let mut options = FullFileOptions::default();
+    options.add_extra_field(0x7075, field, false).unwrap();
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    w.start_file("cafX.txt", options).unwrap();
+    w.write_all(b"x").unwrap();
+    let bytes = patch(w.finish().unwrap().into_inner(), b"cafX.txt", header);
+    let msg = rejected(from_zip(&bytes));
+    assert!(msg.contains("Unicode Path"), "{msg}");
+    // Even a field that only repeats a UTF-8 name is refused.
+    let mut field = vec![1u8];
+    field.extend_from_slice(&crc32(b"a.txt").to_le_bytes());
+    field.extend_from_slice(b"a.txt");
+    let mut options = FullFileOptions::default();
+    options.add_extra_field(0x7075, field, false).unwrap();
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    w.start_file("a.txt", options).unwrap();
+    w.write_all(b"x").unwrap();
+    assert!(rejected(from_zip(&w.finish().unwrap().into_inner())).contains("Unicode Path"));
 }
 
 #[test]

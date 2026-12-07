@@ -323,3 +323,18 @@ Target: `436607a..dde7eb8`. Sol confirmed `RpcError` and the encoders, `collect.
 7. **Medium · later unit, pre-existing, accepted. 10b's socket test hard-coded `[1]`.** It looks the row up by member and capability, and the re-registration carries a fresh manifest label.
 
 Fixes: commit "03: Sol round 22 fixes".
+
+## Round 23 dispositions
+
+Target: `dde7eb8..bab946e`. Sol confirmed the zero-cap test in Task 3, `seed_pending_subscription`, the compile-race test and the socket stale test. Its report is `reviews/03-sol-round23.md`. Claude checked each finding. All eight are accepted.
+
+1. **High · unit 03, accepted (code). Round 22's key lost a UTS #39 match.** `ſile` and `file` share a skeleton, but uppercasing first turns `ſ` into `S`. `NameKeys` now has three keys (`folded`, `confusable` as before round 22, and `upper`), colliding when any is equal, so every match of each earlier version is kept; 04 adds the `name_upper` column and index, and `name_key_owners` queries it. Spec-gaps #73 records the definition and why the relation cannot be transitive (`sile` / `file` must not collide). Test: `ſile` / `file` collide, `sile` / `file` do not, beside the round-22 cases.
+2. **High · later unit, pre-existing, accepted. Registration without a bundle.** 07a's preparation uses `Bundle::default()` when `bundle_b64` is absent. Test `register_without_bundle`.
+3. **High · later unit, pre-existing, accepted. A revision left its dropped topics live.** Activation sends every topic the new version no longer declares through registration's dropped-topic path in the same transaction. Test `revision_dropping_topic_removes_it`.
+4. **Medium · unit 03, accepted. `check_rate` still promised a retry time for a zero cap.** It checks a zero cap or share first and refuses without `data` and without a window call; the retry time is for positive caps only.
+5. **Medium · unit 03, accepted. The Appendix E amendment text, 00 and 10a still excluded the zero-cap check.** All three state the one static exception (after authorization and payload validation; an exhausted window stays `would-accept`).
+6. **Medium · unit 03, accepted (code). A Unicode Path extra field could replace a CP437 header name.** The pinned `zip` swaps the field's UTF-8 name into `name_raw()`. `Bundle::from_zip` refuses any entry carrying a Unicode Path field (local and central headers agree on it); gap #68 says so. Test `zip_unicode_path_field_refused` (CP437 `caf\x82.txt` with a matching `café.txt` field, and a field repeating a UTF-8 name); it fails without the check.
+7. **Medium · unit 03, accepted. 10a's narrowing reused the fixture label.** A shared helper, `narrow_task_create`, re-registers with a fresh manifest label, keeps the entry version and asserts success.
+8. **Medium · unit 03, accepted. The local-name CLI test ran before its binaries existed.** Task 3 tests it over the owner socket; Task 5's `dev_cli.rs` adds the end-to-end CLI case.
+
+Fixes: commit "03: Sol round 23 fixes".

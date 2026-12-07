@@ -103,6 +103,15 @@ impl Bundle {
         let mut declared: u64 = 0;
         for i in 0..archive.len() {
             let f = archive.by_index_raw(i).map_err(|e| invalid(format!("entry {i}: {e}")))?;
+            // An Info-ZIP Unicode Path field makes the reader replace the
+            // header's name with the field's, so `name_raw` would no longer be
+            // the header's bytes: a CP437 name could pass the UTF-8 check
+            // below. Bundle paths are UTF-8 in the header itself (spec-gaps
+            // #68), so the field is refused, whatever it says. Local and
+            // central headers agree on it (checked above).
+            if f.extra_data_fields().any(|x| matches!(x, zip::ExtraField::UnicodePath(_))) {
+                return Err(invalid(format!("entry {i}: a Unicode Path extra field (bundle paths are UTF-8 in the header)")));
+            }
             let name = std::str::from_utf8(f.name_raw())
                 .map_err(|_| invalid(format!("entry {i}: the path is not UTF-8")))?
                 .to_owned();
