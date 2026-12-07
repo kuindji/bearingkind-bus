@@ -34,31 +34,18 @@
 - **Deviations from 02's text:**
   - The regex subset is parsed and translated by `src/re2.rs`, not a `regex-syntax` AST whitelist. Task 2 check 5 in the plan is updated.
   - Resolution, pointer and key tests are unit tests in `src/uri.rs`, because those functions are private.
+  - Validation runs on a compiled program (`src/program.rs`: nodes and regexes by ID, built by `compile()`); views add one root node. Only the reported failure renders a path.
   - Two clarifications to 0004's regex bullet match RE2: a zero bound counts as 1 in the nested-repetition product, and a surrogate `\x{…}` escape is left out. They are recorded in the 0004 review file.
 - **Frozen vectors:** `conformance/vectors/schema/bundle-uri/expected.json` was written by `compute.py`, an independent stdlib Python implementation, and the Rust tests agree with it. `c1/task.json` must stay byte-identical with 03's copy.
 
-## Next session: finish 02's review (round 3)
+## Next session: finish 02's review (round 4)
 
-Unit 02 is **not closed**. Sol's round 2 (`reviews/02-sol.md`, "Round 2") rejected amendment 0007 as written. All 8 findings are accepted. Do these in order, one commit each:
+Unit 02 is **not closed**. Round 3 landed in `eac50a9` (flag-directive fix), `5007554` (validation on a compiled program, `src/program.rs`) and `2933af1` (0007 round 3: `prefixItems` per entry, pattern factor `max(1, ⌈w/64⌉)` measured at about 30 ms per full budget worst case, group weight, Unicode 16.0.0 pin with `conformance/vectors/schema/regex/`, RE2 spellings). Sol's round 3 (`reviews/02-sol.md`, "Round 3") found the compiled validator equivalent and closed round-2 #1–#4 and #6, but requires changes. All 5 findings are accepted. One commit each:
 
-1. **Working-tree fix, uncommitted.** `src/re2.rs` clears `self.directive` when a group returns, with tests (finding 3 and the automated security review). Run `cargo test -p bkbus-schema` and clippy, then commit.
-2. **Compiled validator (findings 2 and 4, and the rest of 1).** Rewrite `validate.rs` to run on a compiled form built by `compile()`: an arena of schema nodes with `NodeId` children, `$ref` resolved to a `NodeId`, and regexes by ID. Validation never touches `Loc`, `ResourceMap` lookups or pattern strings. Rules:
-   - A view is a root node whose `properties` point at the topic's own nodes.
-   - Children whose failures are discarded (`contains`, `anyOf`, `oneOf`, `not`, the `if` condition) run in quiet mode, without paths.
-   - The one reported failure renders its path once.
-   - `patternProperties` does nothing per pattern on an object with no members.
-   - An empty `enum` never sizes the instance.
-
-   Keep every cost and outcome. The existing tests pin them, and `per_step_work_is_bounded` gets Sol's round-2 cases: a fan-out of 12 000 `prefixItems` entries, 3 000 patterns on `{}`, `contains` under a 48 000-byte name, empty `enum` on 60 KB, and a 60 000-zero `\x{…}` pattern.
-3. **Amendment 0007, round 3 (findings 1, 5, 7 and 8, and the wording):**
-   - one step per `prefixItems` entry applied;
-   - `pattern`/`patternProperties` charges multiplied by `⌈w/64⌉`, where `w` is the pattern weight (choose and measure);
-   - `uniqueItems` work must be linear in the array's bytes;
-   - every group weighs 1 plus its contents;
-   - a pinned Unicode version for `\p{…}`, case folding and capture names: check which Unicode version `regex-syntax` in `Cargo.lock` carries, and add a conformance vector with U+1C89;
-   - Sol's wording fixes: "every name occurrence listed below", scope the UTF-8 formula, Appendix E's transitive closure of whole resources;
-   - `(?)a`, `\<`, `\>` and `\b{2}` accepted (finding 6).
-4. Sol round 3 on the delta, then dispositions in `reviews/02-sol.md`, 0007's review line, and push.
+1. **Empty alternatives (finding 1, High).** Every alternative weighs at least 1 (or each `|` weighs 1: choose, and say which in 0007 and §6.4). Test and vector: `(?:` + 1 000 `|` + `){1000}` is rejected.
+2. **`uniqueItems` and the match buffer (findings 3 and 4).** Compute the canonical length without sorting, once per `uniqueItems` application at most, and build uniqueness keys in work linear in the array's bytes (no comparison sort of object keys per application). `pattern_matches` grows its buffer as pairs are paid for. Add Sol's shapes to `per_step_work_is_bounded`. A note in the code on the once-per-instance depth walk.
+3. **0007 round 4 text (findings 2 and 5, and 1).** List the accepted category names and `\p{C}` = `Cc`, `Cf`, `Co`, `Cs` (RE2, no `Cn`); the capture-name categories; `(?i)` uses simple case folding (`C` and `S` of Unicode 16.0.0 `CaseFolding.txt`); `\b`/`\B` stay ASCII under `(?i)`. Add vectors for U+0378 under `\p{C}` and U+212A with `(?i)^\w$` (match) and `(?i)^\b\w$` (no match). State that the full cost and the 100 000-step limit are portable and that a rejected instance debits the caller's budget with the steps actually spent, at most the full cost.
+4. Sol round 4 on the delta (if Codex's content filter stops the run, phrase cost questions as cost-model accuracy), dispositions in `reviews/02-sol.md`, 0007's review line, push.
 
 After that: 05a Task 1 (`bkbus-types`, with `MAX_GRANTEE_CODE_BYTES` and `check_grantee_code_size`), then 03. 03's amendment is now 0008.
 
