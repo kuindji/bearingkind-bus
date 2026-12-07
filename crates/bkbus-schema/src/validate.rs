@@ -82,7 +82,7 @@ impl CompiledSchema {
             schema: self,
             meter,
         };
-        match ev.apply(&root, schema, instance, "")? {
+        match ev.apply(&root, schema, instance, &Path::Root)? {
             None => Ok(()),
             Some((instance_path, keyword)) => Err(ValidationError::Invalid {
                 instance_path,
@@ -101,8 +101,45 @@ fn steps_for(bytes: usize) -> u64 {
     (bytes as u64).div_ceil(64).max(1)
 }
 
-fn fail(path: &str, kw: &'static str) -> Option<Failure> {
-    Some((path.to_owned(), kw))
+/// The charge for looking up one member name (amendment 0007).
+fn name_steps(name: &str) -> u64 {
+    steps_for(name.len())
+}
+
+/// An instance location, built as a chain and written out only for a
+/// failure, so a successful application costs no path work.
+#[derive(Clone, Copy)]
+enum Path<'a> {
+    Root,
+    Name(&'a str, &'a Path<'a>),
+    Index(usize, &'a Path<'a>),
+}
+
+impl Path<'_> {
+    fn render(&self) -> String {
+        let mut segs = Vec::new();
+        let mut p = self;
+        loop {
+            match p {
+                Path::Root => break,
+                Path::Name(n, parent) => {
+                    segs.push(n.replace('~', "~0").replace('/', "~1"));
+                    p = parent;
+                }
+                Path::Index(i, parent) => {
+                    segs.push(i.to_string());
+                    p = parent;
+                }
+            }
+        }
+        segs.iter()
+            .rev()
+            .fold(String::new(), |acc, s| acc + "/" + s)
+    }
+}
+
+fn fail(path: &Path<'_>, kw: &'static str) -> Option<Failure> {
+    Some((path.render(), kw))
 }
 
 /// Keeps the first failure.
@@ -110,10 +147,6 @@ fn first(acc: &mut Option<Failure>, next: Option<Failure>) {
     if acc.is_none() {
         *acc = next;
     }
-}
-
-fn child_path(path: &str, token: &str) -> String {
-    format!("{path}/{}", token.replace('~', "~0").replace('/', "~1"))
 }
 
 /// JSON equality by value (`1.0 == 1`).
@@ -161,7 +194,7 @@ fn static_name(kw: &str) -> &'static str {
 }
 
 impl Eval<'_> {
-    fn regex(&self, loc: &Loc, pattern: &str) -> &regex::Regex {
+    fn regex(&self, loc: &Loc, pattern: &str) -> &regex::bytes::Regex {
         self.schema
             .inner
             .regexes
@@ -170,7 +203,7 @@ impl Eval<'_> {
     }
 
     /// Applies the schema at `loc` (value `schema`) to `inst`.
-    fn apply(&mut self, loc: &Loc, schema: &Value, inst: &Value, path: &str) -> Outcome {
+    fn apply(&mut self, loc: &Loc, schema: &Value, inst: &Value, path: &Path<'_>) -> Outcome {
         // Cycles that consume no input are rejected at registration, but an
         // acyclic `$ref` chain repeated at every instance level can still nest
         // applications as deep as the meter allows (about one per step). Grow
@@ -180,22 +213,48 @@ impl Eval<'_> {
         })
     }
 
-    fn apply_here(&mut self, loc: &Loc, schema: &Value, inst: &Value, path: &str) -> Outcome {
+    fn apply_here(&mut self, loc: &Loc, schema: &Value, inst: &Value, path: &Path<'_>) -> Outcome {
         let obj = match schema {
             Value::Bool(true) => return Ok(None),
             Value::Bool(false) => return Ok(fail(path, "false")),
             Value::Object(obj) => obj,
             _ => unreachable!("checked: schema positions hold schemas"),
         };
+        // The (pattern, name) pairs are matched and charged once, before any
+        // keyword runs: `additionalProperties` sorts first and needs them too.
+        let matches = match (inst, obj.get("patternProperties")) {
+            (Value::Object(m), Some(Value::Object(pp))) => Some(self.pattern_matches(loc, pp, m)?),
+            _ => None,
+        };
         let mut result = None;
         for (kw, value) in obj {
             if keywords::costs_step(kw) {
                 self.meter.charge(1)?;
             }
-            let r = self.keyword(loc, obj, kw, value, inst, path)?;
+            let r = self.keyword(loc, obj, kw, value, inst, path, matches.as_deref())?;
             first(&mut result, r);
         }
         Ok(result)
+    }
+
+    /// `[pattern][name]`: whether each pattern matches each member name,
+    /// charging each pair its `pattern` cost.
+    fn pattern_matches(
+        &mut self,
+        loc: &Loc,
+        patterns: &Map<String, Value>,
+        m: &Map<String, Value>,
+    ) -> Result<Vec<Vec<bool>>, ValidationError> {
+        let mut out = Vec::with_capacity(patterns.len());
+        for pattern in patterns.keys() {
+            let mut row = Vec::with_capacity(m.len());
+            for name in m.keys() {
+                self.meter.charge(steps_for(name.len()))?;
+                row.push(self.regex(loc, pattern).is_match(name.as_bytes()));
+            }
+            out.push(row);
+        }
+        Ok(out)
     }
 
     fn sub(
@@ -204,14 +263,17 @@ impl Eval<'_> {
         tokens: &[&str],
         value: &Value,
         inst: &Value,
-        path: &str,
+        path: &Path<'_>,
     ) -> Outcome {
+        if let Some(c) = constant(value) {
+            return Ok(if c { None } else { fail(path, "false") });
+        }
         let mut child = loc.clone();
         child.pointer.extend(tokens.iter().map(|t| (*t).to_owned()));
         self.apply(&child, value, inst, path)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn keyword(
         &mut self,
         loc: &Loc,
@@ -219,7 +281,8 @@ impl Eval<'_> {
         kw: &str,
         value: &Value,
         inst: &Value,
-        path: &str,
+        path: &Path<'_>,
+        matches: Option<&[Vec<bool>]>,
     ) -> Outcome {
         let name = static_name(kw);
         let bad = |ok: bool| if ok { None } else { fail(path, name) };
@@ -278,6 +341,7 @@ impl Eval<'_> {
             }
             "maxLength" | "minLength" => match inst {
                 Value::String(s) => {
+                    self.meter.charge(steps_for(s.len()))?;
                     let n = s.chars().count() as u64;
                     let b = keywords::non_neg_int(value).expect("checked shape");
                     bad(if kw == "maxLength" { n <= b } else { n >= b })
@@ -288,7 +352,7 @@ impl Eval<'_> {
                 Value::String(s) => {
                     self.meter.charge(steps_for(s.len()))?;
                     let p = value.as_str().expect("checked shape");
-                    bad(self.regex(loc, p).is_match(s))
+                    bad(self.regex(loc, p).is_match(s.as_bytes()))
                 }
                 _ => None,
             },
@@ -307,7 +371,9 @@ impl Eval<'_> {
                     // linear in the array's bytes: equal by value is equal in
                     // canonical form for profile values (`1.0` and `1` both
                     // serialize as `1`).
-                    self.meter.charge(n * n.saturating_sub(1) / 2)?;
+                    let b = bkbus_json::serialized_len(inst);
+                    self.meter
+                        .charge((n * n.saturating_sub(1) / 2).saturating_add(steps_for(b)))?;
                     let mut seen = std::collections::HashSet::with_capacity(a.len());
                     bad(a.iter().all(|x| seen.insert(bkbus_json::canonical(x))))
                 }
@@ -316,18 +382,18 @@ impl Eval<'_> {
             "contains" => match inst {
                 Value::Array(a) => {
                     let mut matched = 0u64;
-                    for (i, item) in a.iter().enumerate() {
-                        if self
-                            .sub(
-                                loc,
-                                &["contains"],
-                                value,
-                                item,
-                                &child_path(path, &i.to_string()),
-                            )?
-                            .is_none()
-                        {
-                            matched += 1;
+                    match constant(value) {
+                        Some(true) => matched = a.len() as u64,
+                        Some(false) => {}
+                        None => {
+                            for (i, item) in a.iter().enumerate() {
+                                if self
+                                    .sub(loc, &["contains"], value, item, &Path::Index(i, path))?
+                                    .is_none()
+                                {
+                                    matched += 1;
+                                }
+                            }
                         }
                     }
                     let min = obj
@@ -354,15 +420,37 @@ impl Eval<'_> {
                 _ => None,
             },
             "required" => match inst {
-                Value::Object(m) => bad(value
-                    .as_array()
-                    .expect("checked shape")
-                    .iter()
-                    .all(|k| m.contains_key(k.as_str().unwrap_or("")))),
+                Value::Object(m) => {
+                    let names = value.as_array().expect("checked shape");
+                    self.meter.charge(
+                        names
+                            .iter()
+                            .map(|k| name_steps(k.as_str().unwrap_or("")))
+                            .sum(),
+                    )?;
+                    bad(names
+                        .iter()
+                        .all(|k| m.contains_key(k.as_str().unwrap_or(""))))
+                }
                 _ => None,
             },
             "dependentRequired" => match inst {
                 Value::Object(m) => {
+                    let entries = value.as_object().expect("checked shape");
+                    self.meter.charge(
+                        entries
+                            .iter()
+                            .map(|(k, deps)| {
+                                name_steps(k)
+                                    + deps
+                                        .as_array()
+                                        .expect("checked shape")
+                                        .iter()
+                                        .map(|d| name_steps(d.as_str().unwrap_or("")))
+                                        .sum::<u64>()
+                            })
+                            .sum(),
+                    )?;
                     bad(value
                         .as_object()
                         .expect("checked shape")
@@ -380,8 +468,11 @@ impl Eval<'_> {
             },
             "properties" => match inst {
                 Value::Object(m) => {
+                    let entries = value.as_object().expect("checked shape");
+                    self.meter
+                        .charge(entries.keys().map(|k| name_steps(k)).sum())?;
                     let mut r = None;
-                    for (name, sub) in value.as_object().expect("checked shape") {
+                    for (name, sub) in entries {
                         if let Some(member) = m.get(name) {
                             first(
                                 &mut r,
@@ -390,7 +481,7 @@ impl Eval<'_> {
                                     &["properties", name],
                                     sub,
                                     member,
-                                    &child_path(path, name),
+                                    &Path::Name(name, path),
                                 )?,
                             );
                         }
@@ -401,12 +492,17 @@ impl Eval<'_> {
             },
             "patternProperties" => match inst {
                 Value::Object(m) => {
+                    let matches = matches.expect("computed for an object instance");
                     let mut r = None;
-                    for (pattern, sub) in value.as_object().expect("checked shape") {
-                        for (name, member) in m {
-                            self.meter.charge(steps_for(name.len()))?;
-                            if self.regex(loc, pattern).is_match(name) {
-                                let p = child_path(path, name);
+                    for ((pattern, sub), row) in value
+                        .as_object()
+                        .expect("checked shape")
+                        .iter()
+                        .zip(matches)
+                    {
+                        for ((name, member), hit) in m.iter().zip(row) {
+                            if *hit {
+                                let p = Path::Name(name, path);
                                 first(
                                     &mut r,
                                     self.sub(
@@ -426,20 +522,21 @@ impl Eval<'_> {
             },
             "additionalProperties" => match inst {
                 Value::Object(m) => {
+                    self.meter.charge(m.keys().map(|k| name_steps(k)).sum())?;
                     let named = obj.get("properties").and_then(Value::as_object);
-                    let patterns: Vec<&String> = obj
-                        .get("patternProperties")
-                        .and_then(Value::as_object)
-                        .map_or(Vec::new(), |p| p.keys().collect());
+                    let c = constant(value);
+                    if c == Some(true) {
+                        return Ok(None);
+                    }
                     let mut r = None;
-                    // The pattern matches here are not charged again: the
-                    // sibling `patternProperties` charges every (pattern, name)
-                    // pair of this application, so this work is at most that.
-                    for (name, member) in m {
+                    for (j, (name, member)) in m.iter().enumerate() {
                         let covered = named.is_some_and(|n| n.contains_key(name))
-                            || patterns.iter().any(|p| self.regex(loc, p).is_match(name));
+                            || matches.is_some_and(|rows| rows.iter().any(|row| row[j]));
                         if !covered {
-                            let p = child_path(path, name);
+                            if c == Some(false) {
+                                return Ok(fail(&Path::Name(name, path), "false"));
+                            }
+                            let p = Path::Name(name, path);
                             first(
                                 &mut r,
                                 self.sub(loc, &["additionalProperties"], value, member, &p)?,
@@ -452,12 +549,20 @@ impl Eval<'_> {
             },
             "propertyNames" => match inst {
                 Value::Object(m) => {
+                    self.meter.charge(m.keys().map(|k| name_steps(k)).sum())?;
+                    match (constant(value), m.keys().next()) {
+                        (Some(true), _) | (_, None) => return Ok(None),
+                        (Some(false), Some(name)) => {
+                            return Ok(fail(&Path::Name(name, path), "false"));
+                        }
+                        (None, _) => {}
+                    }
                     let mut r = None;
                     for name in m.keys() {
                         let n = Value::String(name.clone());
                         first(
                             &mut r,
-                            self.sub(loc, &["propertyNames"], value, &n, &child_path(path, name))?,
+                            self.sub(loc, &["propertyNames"], value, &n, &Path::Name(name, path))?,
                         );
                     }
                     r
@@ -477,7 +582,7 @@ impl Eval<'_> {
                         let t = i.to_string();
                         first(
                             &mut r,
-                            self.sub(loc, &["prefixItems", &t], sub, item, &child_path(path, &t))?,
+                            self.sub(loc, &["prefixItems", &t], sub, item, &Path::Index(i, path))?,
                         );
                     }
                     r
@@ -490,17 +595,20 @@ impl Eval<'_> {
                         .get("prefixItems")
                         .and_then(Value::as_array)
                         .map_or(0, Vec::len);
+                    match constant(value) {
+                        Some(true) => return Ok(None),
+                        Some(false) => {
+                            return Ok((a.len() > skip)
+                                .then(|| fail(&Path::Index(skip, path), "false"))
+                                .flatten());
+                        }
+                        None => {}
+                    }
                     let mut r = None;
                     for (i, item) in a.iter().enumerate().skip(skip) {
                         first(
                             &mut r,
-                            self.sub(
-                                loc,
-                                &["items"],
-                                value,
-                                item,
-                                &child_path(path, &i.to_string()),
-                            )?,
+                            self.sub(loc, &["items"], value, item, &Path::Index(i, path))?,
                         );
                     }
                     r
@@ -511,9 +619,15 @@ impl Eval<'_> {
                 let mut valid = 0usize;
                 let mut first_fail = None;
                 let branches = value.as_array().expect("checked shape");
+                self.meter.charge(branches.len() as u64)?;
                 for (i, sub) in branches.iter().enumerate() {
-                    let t = i.to_string();
-                    match self.sub(loc, &[kw, &t], sub, inst, path)? {
+                    // A constant branch is judged without building its location.
+                    let r = match constant(sub) {
+                        Some(true) => None,
+                        Some(false) => fail(path, "false"),
+                        None => self.sub(loc, &[kw, &i.to_string()], sub, inst, path)?,
+                    };
+                    match r {
                         None => valid += 1,
                         f => first(&mut first_fail, f),
                     }
@@ -537,8 +651,11 @@ impl Eval<'_> {
             "then" | "else" => None,
             "dependentSchemas" => match inst {
                 Value::Object(m) => {
+                    let entries = value.as_object().expect("checked shape");
+                    self.meter
+                        .charge(entries.keys().map(|k| name_steps(k)).sum())?;
                     let mut r = None;
-                    for (name, sub) in value.as_object().expect("checked shape") {
+                    for (name, sub) in entries {
                         if m.contains_key(name) {
                             first(
                                 &mut r,
@@ -553,5 +670,17 @@ impl Eval<'_> {
             // `$defs`, `$schema`, `$comment` and the annotations.
             _ => None,
         })
+    }
+}
+
+/// The outcome of a subschema that charges nothing and depends on nothing:
+/// a boolean schema, or an object holding only free keywords (the
+/// annotations, `$defs`, `$schema`, `$comment`). Loops over instance members
+/// use it to skip work the meter would not see.
+fn constant(schema: &Value) -> Option<bool> {
+    match schema {
+        Value::Bool(b) => Some(*b),
+        Value::Object(o) => o.keys().all(|k| !keywords::costs_step(k)).then_some(true),
+        _ => None,
     }
 }

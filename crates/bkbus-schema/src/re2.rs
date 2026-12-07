@@ -14,6 +14,8 @@ pub(crate) const MAX_PATTERN_WEIGHT: u64 = 1_000;
 pub(crate) const MAX_SCHEMA_WEIGHT: u64 = 10_000;
 /// RE2's limit on repetition counts and on their product along a nesting.
 const MAX_REPEAT: u64 = 1_000;
+/// Groups nest at most this deep (a portable limit; RE2's is higher).
+const MAX_GROUP_DEPTH: usize = 100;
 /// Weight of a Unicode class `\p…`/`\P…`.
 const UNICODE_CLASS_WEIGHT: u64 = 64;
 
@@ -46,7 +48,8 @@ pub(crate) fn translate(pattern: &str) -> Result<Translated, String> {
         chars: pattern.chars().collect(),
         pos: 0,
         out: String::new(),
-        names: Vec::new(),
+        depth: 0,
+        directive: false,
     };
     let (weight, product) = p.alternation()?;
     if p.pos < p.chars.len() {
@@ -72,7 +75,11 @@ struct Parser {
     chars: Vec<char>,
     pos: usize,
     out: String,
-    names: Vec<String>,
+    /// Group nesting depth at the cursor.
+    depth: usize,
+    /// Set by `group` when it parsed a flag directive `(?flags)`, which is
+    /// not an operand: a quantifier after it applies to the atom before it.
+    directive: bool,
 }
 
 /// A parsed construct: its weight, and the largest product of counted
@@ -117,15 +124,48 @@ impl Parser {
     /// `concat := (atom quantifier?)*`
     fn concat(&mut self) -> Result<Sized, String> {
         let (mut weight, mut product) = (0u64, 1u64);
+        // The last operand, while only flag directives follow it: where its
+        // output ends, its size, and whether it is already repeated.
+        let mut last: Option<(usize, Sized, bool)> = None;
         while let Some(c) = self.peek() {
             if c == '|' || c == ')' {
                 break;
             }
             if self.quantifier_ahead() {
-                return self.err("repetition with nothing to repeat");
+                // Only reachable right after a flag directive. RE2 applies the
+                // quantifier to the operand before the directive; a repeated
+                // operand would make it a stacked repetition.
+                match last.take() {
+                    None => return self.err("repetition with nothing to repeat"),
+                    Some((_, _, true)) => return self.err("stacked repetition operators"),
+                    Some((end, atom, false)) => {
+                        // Every operand translates to one Rust atom, so the
+                        // quantifier can move before the directives (they
+                        // cannot change whether the pattern matches).
+                        let directives = self.out.split_off(end);
+                        let (w, p) = self.quantifier(atom)?;
+                        let end = self.out.len();
+                        self.out.push_str(&directives);
+                        weight = weight.saturating_sub(atom.0).saturating_add(w);
+                        product = product.max(p);
+                        last = Some((end, (w, p), true));
+                    }
+                }
+                continue;
             }
+            self.directive = false;
             let atom = self.atom()?;
+            if self.directive {
+                continue;
+            }
+            let before = self.out.len();
             let (w, p) = self.quantifier(atom)?;
+            let repeated = self.out.len() != before;
+            last = Some((
+                self.out.len(),
+                if repeated { (w, p) } else { atom },
+                repeated,
+            ));
             weight = weight.saturating_add(w);
             product = product.max(p);
         }
@@ -186,7 +226,11 @@ impl Parser {
                     let text: String = self.chars[self.pos..end].iter().collect();
                     self.out.push_str(&text);
                     self.pos = end;
-                    (w.saturating_mul(bound), p.saturating_mul(bound.max(1)))
+                    // Weight: the operand counted once per copy compiled. An
+                    // exact `{0}` compiles none; `{0,}` compiles one, like
+                    // `*`. Product: a bound of 0 counts as 1, as in RE2.
+                    let copies = if m == Some(0) { 0 } else { bound.max(1) };
+                    (w.saturating_mul(copies), p.saturating_mul(bound.max(1)))
                 }
                 None => return self.err("`{` that does not begin a counted repetition"),
             },
@@ -237,27 +281,10 @@ impl Parser {
                     self.group_name()?;
                 }
                 _ => {
-                    // Flags: `(?flags)` or `(?flags:…)`, flags from `imsU`, one `-`.
-                    let mut flags = String::new();
-                    loop {
-                        match self.peek() {
-                            Some(f @ ('i' | 'm' | 's' | 'U')) if !flags.contains(f) => {
-                                flags.push(f)
-                            }
-                            Some('-') if !flags.contains('-') => flags.push('-'),
-                            Some(':') | Some(')') => break,
-                            _ => return self.err("unsupported group syntax or flag"),
-                        }
-                        self.pos += 1;
-                    }
-                    if flags.ends_with('-') {
-                        return self.err("bad flags");
-                    }
+                    let flags = self.flags()?;
                     if self.eat(')') {
-                        if flags.is_empty() {
-                            return self.err("empty flags");
-                        }
                         self.out.push_str(&format!("(?{flags})"));
+                        self.directive = true;
                         return Ok((0, 1));
                     }
                     self.pos += 1; // `:`
@@ -267,7 +294,12 @@ impl Parser {
         } else {
             self.out.push('(');
         }
+        self.depth += 1;
+        if self.depth > MAX_GROUP_DEPTH {
+            return self.err("groups nest more than 100 deep");
+        }
         let inner = self.alternation()?;
+        self.depth -= 1;
         if !self.eat(')') {
             return self.err("missing `)`");
         }
@@ -275,6 +307,45 @@ impl Parser {
         Ok(inner)
     }
 
+    /// RE2 flags `imsU` with at most one `-`, repeats allowed, at least one
+    /// flag after a `-`; up to `:` or `)`. Returns them normalized for Rust
+    /// (each named flag once, at its final state).
+    fn flags(&mut self) -> Result<String, String> {
+        let mut state: Vec<(char, bool)> = Vec::new();
+        let mut negated = false;
+        let mut after_dash = 0;
+        loop {
+            match self.peek() {
+                Some(f @ ('i' | 'm' | 's' | 'U')) => {
+                    state.retain(|(g, _)| *g != f);
+                    state.push((f, !negated));
+                    if negated {
+                        after_dash += 1;
+                    }
+                }
+                Some('-') if !negated => negated = true,
+                Some(':' | ')') => break,
+                _ => return self.err("unsupported group syntax or flag"),
+            }
+            self.pos += 1;
+        }
+        // `(?)`, `(?-)` and `(?-:` name no flag. `(?:` is a plain group.
+        if (negated && after_dash == 0) || (state.is_empty() && self.peek() == Some(')')) {
+            return self.err("bad flags");
+        }
+        let on: String = state.iter().filter(|(_, v)| *v).map(|(f, _)| *f).collect();
+        let off: String = state.iter().filter(|(_, v)| !*v).map(|(f, _)| *f).collect();
+        Ok(if off.is_empty() {
+            on
+        } else {
+            format!("{on}-{off}")
+        })
+    }
+
+    /// A capture name: RE2's word characters (Unicode L, Nl, Mn, Mc, Nd and
+    /// Pc), and the dialect requires an ASCII letter or `_` first. Captures do
+    /// not affect matching, so the group is written unnamed, and a repeated
+    /// name is accepted, as in RE2.
     fn group_name(&mut self) -> Result<(), String> {
         let mut name = String::new();
         while let Some(c) = self.peek() {
@@ -287,19 +358,16 @@ impl Parser {
         if !self.eat('>') {
             return self.err("unterminated group name");
         }
-        let mut chars = name.chars();
-        let ok = chars
+        let first_ok = name
+            .chars()
             .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !ok {
-            return self.err("a group name starts with an ASCII letter or `_` and holds only letters, digits and `_`");
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+        if !first_ok || !name_chars().is_match(&name) {
+            return self.err(
+                "a group name starts with an ASCII letter or `_` and holds only word characters",
+            );
         }
-        if self.names.contains(&name) {
-            return self.err("duplicate group name");
-        }
-        self.out.push_str(&format!("(?P<{name}>"));
-        self.names.push(name);
+        self.out.push('(');
         Ok(())
     }
 
@@ -366,10 +434,16 @@ impl Parser {
                 d.push(c);
                 self.pos += 1;
             }
-            if !self.eat('}') || d.is_empty() || d.len() > 8 {
+            if !self.eat('}') || d.is_empty() {
                 return self.err("bad `\\x{…}` escape");
             }
-            d
+            // Any number of leading zeros, as in RE2: the value decides.
+            let significant = d.trim_start_matches('0');
+            match significant.len() {
+                0 => "0".to_owned(),
+                1..=6 => significant.to_owned(),
+                _ => return self.err("`\\x` escape exceeds U+10FFFF"),
+            }
         } else {
             let d: String = self.chars.iter().skip(self.pos).take(2).collect();
             if d.chars().count() != 2 {
@@ -424,9 +498,13 @@ impl Parser {
         }
         // Rust's `regex` has no `Cs`. In UTF-8 text no character is a
         // surrogate, so `\p{Cs}` matches nothing and `\P{Cs}` everything.
+        // RE2's `C` is Cc, Cf, Co and Cs; Rust's also holds the unassigned
+        // code points (Cn), so it is written out.
         match (name.as_str(), neg) {
             ("Cs", false) => self.out.push_str("[^\\x{0}-\\x{10FFFF}]"),
             ("Cs", true) => self.out.push_str("[\\x{0}-\\x{10FFFF}]"),
+            ("C", false) => self.out.push_str("[\\p{Cc}\\p{Cf}\\p{Co}]"),
+            ("C", true) => self.out.push_str("[^\\p{Cc}\\p{Cf}\\p{Co}]"),
             _ => self
                 .out
                 .push_str(&format!("\\{}{{{name}}}", if neg { 'P' } else { 'p' })),
@@ -436,6 +514,7 @@ impl Parser {
 
     /// A bracket class; the cursor is after `[`.
     fn class(&mut self) -> Result<u64, String> {
+        self.check_class_operators()?;
         self.out.push('[');
         if self.eat('^') {
             self.out.push('^');
@@ -523,6 +602,35 @@ impl Parser {
         Ok(weight.max(1))
     }
 
+    /// Rejects an unescaped `&&`, `--` or `~~` anywhere in the bracket class
+    /// that starts at the cursor (after `[`), before any range consumes one.
+    fn check_class_operators(&self) -> Result<(), String> {
+        let mut i = self.pos;
+        if self.chars.get(i) == Some(&'^') {
+            i += 1;
+        }
+        if self.chars.get(i) == Some(&']') {
+            i += 1;
+        }
+        while let Some(&c) = self.chars.get(i) {
+            match c {
+                ']' => return Ok(()),
+                '\\' => i += 2,
+                '[' if self.chars.get(i + 1) == Some(&':') => {
+                    while self.chars.get(i).is_some_and(|c| *c != ']') {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                '&' | '-' | '~' if self.chars.get(i + 1) == Some(&c) => {
+                    return Err(format!("unescaped `{c}{c}` in a bracket class at {i}"));
+                }
+                _ => i += 1,
+            }
+        }
+        Ok(())
+    }
+
     /// One character in a class: a literal or a literal escape.
     fn class_char(&mut self) -> Result<char, String> {
         let c = self.peek().expect("caller checked");
@@ -555,6 +663,14 @@ impl Parser {
         self.pos += end + 2;
         Ok(())
     }
+}
+
+/// RE2's capture-name characters.
+fn name_chars() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"^[\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}]+$").expect("static pattern")
+    })
 }
 
 /// Writes a literal outside a class, escaped where Rust gives it meaning.
@@ -638,6 +754,65 @@ mod tests {
                 assert!(regex::Regex::new(&t.rust).is_ok(), "{p} -> {}", t.rust);
             }
         }
+    }
+
+    #[test]
+    fn sol_02_review_cases() {
+        // #3: RE2's `C` has no unassigned code points (U+0378).
+        let c = regex::bytes::Regex::new(&rust(r"^\p{C}$")).unwrap();
+        assert!(!c.is_match("\u{378}".as_bytes()));
+        assert!(c.is_match("\u{200B}".as_bytes()));
+        let nc = regex::bytes::Regex::new(&rust(r"^\P{C}$")).unwrap();
+        assert!(nc.is_match("\u{378}".as_bytes()));
+        // #5: a range cannot swallow a raw class operator.
+        for p in [r"[!--]", r"[!-&&]", r"[a~~]", r"[--a]"] {
+            assert!(translate(p).is_err(), "{p}");
+        }
+        for p in [r"[!-\-]", r"[!-&\&]", r"[a~\~]", r"[a-]", r"[[:alpha:]-]"] {
+            assert!(translate(p).is_ok(), "{p}");
+        }
+        // #6: spellings RE2 accepts.
+        assert_eq!(rust("(?ii)a"), "(?i)a");
+        assert_eq!(rust("(?i-i)a"), "(?-i)a");
+        assert_eq!(rust("(?im-s:a)"), "(?im-s:a)");
+        assert!(translate("(?P<n>a)(?P<n>b)").is_ok());
+        assert_eq!(rust(r"\x{000000061}"), "a");
+        assert!(translate(r"\x{0110000}").is_err());
+        assert!(
+            translate("(?P<xé>a)").is_ok(),
+            "RE2 word characters after the first"
+        );
+        assert!(
+            translate("(?P<éx>a)").is_err(),
+            "the first is an ASCII letter or `_`"
+        );
+        assert!(translate("(?P<a-b>a)").is_err());
+        for p in ["(?)", "(?-)", "(?i-)", "(?-:a)"] {
+            assert!(translate(p).is_err(), "{p}");
+        }
+        // #6: a quantifier after a flag directive repeats the operand before it.
+        let t = translate("a(?i){2}").unwrap();
+        assert_eq!((t.rust.as_str(), t.weight), ("a{2}(?i)", 2));
+        assert!(
+            regex::bytes::Regex::new(&rust("^a(?i){2}$"))
+                .unwrap()
+                .is_match(b"aa")
+        );
+        for p in ["(?i)*", "a|(?i)*", "a*(?i)*", "a{2}(?i){3}"] {
+            assert!(translate(p).is_err(), "{p}");
+        }
+        // #7: `{0,}` weighs like `*`; an exact `{0}` weighs nothing.
+        assert!(translate(r"(?:\p{L}{1000}){0,}").is_err());
+        assert_eq!(weight(r"(?:\p{L}{15}){0,}"), 960);
+        assert_eq!(weight(r"(?:\p{L}{15}){0}"), 0);
+        // #8: group depth is limited before Rust's parser sees it.
+        let deep = |n: usize| format!("{}a{}", "(?:".repeat(n), ")".repeat(n));
+        assert!(translate(&deep(100)).is_ok());
+        assert!(translate(&deep(101)).is_err());
+        assert!(
+            translate(&"(".repeat(40_000)).is_err(),
+            "no recursion overflow"
+        );
     }
 
     #[test]

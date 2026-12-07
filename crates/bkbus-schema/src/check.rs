@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use regex::Regex;
+use regex::bytes::Regex;
 use serde_json::Value;
 
 use crate::SchemaError;
@@ -183,7 +183,11 @@ fn add_regex(st: &mut State, loc: &Loc, pattern: &str) -> Result<(), SchemaError
             re2::MAX_SCHEMA_WEIGHT
         )));
     }
-    let regex = regex::RegexBuilder::new(&t.rust)
+    // The bytes engine, as RE2 matches: Unicode mode is on, but empty
+    // matches may fall inside a UTF-8 sequence (`\\B` in `aéa`). The group
+    // depth is limited by the dialect, so Rust's nesting limit never decides.
+    let regex = regex::bytes::RegexBuilder::new(&t.rust)
+        .nest_limit(1000)
         .size_limit(16 << 20)
         .dfa_size_limit(2 << 20)
         .build()

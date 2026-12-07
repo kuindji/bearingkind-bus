@@ -330,7 +330,9 @@ fn any_of_cost_is_order_free() {
     let (ra, ca) = run(&a, &distinct(447));
     let (rb, cb) = run(&b, &distinct(447));
     assert!(ra.is_ok() && rb.is_ok());
-    assert_eq!(ca, 1 + 1 + 99_681 + 1);
+    // anyOf + its 2 branches (0007), uniqueItems + pairs + ⌈1 679 bytes/64⌉
+    // (0007), maxItems.
+    assert_eq!(ca, 1 + 2 + 1 + 99_681 + 27 + 1);
     assert_eq!(ca, cb);
 }
 
@@ -354,7 +356,9 @@ fn applications_fixed() {
     let s =
         json!({"not": {"properties": {"x": false}, "additionalProperties": {"uniqueItems": true}}});
     let (r, c) = run(&schema(s), &json!({ "x": ints.clone() }));
-    assert_eq!((r, c), (Ok(()), 3));
+    // not, properties + its name `x`, additionalProperties + the member
+    // name `x` (both 0007).
+    assert_eq!((r, c), (Ok(()), 5));
     assert_eq!(
         run(&schema(json!({"if": {"uniqueItems": true}})), &ints).0,
         Err(ValidationError::StepLimit)
@@ -444,4 +448,210 @@ fn unique_items_by_canonical_form() {
         json!({"uniqueItems": true}),
         parsed(r#"[{"a":1},{"a":"1"},1,"1",[1]]"#)
     ));
+}
+
+fn invalid(path: &str, keyword: &'static str) -> Result<(), ValidationError> {
+    Err(ValidationError::Invalid {
+        instance_path: path.into(),
+        keyword,
+    })
+}
+
+#[test]
+fn constant_subschemas_keep_cost_and_outcome() {
+    // Sol 02 #1: zero-cost subschemas are not walked per element, and the
+    // charges and results are what full evaluation gives.
+    let zeros = json!(vec![0; 30_000]);
+    let branches: Vec<Value> = (0..1_000).map(|_| json!({"items": true})).collect();
+    let s = schema(json!({"allOf": branches}));
+    let started = std::time::Instant::now();
+    // allOf + 1 000 branches (0007) + 1 000 `items` steps.
+    assert_eq!(run(&s, &zeros), (Ok(()), 2_001));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+
+    assert_eq!(
+        cost(json!({"items": {"description": "x"}}), zeros.clone()),
+        1
+    );
+    assert_eq!(
+        run(&schema(json!({"items": false})), &json!([1, 2])).0,
+        invalid("/0", "false")
+    );
+    assert_eq!(
+        run(
+            &schema(json!({"prefixItems": [true], "items": false})),
+            &json!([1, 2])
+        )
+        .0,
+        invalid("/1", "false")
+    );
+    assert!(ok(
+        json!({"prefixItems": [true], "items": false}),
+        json!([1])
+    ));
+    assert!(ok(
+        json!({"contains": {}, "minContains": 3, "maxContains": 3}),
+        json!([1, 2, 3])
+    ));
+    assert!(!ok(
+        json!({"contains": true, "maxContains": 2}),
+        json!([1, 2, 3])
+    ));
+    assert!(ok(
+        json!({"contains": false, "minContains": 0, "maxContains": 0}),
+        json!([1])
+    ));
+    assert_eq!(
+        run(
+            &schema(json!({"propertyNames": false})),
+            &json!({"b": 1, "a": 2})
+        )
+        .0,
+        invalid("/a", "false")
+    );
+    assert!(ok(json!({"propertyNames": false}), json!({})));
+    let ap = json!({"properties": {"a": true}, "patternProperties": {"^x": true}, "additionalProperties": false});
+    assert_eq!(
+        run(&schema(ap), &json!({"a": 1, "xa": 1, "c": 1, "d": 1})).0,
+        invalid("/c", "false")
+    );
+}
+
+#[test]
+fn pattern_pairs_charged_once() {
+    // Sol 02 #1: `additionalProperties` reuses the matches `patternProperties`
+    // pays for: 3 keyword steps + 2 patterns × 3 names, the 3 member names
+    // `additionalProperties` reads (0007), its application to `c`.
+    let s = json!({"patternProperties": {"^a": true, "^b": true}, "additionalProperties": {"type": "string"}, "type": "object"});
+    assert_eq!(
+        cost(s.clone(), json!({"a": 1, "b": 2, "c": "x"})),
+        3 + 6 + 3 + 1
+    );
+    // Out of budget inside the pairs: no regex work happens past the meter.
+    let mut m = StepMeter::new(5);
+    assert_eq!(
+        schema(s).validate(&json!({"a": 1, "b": 2, "c": "x"}), &mut m),
+        Err(ValidationError::StepLimit)
+    );
+}
+
+#[test]
+fn word_boundary_inside_utf8_sequence() {
+    // Sol 02 #4: RE2 matches bytes, so `\B` holds between the two bytes of
+    // `é` (both non-word).
+    assert!(ok(json!({"pattern": r"\B"}), json!("aéa")));
+    assert!(!ok(json!({"pattern": r"\B"}), json!("a")));
+    assert!(
+        ok(json!({"pattern": "^.$"}), json!("é")),
+        "`.` still matches a whole character"
+    );
+}
+
+#[test]
+fn amendment_0007_charges() {
+    let n65 = "n".repeat(65); // two steps as a name
+    // required: one step per listed name, by length.
+    assert_eq!(
+        cost(json!({"required": ["a", n65.clone()]}), json!({})),
+        1 + 1 + 2
+    );
+    assert_eq!(cost(json!({"required": ["a", n65.clone()]}), json!([])), 1);
+    // dependentRequired: every key and listed name, present or not.
+    assert_eq!(
+        cost(
+            json!({"dependentRequired": {"a": ["b", "c"], "d": []}}),
+            json!({})
+        ),
+        1 + 4
+    );
+    // properties and dependentSchemas: every name, present or not.
+    assert_eq!(
+        cost(
+            json!({"properties": {"a": true, n65.clone(): true}}),
+            json!({})
+        ),
+        1 + 3
+    );
+    assert_eq!(
+        cost(
+            json!({"dependentSchemas": {"a": {"type": "null"}}}),
+            json!({"a": 1})
+        ),
+        1 + 1 + 1
+    );
+    // allOf, anyOf, oneOf: every branch, constant or not, on any instance.
+    assert_eq!(cost(json!({"oneOf": [true, false, {}]}), json!(1)), 1 + 3);
+    // uniqueItems: pairs plus ⌈serialized bytes/64⌉.
+    assert_eq!(cost(json!({"uniqueItems": true}), json!([])), 1 + 1);
+    assert_eq!(
+        cost(json!({"uniqueItems": true}), json!(["x".repeat(62), 1])),
+        1 + 1 + 2
+    );
+    // additionalProperties, propertyNames: every member name, by length.
+    assert_eq!(
+        cost(
+            json!({"additionalProperties": true}),
+            json!({"a": 1, n65.clone(): 2})
+        ),
+        1 + 3
+    );
+    assert_eq!(
+        cost(
+            json!({"propertyNames": {"type": "string"}}),
+            json!({n65.clone(): 2})
+        ),
+        1 + 2 + 1
+    );
+    // minLength, maxLength: max(1, ⌈bytes/64⌉), as `pattern`.
+    assert_eq!(
+        cost(json!({"maxLength": 1000}), json!("é".repeat(64))),
+        1 + 2
+    );
+    assert_eq!(cost(json!({"minLength": 0}), json!(5)), 1);
+}
+
+#[test]
+fn per_step_work_is_bounded() {
+    // The cases that took seconds under 0004's costs (release build): each
+    // now runs out of steps after work proportional to what it charged.
+    let deep_fan = |kw: Value| {
+        json!({"$defs": {"k": kw,
+            "f": {"allOf": vec![json!({"$ref": "#/$defs/k"}); 30]},
+            "g": {"allOf": vec![json!({"$ref": "#/$defs/f"}); 30]}},
+            "allOf": vec![json!({"$ref": "#/$defs/g"}); 30]})
+    };
+    let names: Vec<String> = (0..2_000).map(|i| format!("{i:04}")).collect();
+    let obj: serde_json::Map<String, Value> = names.iter().map(|n| (n.clone(), json!(0))).collect();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        run(
+            &schema(deep_fan(json!({"required": names}))),
+            &Value::Object(obj)
+        )
+        .0,
+        Err(ValidationError::StepLimit)
+    );
+    let big = "x".repeat(20_000);
+    assert_eq!(
+        run(
+            &schema(deep_fan(json!({"uniqueItems": true}))),
+            &json!([big.clone(), big + "y"])
+        )
+        .0,
+        Err(ValidationError::StepLimit)
+    );
+    let s = schema(json!({"items": {"allOf": vec![json!(true); 12_000]}}));
+    assert_eq!(
+        run(&s, &json!(vec![0; 30_000])).0,
+        Err(ValidationError::StepLimit)
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
 }

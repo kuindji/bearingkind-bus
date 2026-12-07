@@ -243,3 +243,42 @@ fn export_view() {
         json!("common/id.json")
     );
 }
+
+#[test]
+fn export_follows_whole_resources() {
+    // Sol 02 #2: `defs.json` is exported whole, so the reference in its
+    // unused definition must be exported too.
+    let mut map = ResourceMap::new();
+    map.insert(
+        "bundle:/root.json",
+        json!({"$ref": "defs.json#/$defs/used"}),
+    )
+    .unwrap();
+    map.insert(
+        "bundle:/defs.json",
+        json!({"$defs": {"used": {"type": "string"}, "other": {"$ref": "extra.json"}}}),
+    )
+    .unwrap();
+    map.insert("bundle:/extra.json", json!({"type": "integer"}))
+        .unwrap();
+    map.insert("bundle:/unrelated.json", json!({"type": "null"}))
+        .unwrap();
+    let s = compile(&map, "bundle:/root.json", RootKind::Result).unwrap();
+    let (root, res) = s.export();
+    assert_eq!(root, "bundle:/defs.json#/$defs/used");
+    assert_eq!(
+        res.keys().collect::<Vec<_>>(),
+        vec!["bundle:/defs.json", "bundle:/extra.json"]
+    );
+    // The hash still covers only what the subject reaches.
+    let mut changed = map.clone();
+    changed
+        .insert("bundle:/extra.json", json!({"type": "boolean"}))
+        .unwrap();
+    assert_eq!(
+        compile(&changed, "bundle:/root.json", RootKind::Result)
+            .unwrap()
+            .hash(),
+        s.hash()
+    );
+}

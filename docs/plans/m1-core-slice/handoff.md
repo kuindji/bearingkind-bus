@@ -40,7 +40,7 @@
 ## Next session
 
 1. Read `reviews/02-sol.md` if it has landed and any fixes are open. Otherwise go on to the next unit.
-2. 05a Task 1 (`bkbus-types`, with `MAX_GRANTEE_CODE_BYTES` and `check_grantee_code_size`) is small and comes before 03. 03 starts with its hash text-form amendment, the next free number (0007).
+2. 05a Task 1 (`bkbus-types`, with `MAX_GRANTEE_CODE_BYTES` and `check_grantee_code_size`) is small and comes before 03. 03 starts with its hash text-form amendment, the next free number (0008).
 3. Follow the same loop: one commit per task, the acceptance commands, a Sol review in the background, a review file, update this file, push.
 
 ## Open items from the Sol plan reviews (rounds 2–7)

@@ -5,6 +5,11 @@ Standard library only; run with `python3 -I compute.py` to write expected.json, 
 reference resolver (no urllib), pointer escaping and key encoding, schema-position walk,
 closure and ordering.
 
+Its resolver handles the fixture's references only and asserts on anything else; it is
+not a general §6.4 resolver (it does not reject `%2F` or read `BUNDLE:` as the scheme).
+Agreement on these vectors pins hashing, not URI conformance, which the Rust unit tests
+cover.
+
 JCS is produced with json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False).
 That equals RFC 8785 only for the values the fixture is restricted to (strings, integers,
 booleans, null, arrays and objects; BMP characters; no control characters), and the script

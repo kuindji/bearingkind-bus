@@ -1,7 +1,7 @@
 //! View schemas (§6.4 "View schema", amendment 0004 decision 6) and the
 //! Appendix E export.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -58,9 +58,11 @@ impl CompiledSchema {
     }
 
     /// Appendix E `{ root, resources }`. For a schema: the resolved root's
-    /// key and every resource the root reaches through references, whole and
+    /// key and every resource it reaches through references, whole and
     /// unexpanded, keyed by its `bundle:` URI. For a view: the `view:` key,
     /// the view value under it, and every original resource its fields reach.
+    /// Resources are exported whole, so every reference anywhere in an
+    /// exported resource is followed too: the export reopens on its own.
     pub fn export(&self) -> (String, BTreeMap<String, Value>) {
         let resource_uri = |l: &Loc| format!("bundle:/{}", encode(&l.path));
         let whole = |l: &Loc| {
@@ -74,18 +76,40 @@ impl CompiledSchema {
         match &self.view {
             Some(v) => {
                 resources.insert(self.view_key(), (**v).clone());
-                for l in self.view_closure() {
+                for l in self.whole_resources(self.view_closure()) {
                     resources.insert(resource_uri(&l), whole(&l));
                 }
                 (self.view_key(), resources)
             }
             None => {
-                for l in self.closure(vec![self.root.clone()]) {
+                for l in self.whole_resources(self.closure(vec![self.root.clone()])) {
                     resources.insert(resource_uri(&l), whole(&l));
                 }
                 (crate::uri::key(&self.root), resources)
             }
         }
+    }
+}
+
+impl CompiledSchema {
+    /// The document roots of the resources holding `locs`, closed under the
+    /// references made anywhere in those resources.
+    fn whole_resources(&self, locs: BTreeSet<Loc>) -> BTreeSet<Loc> {
+        let mut done: BTreeSet<Loc> = BTreeSet::new();
+        let mut work: Vec<Loc> = locs.iter().map(|l| Loc::root(&l.path)).collect();
+        while !work.is_empty() {
+            let fresh: Vec<Loc> = work
+                .into_iter()
+                .filter(|r| done.insert(r.clone()))
+                .collect();
+            work = self
+                .closure(fresh)
+                .into_iter()
+                .map(|l| Loc::root(&l.path))
+                .filter(|r| !done.contains(r))
+                .collect();
+        }
+        done
     }
 }
 
